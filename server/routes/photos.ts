@@ -275,6 +275,9 @@ function risolvi(nome: string, photoId: string): string {
   if (nome.startsWith(sep)) return nome;
   const candidati = [
     join(genDir(), photoId, nome),
+    // «1/v744.png»: la forma che gli script mettono in `lineage.sources` (foto/versione).
+    // Senza, la partenza finiva cercata in refs/ e la miniatura usciva rotta (29/11, foto profilo).
+    join(genDir(), nome),
     join(derivateDir(), nome),
     join(rawDir(), nome),
     join(refsDir(), nome),
