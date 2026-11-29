@@ -10,6 +10,7 @@
  *   bun run scripts/ritocca_foto_profilo.ts --sfondo --da 704  (toglie il tunnel di schermi: sfondo a sfumatura)
  *   bun run scripts/ritocca_foto_profilo.ts --senza-occhiali --da 722   (toglie gli occhiali da sole, la lama di luce cade sugli occhi)
  *   bun run scripts/ritocca_foto_profilo.ts --stile --da 716   (luce della reference G, trap-cover-12: 3 job con la foto allegata, 3 solo a parole)
+ *   bun run scripts/ritocca_foto_profilo.ts --stile-x --da 738 --da2 740   (luce di refs/stile-x-01, senza occhiali: 2 lame per base, reference allegata)
  *
  * --luce: Attilio il 25/11 («già così son fighi, solo la luce più figa, in ombra con contrasto»):
  * nessuna foto allegata, perché qui il viso non si tocca e un riferimento lo farebbe derivare.
@@ -107,6 +108,27 @@ const PROMPT_SENZA_OCCHIALI = (sguardo: string) => [
   "The result must look like an untouched film photograph, no smoothing, no CGI look.",
 ].join("\n");
 
+// Attilio il 27/11: «la prima che hai trovato era la più figa, lavoriamo su quella» = refs/stile-x-01
+// (Pinterest, banda calda stretta sugli occhi, fronte e bocca al buio, giacca nera, fondo blu notte → acciaio).
+// Si parte dalle versioni senza occhiali col viso vero (v738 sguardo in basso, v740 in macchina): la banda
+// cade sugli occhi nudi come nella reference. Il viso poi lo ripassa FaceFusion.
+const REF_X = "stile-x-01-pinterest-blu-notte.jpg";
+const BANDE_X = [
+  "a very narrow horizontal band of warm hard light, like a projected slit, falls exactly across the eyes and eyebrows; the eyes are the brightest point of the image; above the band the forehead and the curls fall into near-black with only a faint cool blue rim; below it nose, mouth and chin sink into deep blue-black shadow",
+  "a narrow band of warm hard light from a snoot crosses the eyes and the top of the cheekbones, edges falling off fast; forehead, mouth and jaw in deep cool blue shadow, almost black",
+];
+const PROMPT_STILE_X = (banda: string) => [
+  "Image 1 is my profile photo: keep it. Image 2 is a LIGHTING REFERENCE only: copy exactly its light, its colours, its contrast and its backdrop, never its subject, face, clothes or pose.",
+  "Relight image 1 like image 2: a moody editorial portrait shot on film, very low-key, extreme contrast, one slit of warm light and deep blue everywhere else.",
+  `Light: ${banda}.`,
+  "Both eyes open, aligned and symmetrical, natural irises with a warm catchlight, rested look: NO dark circles, NO eye bags, NO sunken eyes, NO heavy lids. No glasses anywhere.",
+  "The black t-shirt and shoulders are true black, separated from the backdrop only by a faint cool blue rim.",
+  "Backdrop: like image 2, a seamless deep navy blue backdrop with a smooth gradient brightening to a soft steel-blue glow; no objects, no screens, no text.",
+  "Colour and texture: warm natural skin only inside the light band, everything else deep cool blue; fine analog film grain, slightly soft like a medium-format film scan.",
+  "Keep EVERYTHING else identical: the face and its proportions (do NOT reshape, slim, beautify or de-age it), clean-shaven skin with its texture, the mole, the curls, the small gold hoop earring on the same ear, pose, head angle, gaze direction, framing, lens and perspective. Same size and square format.",
+  "The result must look like an untouched photograph shot that way, not a filter: no glow, no smoothing, no CGI look.",
+].join("\n");
+
 function arg(n: string, d?: string) { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : d; }
 
 withProject(PROGETTO, () => {
@@ -138,6 +160,25 @@ withProject(PROGETTO, () => {
         "openbrowser", null,
       );
       console.log(`job ${job.id}  da v${da}  sguardo ${i + 1}`);
+    }
+    return;
+  }
+  if (process.argv.includes("--stile-x")) {
+    const ref = join(refsDir, REF_X);
+    if (!existsSync(ref)) throw new Error(`${REF_X} mancante`);
+    const basi = [da, ...(arg("da2") ? [Number(arg("da2"))] : [])];
+    for (const base of basi) {
+      const sb = db().query<{ image_path: string }, [string, number]>(
+        "SELECT image_path FROM versions WHERE photo_id = ? AND version_number = ?").get(FOTO, base)?.image_path;
+      if (!sb || !existsSync(sb)) throw new Error(`v${base} mancante`);
+      for (const [i, banda] of BANDE_X.entries()) {
+        const job = enqueueJob(
+          FOTO, PROMPT_STILE_X(banda), null, "chatgpt", null, "edit", sb, JSON.stringify([ref]),
+          JSON.stringify({ recipe: "profilo-luce-stile-x-01", sources: [`1/v${base}.png`], banda: i + 1, refs: [REF_X], cambiato: `solo luce e fondo, verso la reference stile-x-01 (banda ${i + 1})` }),
+          "openbrowser", JSON.stringify([REF_X]),
+        );
+        console.log(`job ${job.id}  da v${base}  banda ${i + 1}`);
+      }
     }
     return;
   }
