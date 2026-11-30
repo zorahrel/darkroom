@@ -12,6 +12,7 @@
  *   bun run scripts/ritocca_foto_profilo.ts --stile --da 716   (luce della reference G, trap-cover-12: 3 job con la foto allegata, 3 solo a parole)
  *   bun run scripts/ritocca_foto_profilo.ts --stile-x --da 738 --da2 740   (luce di refs/stile-x-01, senza occhiali: 2 lame per base, reference allegata)
  *   bun run scripts/ritocca_foto_profilo.ts --g-vera   (luce della G vera su due FOTO VERE di Attilio, non su una generata)
+ *   bun run scripts/ritocca_foto_profilo.ts --g-da-zero   (generata da zero: foto vere per il viso, la G solo per la luce)
  *
  * --luce: Attilio il 25/11 («già così son fighi, solo la luce più figa, in ombra con contrasto»):
  * nessuna foto allegata, perché qui il viso non si tocca e un riferimento lo farebbe derivare.
@@ -145,6 +146,31 @@ const PROMPT_G_VERA = [
   "It must look like an untouched photograph shot that way, not a filter and not CGI.",
 ].join("\n");
 
+// Attilio il 29/11: «falla generata direttamente corretta». Generazione da zero, nessuna partenza:
+// le prime immagini sono SOLO foto vere sue (viso, ricci, orecchino, pelle rasata), l'ultima e' la G
+// per la luce. MUST HAVE ripetuti nel prompt e verificati uno per uno prima di mostrarla.
+const VISO_VERO = ["io-libreria-5.jpg", "io-felpa-mano-1.png", "io-libreria-48.jpg"];
+const POSE_G = [
+  "facing the camera straight on, eyes looking into the lens",
+  "head slightly turned, eyes looking into the lens",
+  "facing the camera, one hand raised loosely in front of the mouth like the collar in the lighting reference, eyes into the lens",
+  "facing the camera, chin slightly down, eyes looking just past the lens",
+];
+const PROMPT_G_DA_ZERO = (posa: string) => [
+  `Images 1-${VISO_VERO.length} are real photos of me: they show who I am. Image ${VISO_VERO.length + 1} is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
+  "Create a new photograph of ME: a head-and-shoulders editorial studio portrait for my profile picture, shot on medium-format film.",
+  `Pose: ${posa}.`,
+  "MUST HAVE, all of them:",
+  "1. My real face from images 1-3: same face shape, same jaw width and rounded chin, same nose, same eyes and thick brows, same lips. Do NOT slim, lengthen, sharpen, beautify or de-age it.",
+  "2. My curly dark brown hair with its real volume and hairline, not taller, not a dome.",
+  "3. Clean-shaven skin: no beard, no stubble, no shadow of stubble; real skin texture and my small moles where they are in the photos.",
+  "4. The small gold hoop earring in my ear as in the photos. No glasses of any kind.",
+  "5. Light exactly like the lighting reference: one narrow band of warm hard light across the eyes and brows, the eyes are the brightest point; forehead, hair, nose, mouth and jaw fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
+  "6. Backdrop like the lighting reference: seamless deep navy studio paper with a smooth gradient brightening to a soft steel-blue glow at the bottom; nothing else: no room, no screens, no objects, no text.",
+  "7. A plain black top or dark jacket of my own style, near-black in the blue light.",
+  "8. Fine analog film grain, slightly soft like a scan; it must look like an untouched photograph, not CGI, no smoothing, no glow. Square format.",
+].join("\n");
+
 /** Solo foto vere come reference: mai una versione generata (regola di Attilio, violata su v611 e v708-v709). */
 function soloVere(paths: string[]): string[] {
   for (const p of paths) {
@@ -187,6 +213,18 @@ withProject(PROGETTO, () => {
         "openbrowser", null,
       );
       console.log(`job ${job.id}  da v${da}  sguardo ${i + 1}`);
+    }
+    return;
+  }
+  if (process.argv.includes("--g-da-zero")) {
+    const refs = soloVere([...VISO_VERO, REF_G].map((f) => join(refsDir, f)));
+    for (const [i, posa] of POSE_G.entries()) {
+      const job = enqueueJob(
+        FOTO, PROMPT_G_DA_ZERO(posa), null, "chatgpt", null, "generate", null, JSON.stringify(refs),
+        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: [...VISO_VERO, REF_G], posa: i + 1, cambiato: "generata da zero: viso dalle foto vere, luce dalla G" }),
+        "openbrowser", JSON.stringify([...VISO_VERO, REF_G]),
+      );
+      console.log(`job ${job.id}  posa ${i + 1}`);
     }
     return;
   }
