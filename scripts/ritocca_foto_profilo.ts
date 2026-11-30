@@ -11,6 +11,7 @@
  *   bun run scripts/ritocca_foto_profilo.ts --senza-occhiali --da 722   (toglie gli occhiali da sole, la lama di luce cade sugli occhi)
  *   bun run scripts/ritocca_foto_profilo.ts --stile --da 716   (luce della reference G, trap-cover-12: 3 job con la foto allegata, 3 solo a parole)
  *   bun run scripts/ritocca_foto_profilo.ts --stile-x --da 738 --da2 740   (luce di refs/stile-x-01, senza occhiali: 2 lame per base, reference allegata)
+ *   bun run scripts/ritocca_foto_profilo.ts --g-vera   (luce della G vera su due FOTO VERE di Attilio, non su una generata)
  *
  * --luce: Attilio il 25/11 («già così son fighi, solo la luce più figa, in ombra con contrasto»):
  * nessuna foto allegata, perché qui il viso non si tocca e un riferimento lo farebbe derivare.
@@ -129,6 +130,32 @@ const PROMPT_STILE_X = (banda: string) => [
   "The result must look like an untouched photograph shot that way, not a filter: no glow, no smoothing, no CGI look.",
 ].join("\n");
 
+// Attilio il 29/11: la reference giusta e' la G (copertina «Ex-Pectativa» di Keive), non la stile-x-01; e
+// «sono fatto male» perche' tutta la catena v611→v748 nasceva da una generata (v611, a sua volta fatta con
+// v565-look allegata come reference). Si riparte da sue foto vere: image 1 e' lui, image 2 solo la luce.
+const REF_G = "g-keive-ex-pectativa.jpg"; // originale 1280×1600 (Pinterest); trap-cover-12 era la stessa a 828 px
+const PARTENZE_VERE = ["io-felpa-mano-1.png", "io-libreria-5.jpg"];
+const PROMPT_G_VERA = [
+  "Image 1 is a real photo of me: keep me exactly as I am. Image 2 is a LIGHTING REFERENCE only: copy its light, colours, contrast and backdrop, never its subject, face, beanie, jacket or pose.",
+  "Reshoot image 1 as a moody editorial studio portrait on film, lit exactly like image 2: one narrow band of warm hard light falls across my eyes and brows, the eyes are the brightest point; forehead, curls, nose, mouth and jaw sink into deep cool blue shadow, almost black, with only a faint cold blue rim on the hair and shoulders.",
+  "Backdrop: like image 2, a seamless deep navy studio backdrop with a smooth gradient that brightens to a soft steel-blue glow at the bottom; replace the room completely: no furniture, no walls, no objects, no text.",
+  "My clothes stay mine but read as near-black in the dark blue light.",
+  "Keep my face EXACTLY: same proportions, same jaw width and chin, same nose, same eyes and brows, same curls and hairline, same earring; do NOT slim, lengthen, beautify, de-age or retouch the face. Keep my pose, head angle, gaze and hand as in image 1.",
+  "Colour and texture: warm natural skin only inside the band of light, everything else deep cool blue; fine analog film grain, slightly soft like a medium-format scan. Square format.",
+  "It must look like an untouched photograph shot that way, not a filter and not CGI.",
+].join("\n");
+
+/** Solo foto vere come reference: mai una versione generata (regola di Attilio, violata su v611 e v708-v709). */
+function soloVere(paths: string[]): string[] {
+  for (const p of paths) {
+    const nome = p.split("/").pop() ?? p;
+    if (/^v\d+/i.test(nome) || /face-sheet/i.test(nome) || p.includes("/generations/") || p.includes("/_cestino/"))
+      throw new Error(`reference generata o scartata, rifiutata: ${nome}`);
+    if (!existsSync(p)) throw new Error(`reference mancante: ${nome}`);
+  }
+  return paths;
+}
+
 function arg(n: string, d?: string) { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : d; }
 
 withProject(PROGETTO, () => {
@@ -163,6 +190,19 @@ withProject(PROGETTO, () => {
     }
     return;
   }
+  if (process.argv.includes("--g-vera")) {
+    const ref = soloVere([join(refsDir, REF_G)]);
+    for (const partenza of PARTENZE_VERE) {
+      const src0 = soloVere([join(refsDir, partenza)])[0];
+      const job = enqueueJob(
+        FOTO, PROMPT_G_VERA, null, "chatgpt", null, "edit", src0, JSON.stringify(ref),
+        JSON.stringify({ recipe: "profilo-luce-G-su-foto-vera", sources: [partenza], refs: [REF_G], cambiato: "luce e fondo della G su una foto vera, viso intatto" }),
+        "openbrowser", JSON.stringify([REF_G]),
+      );
+      console.log(`job ${job.id}  da ${partenza}`);
+    }
+    return;
+  }
   if (process.argv.includes("--stile-x")) {
     const ref = join(refsDir, REF_X);
     if (!existsSync(ref)) throw new Error(`${REF_X} mancante`);
@@ -173,7 +213,7 @@ withProject(PROGETTO, () => {
       if (!sb || !existsSync(sb)) throw new Error(`v${base} mancante`);
       for (const [i, banda] of BANDE_X.entries()) {
         const job = enqueueJob(
-          FOTO, PROMPT_STILE_X(banda), null, "chatgpt", null, "edit", sb, JSON.stringify([ref]),
+          FOTO, PROMPT_STILE_X(banda), null, "chatgpt", null, "edit", sb, JSON.stringify(soloVere([ref])),
           JSON.stringify({ recipe: "profilo-luce-stile-x-01", sources: [`1/v${base}.png`], banda: i + 1, refs: [REF_X], cambiato: `solo luce e fondo, verso la reference stile-x-01 (banda ${i + 1})` }),
           "openbrowser", JSON.stringify([REF_X]),
         );

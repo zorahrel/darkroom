@@ -46,7 +46,10 @@ function catena(da: number, impostazione: string) {
     `Passo 1 · v${da} su ChatGPT${refsPadre.length ? `, riferimenti: ${refsPadre.map((p) => p.split("/").pop()).join(", ")}` : ""}`,
     padre.prompt_used,
   ].join("\n");
-  return { padreId: padre.id, prompt, riferimenti: [...refsPadre, ...viso] };
+  // Fra i riferimenti SOLO le foto vere date a FaceFusion: la reference di luce l'ha vista ChatGPT nel
+  // passo 1 (sta sulla versione padre), e mostrarla qui faceva credere che fosse entrata anche qui.
+  // Su v708/v709 portava in vista v565-look, una generata (Attilio, 29/11).
+  return { padreId: padre.id, prompt, riferimenti: viso };
 }
 
 withProject(PROGETTO, () => {
