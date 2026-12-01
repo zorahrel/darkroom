@@ -151,8 +151,10 @@ const PROMPT_G_VERA = [
 // per la luce. MUST HAVE ripetuti nel prompt e verificati uno per uno prima di mostrarla.
 // 30/11: tolta la libreria #5 (Attilio: «la prima reference togliamola»), al suo posto le foto
 // evidenziate da rasato; piu' le due macro vere del suo occhio che ha scelto lui (io-occhio-01/02).
-const VISO_VERO = ["io-felpa-mano-1.png", "io-selfie-rasato-orecchino.jpg", "io-rasato-2023-06-23-m01.jpg", "io-libreria-48.jpg"];
-const OCCHI_VERI = ["io-occhio-01-2025-04-26.jpg", "io-occhio-02-2025-04-26.jpg"];
+// Attilio il 01/12: «unisci 4 in 1 e gli occhi 2 in 1»: un foglio per il viso (felpa, selfie rasato con
+// orecchino, rasato 2023, libreria 48: ritagli delle foto vere) e uno per gli occhi (macro 01 e 02).
+const VISO_VERO = ["io-viso-4in1.jpg"];
+const OCCHI_VERI = ["io-occhi-2in1.jpg"];
 const POSE_G = [
   "facing the camera straight on, eyes looking into the lens",
   "head slightly turned, eyes looking into the lens",
@@ -162,14 +164,14 @@ const POSE_G = [
 const PROMPT_G_DA_ZERO = (posa: string) => {
   const nv = VISO_VERO.length, o1 = nv + 1, o2 = nv + OCCHI_VERI.length, g = o2 + 1;
   return [
-  `Images 1-${nv} are real photos of me: they show who I am (some show me with glasses or a beard: ignore those, they are not part of the result). Images ${o1}-${o2} are real macro photos of MY OWN eye: copy the iris exactly from them, hazel-green with a darker ring and its real texture, my eye shape and lashes. Image ${g} is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
+  `Image 1 is a sheet of four real photos of me (same person in all four panels): it shows who I am. Two panels show me with glasses and one with a beard: ignore glasses and beard, they are not part of the result. Image 2 is a sheet of two real macro photos of MY OWN eye. Image 3 is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
   "Create a new photograph of ME: a head-and-shoulders editorial studio portrait for my profile picture, shot on medium-format film.",
   `Pose: ${posa}.`,
   "MUST HAVE, all of them:",
-  `1. My real face from images 1-${nv}: same face shape, same jaw width and rounded chin, same nose, same eyes and thick brows, same lips. Do NOT slim, lengthen, sharpen, beautify or de-age it.`,
-  `2. My real eyes from images ${o1}-${o2}: hazel-green iris with its texture, sharp, catching the warm light; relaxed lids, no dark circles, no bags, no sunken or tired eyes.`,
+  `1. My real face from image 1: same face shape, same jaw width and rounded chin, same nose, same eyes and thick brows, same lips. Do NOT slim, lengthen, sharpen, beautify or de-age it.`,
+  `2. My real eyes from image 2, with the same detail: olive hazel-green iris with fine radial fibres, a golden-green zone around the pupil and a darker olive ring at the edge, crisp and in focus, catching the warm light with a small catchlight; my real lashes. The eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags, no sunken or tired eyes.`,
   "3. My curly dark brown hair with its real volume and hairline, not taller, not a dome.",
-  "4. Clean-shaven skin as in image 2: no beard, no stubble, no shadow of stubble; real skin texture and my small moles where they are in the photos.",
+  "4. Clean-shaven skin as in the top-right panel of image 1: no beard, no stubble, no shadow of stubble; real skin texture and my small moles where they are in the photos.",
   "5. My small earring exactly as in the photos, same colour and size, nothing bigger or shinier. No glasses of any kind.",
   "6. Light exactly like the lighting reference: one narrow band of warm hard light across the eyes and brows, the eyes are the brightest point; forehead, hair, nose, mouth and jaw fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
   "7. Backdrop like the lighting reference: seamless deep navy studio paper with a smooth gradient brightening to a soft steel-blue glow at the bottom; nothing else: no room, no screens, no objects, no text.",
