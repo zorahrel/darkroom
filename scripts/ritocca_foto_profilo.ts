@@ -149,27 +149,34 @@ const PROMPT_G_VERA = [
 // Attilio il 29/11: «falla generata direttamente corretta». Generazione da zero, nessuna partenza:
 // le prime immagini sono SOLO foto vere sue (viso, ricci, orecchino, pelle rasata), l'ultima e' la G
 // per la luce. MUST HAVE ripetuti nel prompt e verificati uno per uno prima di mostrarla.
-const VISO_VERO = ["io-libreria-5.jpg", "io-felpa-mano-1.png", "io-libreria-48.jpg"];
+// 30/11: tolta la libreria #5 (Attilio: «la prima reference togliamola»), al suo posto le foto
+// evidenziate da rasato; piu' le due macro vere del suo occhio che ha scelto lui (io-occhio-01/02).
+const VISO_VERO = ["io-felpa-mano-1.png", "io-selfie-rasato-orecchino.jpg", "io-rasato-2023-06-23-m01.jpg", "io-libreria-48.jpg"];
+const OCCHI_VERI = ["io-occhio-01-2025-04-26.jpg", "io-occhio-02-2025-04-26.jpg"];
 const POSE_G = [
   "facing the camera straight on, eyes looking into the lens",
   "head slightly turned, eyes looking into the lens",
   "facing the camera, one hand raised loosely in front of the mouth like the collar in the lighting reference, eyes into the lens",
   "facing the camera, chin slightly down, eyes looking just past the lens",
 ];
-const PROMPT_G_DA_ZERO = (posa: string) => [
-  `Images 1-${VISO_VERO.length} are real photos of me: they show who I am. Image ${VISO_VERO.length + 1} is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
+const PROMPT_G_DA_ZERO = (posa: string) => {
+  const nv = VISO_VERO.length, o1 = nv + 1, o2 = nv + OCCHI_VERI.length, g = o2 + 1;
+  return [
+  `Images 1-${nv} are real photos of me: they show who I am (some show me with glasses or a beard: ignore those, they are not part of the result). Images ${o1}-${o2} are real macro photos of MY OWN eye: copy the iris exactly from them, hazel-green with a darker ring and its real texture, my eye shape and lashes. Image ${g} is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
   "Create a new photograph of ME: a head-and-shoulders editorial studio portrait for my profile picture, shot on medium-format film.",
   `Pose: ${posa}.`,
   "MUST HAVE, all of them:",
-  "1. My real face from images 1-3: same face shape, same jaw width and rounded chin, same nose, same eyes and thick brows, same lips. Do NOT slim, lengthen, sharpen, beautify or de-age it.",
-  "2. My curly dark brown hair with its real volume and hairline, not taller, not a dome.",
-  "3. Clean-shaven skin: no beard, no stubble, no shadow of stubble; real skin texture and my small moles where they are in the photos.",
-  "4. The small gold hoop earring in my ear as in the photos. No glasses of any kind.",
-  "5. Light exactly like the lighting reference: one narrow band of warm hard light across the eyes and brows, the eyes are the brightest point; forehead, hair, nose, mouth and jaw fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
-  "6. Backdrop like the lighting reference: seamless deep navy studio paper with a smooth gradient brightening to a soft steel-blue glow at the bottom; nothing else: no room, no screens, no objects, no text.",
-  "7. A plain black top or dark jacket of my own style, near-black in the blue light.",
-  "8. Fine analog film grain, slightly soft like a scan; it must look like an untouched photograph, not CGI, no smoothing, no glow. Square format.",
+  `1. My real face from images 1-${nv}: same face shape, same jaw width and rounded chin, same nose, same eyes and thick brows, same lips. Do NOT slim, lengthen, sharpen, beautify or de-age it.`,
+  `2. My real eyes from images ${o1}-${o2}: hazel-green iris with its texture, sharp, catching the warm light; relaxed lids, no dark circles, no bags, no sunken or tired eyes.`,
+  "3. My curly dark brown hair with its real volume and hairline, not taller, not a dome.",
+  "4. Clean-shaven skin as in image 2: no beard, no stubble, no shadow of stubble; real skin texture and my small moles where they are in the photos.",
+  "5. My small earring exactly as in the photos, same colour and size, nothing bigger or shinier. No glasses of any kind.",
+  "6. Light exactly like the lighting reference: one narrow band of warm hard light across the eyes and brows, the eyes are the brightest point; forehead, hair, nose, mouth and jaw fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
+  "7. Backdrop like the lighting reference: seamless deep navy studio paper with a smooth gradient brightening to a soft steel-blue glow at the bottom; nothing else: no room, no screens, no objects, no text.",
+  "8. A plain black top, near-black in the blue light.",
+  "9. Fine analog film grain, slightly soft like a scan; it must look like an untouched photograph, not CGI, no smoothing, no glow. Square format.",
 ].join("\n");
+};
 
 /** Solo foto vere come reference: mai una versione generata (regola di Attilio, violata su v611 e v708-v709). */
 function soloVere(paths: string[]): string[] {
@@ -217,12 +224,13 @@ withProject(PROGETTO, () => {
     return;
   }
   if (process.argv.includes("--g-da-zero")) {
-    const refs = soloVere([...VISO_VERO, REF_G].map((f) => join(refsDir, f)));
+    const nomi = [...VISO_VERO, ...OCCHI_VERI, REF_G];
+    const refs = soloVere(nomi.map((f) => join(refsDir, f)));
     for (const [i, posa] of POSE_G.entries()) {
       const job = enqueueJob(
         FOTO, PROMPT_G_DA_ZERO(posa), null, "chatgpt", null, "generate", null, JSON.stringify(refs),
-        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: [...VISO_VERO, REF_G], posa: i + 1, cambiato: "generata da zero: viso dalle foto vere, luce dalla G" }),
-        "openbrowser", JSON.stringify([...VISO_VERO, REF_G]),
+        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: i + 1, cambiato: "generata da zero: viso dalle foto vere evidenziate, i suoi occhi veri, luce dalla G" }),
+        "openbrowser", JSON.stringify(nomi),
       );
       console.log(`job ${job.id}  posa ${i + 1}`);
     }
