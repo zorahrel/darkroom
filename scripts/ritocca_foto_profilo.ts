@@ -153,7 +153,7 @@ const PROMPT_G_VERA = [
 // evidenziate da rasato; piu' le due macro vere del suo occhio che ha scelto lui (io-occhio-01/02).
 // Attilio il 01/12: «unisci 4 in 1 e gli occhi 2 in 1»: un foglio per il viso (felpa, selfie rasato con
 // orecchino, rasato 2023, libreria 48: ritagli delle foto vere) e uno per gli occhi (macro 01 e 02).
-const VISO_VERO = ["io-viso-4in1.jpg"];
+const VISO_VERO = ["io-felpa-mano-1.png", "io-muro-dorato-7bc8b538.png", "io-muro-dorato-d24c1465.png"];
 const OCCHI_VERI = ["io-occhi-2in1.jpg"];
 const POSE_G = [
   "facing the camera straight on, eyes looking into the lens",
@@ -164,14 +164,14 @@ const POSE_G = [
 const PROMPT_G_DA_ZERO = (posa: string) => {
   const nv = VISO_VERO.length, o1 = nv + 1, o2 = nv + OCCHI_VERI.length, g = o2 + 1;
   return [
-  `Image 1 is a sheet of four real photos of me (same person in all four panels): it shows who I am. Two panels show me with glasses and one with a beard: ignore glasses and beard, they are not part of the result. Image 2 is a sheet of two real macro photos of MY OWN eye. Image 3 is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
+  `Images 1 to ${nv} are real photos of me, the same person in all of them: they show who I am. Image ${o1} is a sheet of two real macro photos of MY OWN eye. Image ${g} is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
   "Create a new photograph of ME: a head-and-shoulders editorial studio portrait for my profile picture, shot on medium-format film.",
   `Pose: ${posa}.`,
   "MUST HAVE, all of them:",
-  `1. My real face from image 1: same face shape, same jaw width and rounded chin, same nose, same eyes and thick brows, same lips. Do NOT slim, lengthen, sharpen, beautify or de-age it.`,
+  `1. My real face from images 1 to ${nv}, above all images 2 and 3 which face the camera: same face shape, the same WIDE jaw (my face is as wide at the jaw as at the cheekbones), same chin, same nose, same eyes and thick straight brows, same lips, same age. Do NOT slim, narrow, lengthen, sharpen, beautify or de-age it: a younger or slimmer man is a failure.`,
   `2. My real eyes from image 2, with the same detail: olive hazel-green iris with fine radial fibres, a golden-green zone around the pupil and a darker olive ring at the edge, crisp and in focus, catching the warm light with a small catchlight; my real lashes. The eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags, no sunken or tired eyes.`,
   "3. My curly dark brown hair with its real volume and hairline, not taller, not a dome.",
-  "4. Clean-shaven skin as in the top-right panel of image 1: no beard, no stubble, no shadow of stubble; real skin texture and my small moles where they are in the photos.",
+  "4. Clean-shaven skin: no beard, no stubble, no shadow of stubble (the light stubble in my photos is NOT part of the result); real skin texture and my small moles where they are in the photos.",
   "5. My small earring exactly as in the photos, same colour and size, nothing bigger or shinier. No glasses of any kind.",
   "6. Light exactly like the lighting reference: one narrow band of warm hard light across the eyes and brows, the eyes are the brightest point; forehead, hair, nose, mouth and jaw fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
   "7. Backdrop like the lighting reference: seamless deep navy studio paper with a smooth gradient brightening to a soft steel-blue glow at the bottom; nothing else: no room, no screens, no objects, no text.",
@@ -231,7 +231,7 @@ withProject(PROGETTO, () => {
     for (const [i, posa] of POSE_G.entries()) {
       const job = enqueueJob(
         FOTO, PROMPT_G_DA_ZERO(posa), null, "chatgpt", null, "generate", null, JSON.stringify(refs),
-        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: i + 1, cambiato: "generata da zero: viso dalle foto vere evidenziate, i suoi occhi veri, luce dalla G" }),
+        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: i + 1, cambiato: "generata da zero: viso da tre foto vere frontali senza occhiali (felpa, muro dorato x2), i suoi occhi veri, luce dalla G" }),
         "openbrowser", JSON.stringify(nomi),
       );
       console.log(`job ${job.id}  posa ${i + 1}`);
