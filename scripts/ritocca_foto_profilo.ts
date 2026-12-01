@@ -178,7 +178,9 @@ const PROMPT_G_DA_ZERO = (posa: string) => {
   "6. Light exactly like the lighting reference: one narrow band of warm hard light across the eyes and brows, the eyes are the brightest point; forehead, hair, nose, mouth and jaw fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
   "7. Backdrop like the lighting reference: seamless deep navy studio paper with a smooth gradient brightening to a soft steel-blue glow at the bottom; nothing else: no room, no screens, no objects, no text.",
   "8. A plain black top, near-black in the blue light.",
-  "9. Fine analog film grain, slightly soft like a scan; it must look like an untouched photograph, not CGI, no smoothing, no glow. Square format.",
+  process.argv.includes("--pulita")
+    ? "9. Clean photograph with NO grain and NO noise: the backdrop gradient is perfectly smooth, no speckles, no coloured dots, no blotches, no banding in the dark blues; the skin keeps its real texture, nothing plastic, no glow. Square format."
+    : "9. Fine analog film grain, slightly soft like a scan; it must look like an untouched photograph, not CGI, no smoothing, no glow. Square format.",
 ].join("\n");
 };
 
@@ -229,12 +231,13 @@ withProject(PROGETTO, () => {
   }
   if (process.argv.includes("--g-da-zero")) {
     const nomi = [...VISO_VERO, ...OCCHI_USATI, REF_G];
-    const pose = SENZA_OCCHI ? POSE_G.slice(0, 2) : POSE_G;
+    const solo = arg("pose"); // es. --pose 1,2
+    const pose = solo ? solo.split(",").map((n) => POSE_G[Number(n) - 1]) : SENZA_OCCHI ? POSE_G.slice(0, 2) : POSE_G;
     const refs = soloVere(nomi.map((f) => join(refsDir, f)));
     for (const [i, posa] of pose.entries()) {
       const job = enqueueJob(
         FOTO, PROMPT_G_DA_ZERO(posa), null, "chatgpt", null, "generate", null, JSON.stringify(refs),
-        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: i + 1, cambiato: "generata da zero: viso da tre foto vere frontali senza occhiali (felpa, muro dorato x2), i suoi occhi veri, luce dalla G" }),
+        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: i + 1, cambiato: `generata da zero: viso da tre foto vere frontali senza occhiali (felpa, muro dorato x2)${SENZA_OCCHI ? "" : ", i suoi occhi veri"}, luce dalla G${process.argv.includes("--pulita") ? ", sfumature pulite senza grana" : ""}` }),
         "openbrowser", JSON.stringify(nomi),
       );
       console.log(`job ${job.id}  posa ${i + 1}`);
