@@ -161,15 +161,17 @@ const POSE_G = [
   "facing the camera, one hand raised loosely in front of the mouth like the collar in the lighting reference, eyes into the lens",
   "facing the camera, chin slightly down, eyes looking just past the lens",
 ];
+const SENZA_OCCHI = process.argv.includes("--senza-occhi");
+const OCCHI_USATI = SENZA_OCCHI ? [] : OCCHI_VERI;
 const PROMPT_G_DA_ZERO = (posa: string) => {
-  const nv = VISO_VERO.length, o1 = nv + 1, o2 = nv + OCCHI_VERI.length, g = o2 + 1;
+  const nv = VISO_VERO.length, o1 = nv + 1, o2 = nv + OCCHI_USATI.length, g = o2 + 1;
   return [
-  `Images 1 to ${nv} are real photos of me, the same person in all of them: they show who I am. Image ${o1} is a sheet of two real macro photos of MY OWN eye. Image ${g} is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
+  `Images 1 to ${nv} are real photos of me, the same person in all of them: they show who I am.${SENZA_OCCHI ? "" : ` Image ${o1} is a sheet of two real macro photos of MY OWN eye.`} Image ${g} is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
   "Create a new photograph of ME: a head-and-shoulders editorial studio portrait for my profile picture, shot on medium-format film.",
   `Pose: ${posa}.`,
   "MUST HAVE, all of them:",
   `1. My real face from images 1 to ${nv}, above all images 2 and 3 which face the camera: same face shape, the same WIDE jaw (my face is as wide at the jaw as at the cheekbones), same chin, same nose, same eyes and thick straight brows, same lips, same age. Do NOT slim, narrow, lengthen, sharpen, beautify or de-age it: a younger or slimmer man is a failure.`,
-  `2. My real eyes from image 2, with the same detail: olive hazel-green iris with fine radial fibres, a golden-green zone around the pupil and a darker olive ring at the edge, crisp and in focus, catching the warm light with a small catchlight; my real lashes. The eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags, no sunken or tired eyes.`,
+  `2. My real eyes ${SENZA_OCCHI ? "from my photos" : `from image ${o1}`}, with the same detail: olive hazel-green iris with fine radial fibres, a golden-green zone around the pupil and a darker olive ring at the edge, crisp and in focus, catching the warm light with a small catchlight; my real lashes. The eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags, no sunken or tired eyes.`,
   "3. My curly dark brown hair with its real volume and hairline, not taller, not a dome.",
   "4. Clean-shaven skin: no beard, no stubble, no shadow of stubble (the light stubble in my photos is NOT part of the result); real skin texture and my small moles where they are in the photos.",
   "5. My small earring exactly as in the photos, same colour and size, nothing bigger or shinier. No glasses of any kind.",
@@ -226,9 +228,10 @@ withProject(PROGETTO, () => {
     return;
   }
   if (process.argv.includes("--g-da-zero")) {
-    const nomi = [...VISO_VERO, ...OCCHI_VERI, REF_G];
+    const nomi = [...VISO_VERO, ...OCCHI_USATI, REF_G];
+    const pose = SENZA_OCCHI ? POSE_G.slice(0, 2) : POSE_G;
     const refs = soloVere(nomi.map((f) => join(refsDir, f)));
-    for (const [i, posa] of POSE_G.entries()) {
+    for (const [i, posa] of pose.entries()) {
       const job = enqueueJob(
         FOTO, PROMPT_G_DA_ZERO(posa), null, "chatgpt", null, "generate", null, JSON.stringify(refs),
         JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: i + 1, cambiato: "generata da zero: viso da tre foto vere frontali senza occhiali (felpa, muro dorato x2), i suoi occhi veri, luce dalla G" }),
