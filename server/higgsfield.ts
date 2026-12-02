@@ -290,13 +290,22 @@ export async function generateEdit(opts: {
   params?: Record<string, unknown>;
   outputPath: string;
   onLog?: (msg: string) => void;
+  /** Ruolo dell'immagine: "image" per i piu', "image_references" per GPT Image 2.5. */
+  mediaRole?: string;
+  /** Immagini in piu' (es. un fotogramma di riferimento per ottica e luce), dopo la principale. */
+  extraImagePaths?: string[];
 }): Promise<{ credits: number | null }> {
-  const { imagePath, prompt, model, params = {}, outputPath, onLog } = opts;
+  const { imagePath, prompt, model, params = {}, outputPath, onLog, mediaRole } = opts;
   const log = onLog ?? (() => {});
 
   log(`upload ${imagePath.split("/").pop()}`);
   const mediaId = await uploadImage(imagePath);
-  return eseguiGenerazione({ prompt, model, params, outputPath, onLog, mediaId });
+  const extraIds: string[] = [];
+  for (const p of opts.extraImagePaths ?? []) {
+    log(`upload ${p.split("/").pop()}`);
+    extraIds.push(await uploadImage(p));
+  }
+  return eseguiGenerazione({ prompt, model, params, outputPath, onLog, mediaId, mediaRole, extraIds });
 }
 
 async function eseguiGenerazione(opts: {
@@ -306,6 +315,8 @@ async function eseguiGenerazione(opts: {
   outputPath: string;
   onLog?: (msg: string) => void;
   mediaId: string | null;
+  mediaRole?: string;
+  extraIds?: string[];
 }): Promise<{ credits: number | null }> {
   const { prompt, model, params = {}, outputPath, mediaId } = opts;
   const log = opts.onLog ?? (() => {});
@@ -325,7 +336,14 @@ async function eseguiGenerazione(opts: {
     params: {
       model,
       prompt,
-      ...(mediaId ? { medias: [{ role: "image", value: mediaId }] } : {}),
+      ...(mediaId
+        ? {
+            medias: [mediaId, ...(opts.extraIds ?? [])].map((value) => ({
+              role: opts.mediaRole ?? "image",
+              value,
+            })),
+          }
+        : {}),
       ...params,
     },
   });
