@@ -156,7 +156,11 @@ const PROMPT_G_VERA = [
 // Attilio il 02/12: «hai nuovamente cambiato reference dalla 762, non dovevi». Le reference di v759-v762
 // (che gli piacevano) sono queste e non si toccano senza un suo ok: foglio viso 4 in 1, foglio occhi 2 in 1, G.
 const VISO_VERO = ["io-viso-4in1.jpg"];
-const OCCHI_VERI = ["io-occhi-2in1.jpg"];
+// Attilio il 02/12 su v775-v779: «il colore e i tratti dei miei occhi non sono rispettati», «sopracciglio
+// sinistro troppo spesso». Le due macro mostravano solo l'iride: ora a sinistra l'occhio intero col
+// sopracciglio in luce naturale (io-occhio-07), a destra la macro dell'iride (io-occhio-01).
+const OCCHI_VERI = ["io-occhio-e-sopracciglio-2in1.jpg"];
+const FONDO_CARTA = process.argv.includes("--fondo-carta");
 const POSE_G = [
   "facing the camera straight on, eyes looking into the lens",
   "head slightly turned, eyes looking into the lens",
@@ -165,21 +169,23 @@ const POSE_G = [
 ];
 const PROMPT_G_DA_ZERO = (posa: string) => {
   return [
-  `Image 1 is a sheet of four real photos of me (same person in all four panels): it shows who I am. Two panels show me with glasses and one with a beard: ignore glasses and beard, they are not part of the result. Image 2 is a sheet of two real macro photos of MY OWN eye. Image 3 is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
+  `Image 1 is a sheet of four real photos of me (same person in all four panels): it shows who I am. Two panels show me with glasses and one with a beard: ignore glasses and beard, they are not part of the result. Image 2 is a sheet of two real photos of MY OWN eye: on the left my whole eye and eyebrow in natural light (shape of the eye, lids, lashes, brow), on the right a macro of my iris (its colour and pattern). Image 3 is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
   "Create a new photograph of ME: a head-and-shoulders editorial studio portrait for my profile picture, shot on medium-format film.",
   `Pose: ${posa}.`,
   "MUST HAVE, all of them:",
-  `1. My real face from image 1: same face shape, same jaw width and rounded chin, same nose, same eyes and thick brows, same lips. Do NOT slim, lengthen, sharpen, beautify or de-age it.`,
-  `2. My real eyes from image 2, with the same detail: olive hazel-green iris with fine radial fibres, a golden-green zone around the pupil and a darker olive ring at the edge, crisp and in focus, catching the warm light with a small catchlight; my real lashes. The eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags, no sunken or tired eyes.`,
+  `1. My real face from image 1: same face shape, same jaw width and rounded chin, same nose, same eyes and brows, same lips. Do NOT slim, lengthen, sharpen, beautify or de-age it.`,
+  `2. My real eyes and brows from image 2. Eyes: the same almond shape, the same upper-lid crease and lid height, the same lashes; the iris is olive green-hazel with a golden-brown ring around the pupil and fine radial fibres, and it stays olive green even inside the warm light: NOT amber, NOT gold, NOT brown, NOT lighter. Crisp, in focus, a small catchlight; the eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags, no sunken or tired eyes. Brows: medium thickness, made of fine separate hairs with skin visible between them and a tapering tail, exactly like image 2; both brows equally thin, the LEFT brow (on the right side of the picture) NOT thicker, NOT darker, NOT bushier, NOT filled in or drawn.`,
   "3. My curly dark brown hair with its real volume and hairline, not taller, not a dome.",
   "4. Clean-shaven skin as in the top-right panel of image 1: no beard, no stubble, no shadow of stubble; real skin texture and my small moles where they are in the photos.",
   "5. My small earring exactly as in the photos, same colour and size, nothing bigger or shinier. No glasses of any kind.",
   "6. Light exactly like the lighting reference: one narrow band of warm hard light across the eyes and brows, the eyes are the brightest point; forehead, hair, nose, mouth and jaw fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
   // Il blu del feed di Attilio misura tinta 200° (rgb 88,119,142), il fondo di v760-v773 224°: «leggermente più ciano».
-  "7. Backdrop like the lighting reference but slightly more cyan: seamless deep petrol-blue studio paper (dark areas around #12283A, a blue leaning a little towards cyan, not navy, not purple) with a smooth gradient brightening to a soft cyan-steel glow at the bottom (around #5A788C); nothing else: no room, no screens, no objects, no text.",
+  FONDO_CARTA
+    ? "7. Backdrop: a REAL seamless paper backdrop photographed with a real light, slightly more cyan than the lighting reference: deep petrol-blue (dark areas around #12283A, not navy, not purple) brightening to a soft cyan-steel glow at the bottom (around #5A788C), with the faint even texture of real matte paper over the whole surface, so it reads as a photographed surface and not a digital fill: no mottled or smeared patches, no blotches, no banding; nothing else: no room, no screens, no objects, no text."
+    : "7. Backdrop like the lighting reference but slightly more cyan: seamless deep petrol-blue studio paper (dark areas around #12283A, a blue leaning a little towards cyan, not navy, not purple) with a smooth gradient brightening to a soft cyan-steel glow at the bottom (around #5A788C); nothing else: no room, no screens, no objects, no text.",
   "8. A plain black top, near-black in the blue light.",
   !process.argv.includes("--con-grana")
-    ? "9. Clean photograph with NO grain and NO noise: the backdrop gradient is perfectly smooth, no speckles, no coloured dots, no blotches, no banding in the dark blues; the skin keeps its real texture, nothing plastic, no glow. Square format."
+    ? "9. Clean photograph with NO grain and NO noise: the backdrop gradient is perfectly smooth, no speckles, no coloured dots, no blotches, no mottled or smeared patches, no banding in the dark blues; the skin keeps its real texture, nothing plastic, no glow. Square format."
     : "9. Fine analog film grain, slightly soft like a scan; it must look like an untouched photograph, not CGI, no smoothing, no glow. Square format.",
 ].join("\n");
 };
@@ -237,7 +243,7 @@ withProject(PROGETTO, () => {
     for (const [i, posa] of pose.entries()) {
       const job = enqueueJob(
         FOTO, PROMPT_G_DA_ZERO(posa), null, "chatgpt", null, "generate", null, JSON.stringify(refs),
-        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: POSE_G.indexOf(posa) + 1, cambiato: `stesse reference di v759-v762 (foglio viso 4 in 1, foglio occhi 2 in 1, G), fondo un po' più ciano come il feed${process.argv.includes("--con-grana") ? ", grana da pellicola" : ", sfumature pulite senza grana"}` }),
+        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: POSE_G.indexOf(posa) + 1, cambiato: `foglio viso 4 in 1 e G come v759-v762; occhi da occhio intero con sopracciglio + macro dell'iride, iride verde oliva, sopracciglio sinistro non più spesso; fondo più ciano${FONDO_CARTA ? ", fondale di carta vera" : ""}${process.argv.includes("--con-grana") ? ", grana da pellicola" : ", sfumature pulite senza grana"}` }),
         "openbrowser", JSON.stringify(nomi),
       );
       console.log(`job ${job.id}  posa ${POSE_G.indexOf(posa) + 1}`);
