@@ -2,6 +2,7 @@ import { Download, Globe, RotateCcw, Save, Stamp } from "lucide-react";
 import { IngressiVersione } from "./IngressiVersione";
 import { AnnotationLayer } from "../AnnotationLayer";
 import { FullscreenView } from "./FullscreenView";
+import { DESTINATIONS, IgAvatarPreview, type Destination } from "./DestinationPreview";
 import type { Ingresso } from "../../api/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -113,6 +114,15 @@ export function PhotoPipeline({
   } = useHistory<ColorGrade>(effectiveGrade);
   const [saving, setSaving] = useState(false);
   const [compare, setCompare] = useState(false);
+  // Dove andra' la foto (per ora: avatar Instagram). Resta acceso mentre si
+  // sfogliano le versioni e fra una visita e l'altra, cosi' si confrontano li'.
+  const [dest, setDest] = useState<Destination | null>(
+    () => (localStorage.getItem("darkroom.detail.dest") as Destination | null) || null,
+  );
+  useEffect(() => {
+    if (dest) localStorage.setItem("darkroom.detail.dest", dest);
+    else localStorage.removeItem("darkroom.detail.dest");
+  }, [dest]);
   const [baking, setBaking] = useState(false);
   const [savingGlobal, setSavingGlobal] = useState(false);
   // Feedback for the two non-per-photo-save actions (bake, save-as-global) —
@@ -493,6 +503,9 @@ export function PhotoPipeline({
         {ingressi && (
           <IngressiVersione photoId={photoId} voci={ingressi.voci} prompt={ingressi.prompt} />
         )}
+        {dest === "ig-avatar" && hasVersion && versionNumber != null && (
+          <IgAvatarPreview src={displaySrc} photoId={photoId} versionNumber={versionNumber} />
+        )}
         {hasVersion && (
           <div
             className="absolute bottom-2 right-2 z-20 flex gap-2"
@@ -502,6 +515,24 @@ export function PhotoPipeline({
             onMouseDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
           >
+            {DESTINATIONS.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                aria-pressed={dest === d.id}
+                data-testid={`dest-${d.id}-toggle`}
+                title="Mostra questa versione dove andrà, alle misure vere"
+                onClick={() => setDest((cur) => (cur === d.id ? null : d.id))}
+                className={
+                  "h-8 px-3 rounded border text-xs " +
+                  (dest === d.id
+                    ? "border-sky-400 bg-sky-500/20 text-sky-100"
+                    : "border-neutral-500 bg-neutral-950/85 text-neutral-100 hover:border-neutral-200")
+                }
+              >
+                {dest === d.id ? `✓ come ${d.label}` : `come ${d.label}`}
+              </button>
+            ))}
             <button
               type="button"
               onClick={() => setFullscreen(true)}
