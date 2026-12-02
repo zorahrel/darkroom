@@ -161,7 +161,7 @@ const VISO_VERO = ["io-viso-4in1.jpg"];
 // sopracciglio in luce naturale (io-occhio-07), a destra la macro dell'iride (io-occhio-01).
 const OCCHI_VERI = ["io-occhio-e-sopracciglio-2in1.jpg"];
 const FONDO_CARTA = process.argv.includes("--fondo-carta");
-const POSE_G = [
+export const POSE_G = [
   "facing the camera straight on, eyes looking into the lens",
   "head slightly turned, eyes looking into the lens",
   "facing the camera, one hand raised loosely in front of the mouth like the collar in the lighting reference, eyes into the lens",
@@ -170,7 +170,7 @@ const POSE_G = [
 // Attilio il 02/12: v783 «ancora non sono io, verificare tutte le proporzioni». scripts/misura_proporzioni.py
 // (4a1b682) sulle sue frontali: sopracciglia troppo basse e piatte (-45%/-35% dalla palpebra, spessore -14%),
 // mento corto (-12%) e mascella stretta sotto la bocca (-11%). Correzioni mirate qui sotto, reference invariate.
-const PROMPT_G_DA_ZERO = (posa: string) => {
+export const PROMPT_G_DA_ZERO = (posa: string) => {
   return [
   `Image 1 is a sheet of four real photos of me (same person in all four panels): it shows who I am. Two panels show me with glasses and one with a beard: ignore glasses and beard, they are not part of the result. Image 2 is a sheet of two real photos of MY OWN eye: on the left my whole eye and eyebrow in natural light (shape of the eye, lids, lashes, brow), on the right a macro of my iris (its colour and pattern). Image 3 is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
   "Create a new photograph of ME: a head-and-shoulders editorial studio portrait for my profile picture, shot on medium-format film.",
@@ -207,7 +207,8 @@ function soloVere(paths: string[]): string[] {
 
 function arg(n: string, d?: string) { const i = process.argv.indexOf(`--${n}`); return i >= 0 ? process.argv[i + 1] : d; }
 
-withProject(PROGETTO, () => {
+// Solo da riga di comando: genera_openai_api.ts importa il prompt e non deve accodare job.
+if (import.meta.main) withProject(PROGETTO, () => {
   initSchema();
   const da = Number(arg("da", "611"));
   const giri = Number(arg("giri", "8"));
