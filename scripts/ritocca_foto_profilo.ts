@@ -167,14 +167,17 @@ const POSE_G = [
   "facing the camera, one hand raised loosely in front of the mouth like the collar in the lighting reference, eyes into the lens",
   "facing the camera, chin slightly down, eyes looking just past the lens",
 ];
+// Attilio il 02/12: v783 «ancora non sono io, verificare tutte le proporzioni». scripts/misura_proporzioni.py
+// (4a1b682) sulle sue frontali: sopracciglia troppo basse e piatte (-45%/-35% dalla palpebra, spessore -14%),
+// mento corto (-12%) e mascella stretta sotto la bocca (-11%). Correzioni mirate qui sotto, reference invariate.
 const PROMPT_G_DA_ZERO = (posa: string) => {
   return [
   `Image 1 is a sheet of four real photos of me (same person in all four panels): it shows who I am. Two panels show me with glasses and one with a beard: ignore glasses and beard, they are not part of the result. Image 2 is a sheet of two real photos of MY OWN eye: on the left my whole eye and eyebrow in natural light (shape of the eye, lids, lashes, brow), on the right a macro of my iris (its colour and pattern). Image 3 is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose.`,
   "Create a new photograph of ME: a head-and-shoulders editorial studio portrait for my profile picture, shot on medium-format film.",
   `Pose: ${posa}.`,
   "MUST HAVE, all of them:",
-  `1. My real face from image 1: same face shape, same jaw width and rounded chin, same nose, same eyes and brows, same lips. Do NOT slim, lengthen, sharpen, beautify or de-age it.`,
-  `2. My real eyes and brows from image 2. Eyes: the same almond shape, the same upper-lid crease and lid height, the same lashes; the iris is olive green-hazel with a golden-brown ring around the pupil and fine radial fibres, and it stays olive green even inside the warm light: NOT amber, NOT gold, NOT brown, NOT lighter. Crisp, in focus, a small catchlight; the eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags, no sunken or tired eyes. Brows: medium thickness, made of fine separate hairs with skin visible between them and a tapering tail, exactly like image 2; both brows equally thin, the LEFT brow (on the right side of the picture) NOT thicker, NOT darker, NOT bushier, NOT filled in or drawn.`,
+  `1. My real face from image 1: same face shape, same jaw width and rounded chin, same nose, same eyes and brows, same lips. A full oval lower face with a LONGER chin: the distance from my lips to the bottom of my chin equals the width of my mouth, the jaw does not narrow under the mouth. The face is slightly longer than wide. Thin upper lip, lower lip only slightly fuller, natural, not plump. Do NOT slim, sharpen, beautify or de-age it.`,
+  `2. My real eyes and brows from image 2. Eyes: the same almond shape, the same upper-lid crease and lid height, the same lashes; the iris is olive green-hazel with a golden-brown ring around the pupil and fine radial fibres, and it stays olive green even inside the warm light: NOT amber, NOT gold, NOT brown, NOT lighter. Crisp, in focus, a small catchlight; the eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags, no sunken or tired eyes. Brows: sitting clearly HIGHER above the eyes, relaxed: the gap between each brow and its upper eyelid is almost half the width of an eye, never low, hooded or frowning; medium thickness like in my photos (not thin, not bushy), made of fine separate hairs with a gentle rise towards the outer end and a tapering tail, not straight flat bars, exactly like image 2; both brows the same thickness, the LEFT brow (on the right side of the picture) NOT thicker or darker than the other, NOT filled in or drawn.`,
   "3. My curly dark brown hair with its real volume and hairline, not taller, not a dome.",
   "4. Clean-shaven skin as in the top-right panel of image 1: no beard, no stubble, no shadow of stubble; real skin texture and my small moles where they are in the photos.",
   "5. My small earring exactly as in the photos, same colour and size, nothing bigger or shinier. No glasses of any kind.",
@@ -244,7 +247,7 @@ withProject(PROGETTO, () => {
     for (const [i, posa] of pose.entries()) {
       const job = enqueueJob(
         FOTO, PROMPT_G_DA_ZERO(posa), null, "chatgpt", null, "generate", null, JSON.stringify(refs),
-        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: POSE_G.indexOf(posa) + 1, cambiato: `foglio viso 4 in 1 e G come v759-v762; occhi da occhio intero con sopracciglio + macro dell'iride, iride verde oliva, sopracciglio sinistro non più spesso; fondo più ciano${FONDO_CARTA ? ", fondale di carta vera" : ""}${process.argv.includes("--con-grana") ? ", grana da pellicola" : ", sfumature pulite senza grana"}` }),
+        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: POSE_G.indexOf(posa) + 1, cambiato: `reference come v781-v784; corretti i tratti misurati: sopracciglia più alte e meno piatte, mento più lungo, mascella che non si stringe sotto la bocca; fondo più ciano${FONDO_CARTA ? ", fondale di carta vera" : ""}${process.argv.includes("--con-grana") ? ", grana da pellicola" : ", sfumature pulite senza grana"}` }),
         "openbrowser", JSON.stringify(nomi),
       );
       console.log(`job ${job.id}  posa ${POSE_G.indexOf(posa) + 1}`);
