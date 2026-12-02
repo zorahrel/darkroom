@@ -8,6 +8,7 @@
  *   bun run scripts/genera_openai_api.ts --dry-run          (solo stima, nessuna spesa)
  *   bun run scripts/genera_openai_api.ts --n 4 [--model gpt-image-2.6-sunburst] [--fidelity high|omit] [--pose 1]
  *   bun run scripts/genera_openai_api.ts --via higgsfield --n 4 [--model gpt_image_2_6] [--cap 20]
+ *   bun run scripts/genera_openai_api.ts --via higgsfield --model soul_2 --soul-id ID --n 4 [--style-ref g-keive-ex-pectativa.jpg] [--cap 35]
  *
  * OpenAI: la chiave la legge lo script dal Keychain (servizio openai, account darkroom), o da
  * OPENAI_API_KEY: mai su riga di comando, mai su file, mai stampata. Tetto in USD (default 5).
@@ -20,12 +21,14 @@ import { execFileSync } from "node:child_process";
 import { withProject, dirsFor } from "../server/project.ts";
 import { db, initSchema, nextVersionNumber } from "../server/db.ts";
 import { scriviIngressiVariante } from "../server/jobs.ts";
-import { generateEdit, getCost, balance } from "../server/higgsfield.ts";
+import { generateEdit, generaDaTesto, getCost, balance } from "../server/higgsfield.ts";
 import { PROMPT_G_DA_ZERO, POSE_G } from "./ritocca_foto_profilo.ts";
 
 const PROJECT = "profilo";
 const PHOTO = "1";
-const RECIPE = "profilo-G-da-zero-openai-api";
+// Soul (identità addestrata) ha la sua ricetta: la spesa e il tetto si contano a parte.
+const IS_SOUL = /^soul/.test(process.argv[process.argv.indexOf("--model") + 1] ?? "");
+const RECIPE = IS_SOUL ? "profilo-soul-id" : "profilo-G-da-zero-openai-api";
 // Le reference di v785-v788, in quest'ordine: viso, occhio+sopracciglio, luce della G. Mai una generata.
 const REFS = ["io-viso-4in1.jpg", "io-occhio-e-sopracciglio-2in1.jpg", "g-keive-ex-pectativa.jpg"];
 // Prezzi in USD per milione di token (pricing ufficiale, uguali per gpt-image-2, 2.5 e 2.6).
@@ -50,6 +53,33 @@ const size = arg("size", "1024x1024")!;
 const resolution = arg("resolution", "2k")!; // solo Higgsfield: 1k|2k|4k, quadrato via aspect_ratio 1:1
 const cap = Number(arg("cap", via === "higgsfield" ? "20" : "5"));
 const dryRun = process.argv.includes("--dry-run");
+const soulId = arg("soul-id");
+// Soul accetta UNA immagine (ruolo image): la G entra solo come riferimento di luce, mai di viso.
+const styleRef = arg("style-ref");
+const SOUL_LIST = "tmp-lab/soul-id-foto.txt";
+
+/**
+ * Il prompt --g-da-zero adattato a Soul: Soul non riceve il foglio viso né quello degli occhi
+ * (l'identità sta nel Soul ID), quindi spariscono «image 1/2»; restano le correzioni misurate
+ * (sopracciglia alte con arco, mento lungo, iride verde oliva), la luce a banda e il fondo centrato.
+ */
+const PROMPT_SOUL = (posa: string, withLightRef: boolean) => [
+  withLightRef
+    ? "The attached image is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose."
+    : null,
+  "A head-and-shoulders editorial studio portrait of this man for his profile picture, shot on medium-format film.",
+  `Pose: ${posa}.`,
+  "MUST HAVE, all of them:",
+  "1. His real face: same face shape, same jaw width and rounded chin, same nose, eyes, brows and lips. A full oval lower face with a LONGER chin: the distance from the lips to the bottom of the chin equals the width of the mouth, the jaw does not narrow under the mouth. The face is slightly longer than wide. Thin upper lip, lower lip only slightly fuller, natural, not plump. Do NOT slim, sharpen, beautify or de-age it.",
+  "2. Eyes: almond shape, natural upper-lid crease; the iris is olive green-hazel with a golden-brown ring around the pupil and fine radial fibres, and it stays olive green even inside the warm light: NOT amber, NOT gold, NOT brown. Crisp, in focus, a small catchlight; the eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags. Brows: sitting clearly HIGHER above the eyes, relaxed: the gap between each brow and its upper eyelid is almost half the width of an eye, never low, hooded or frowning; medium thickness, made of fine separate hairs with a gentle arch rising towards the outer end and a tapering tail, not straight flat bars; both brows the same thickness, not filled in or drawn.",
+  "3. His curly dark brown hair with its real volume and hairline, not taller, not a dome.",
+  "4. Clean-shaven skin: no beard, no stubble, no shadow of stubble; real skin texture and his small moles.",
+  "5. His small earring, nothing bigger or shinier. No glasses of any kind.",
+  "6. Light: one narrow band of warm hard light across the eyes and brows, the eyes are the brightest point; forehead, hair, nose, mouth and jaw fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
+  "7. Backdrop: seamless deep petrol-blue studio paper (dark areas around #12283A, a blue leaning a little towards cyan, not navy, not purple) with a smooth gradient: a soft cyan-steel glow (around #5A788C) CENTRED right behind his head and shoulders, falling off evenly towards all four edges, darkest at the top corners, never pushed to the bottom; nothing else: no room, no screens, no objects, no text.",
+  "8. A plain black top, near-black in the blue light.",
+  "9. Clean photograph with NO grain and NO noise: the backdrop gradient is perfectly smooth, no speckles, no coloured dots, no blotches, no mottled or smeared patches, no banding in the dark blues; the skin keeps its real texture, nothing plastic, no glow. Square format.",
+].filter(Boolean).join("\n");
 
 function apiKey(): string {
   if (process.env.OPENAI_API_KEY) return process.env.OPENAI_API_KEY;
@@ -80,6 +110,11 @@ function spentSoFar(): number {
   }, 0);
 }
 
+/** Quante foto hanno addestrato il Soul ID (righe non commento della lista). */
+function soulPhotos(): number {
+  return readFileSync(SOUL_LIST, "utf8").split("\n").filter((l) => l.trim() && !l.startsWith("#")).length;
+}
+
 /** Una versione della foto 1 con il prompt esatto e le 3 reference, come le altre di Darkroom. */
 function saveVersion(png: Buffer, prompt: string, refs: string[], o: {
   provider: string; providerParams: object; note: string; credits: number | null; extra: object;
@@ -87,7 +122,7 @@ function saveVersion(png: Buffer, prompt: string, refs: string[], o: {
   const num = nextVersionNumber(PHOTO);
   const dest = join(dirsFor(PROJECT).DATA_DIR, "generations", PHOTO, `v${num}.png`);
   writeFileSync(dest, png);
-  const cfg = JSON.stringify({ recipe: RECIPE, via, sources: [], refs: REFS, posa: pose, ...o.providerParams, ...o.extra });
+  const cfg = JSON.stringify({ recipe: RECIPE, via, sources: [], refs: refs.map((p) => p.split("/").pop()), posa: pose, ...o.providerParams, ...o.extra });
   const id = db().query<{ id: number }, (string | number | null)[]>(
     `INSERT INTO versions (photo_id, version_number, image_path, prompt_used, config, provider, provider_params, credits, source, note, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'generated', ?, ?) RETURNING id`,
@@ -158,7 +193,11 @@ async function viaOpenAI(prompt: string, refs: string[]) {
 async function viaHiggsfield(prompt: string, refs: string[]) {
   // Il modello non ha un parametro di fedeltà alle reference (models_explore get gpt_image_2_6):
   // la qualità e la risoluzione sono le uniche manopole, e le reference passano come image_references.
-  const params = { quality, resolution, aspect_ratio: "1:1", batch_size: 1 };
+  if (IS_SOUL && !soulId) throw new Error("--soul-id obbligatorio con un modello soul");
+  // Soul: qualità a tier (2k) e soul_id; GPT Image: qualità, risoluzione e lotto.
+  const params: Record<string, unknown> = IS_SOUL
+    ? { quality: "2k", aspect_ratio: "1:1", soul_id: soulId }
+    : { quality, resolution, aspect_ratio: "1:1", batch_size: 1 };
   const unit = (await getCost(model, prompt, params))?.credits_exact;
   if (unit == null) throw new Error("preventivo Higgsfield non disponibile: fermo");
   const spent = spentSoFar();
@@ -175,20 +214,28 @@ async function viaHiggsfield(prompt: string, refs: string[]) {
     if (spent + spentNow + unit > cap) { console.log("tetto raggiunto: mi fermo"); break; }
     const t0 = Date.now();
     try {
-      const r = await generateEdit({
-        imagePath: refs[0], extraImagePaths: refs.slice(1), mediaRole: "image_references",
-        prompt, model, params, outputPath: tmp, onLog: () => {},
-      });
+      const r = !IS_SOUL
+        ? await generateEdit({
+            imagePath: refs[0], extraImagePaths: refs.slice(1), mediaRole: "image_references",
+            prompt, model, params, outputPath: tmp, onLog: () => {},
+          })
+        : refs.length
+          ? await generateEdit({ imagePath: refs[0], mediaRole: "image", prompt, model, params, outputPath: tmp })
+          : await generaDaTesto({ prompt, model, params, outputPath: tmp });
       const credits = r.credits ?? unit;
       spentNow += credits;
       const png = readFileSync(tmp);
       unlinkSync(tmp);
       const num = saveVersion(png, prompt, refs, {
         provider: "higgsfield", providerParams: { model, params }, credits,
-        note: `Higgsfield ${model} (GPT Image 2.6 Sunburst), quality ${quality}, ${resolution} 1:1, reference image_references; nessun parametro di fedeltà nel modello; ${credits} crediti`,
+        note: IS_SOUL
+          ? `Higgsfield ${model}, Soul ID Attilio (${soulPhotos()} foto, elenco in ${SOUL_LIST}), 2k 1:1, ${refs.length ? "G solo come riferimento di luce" : "solo testo"}; ${credits} crediti`
+          : `Higgsfield ${model} (GPT Image 2.6 Sunburst), quality ${quality}, ${resolution} 1:1, reference image_references; nessun parametro di fedeltà nel modello; ${credits} crediti`,
         extra: {
           credits, index: i,
-          cambiato: `stesso prompt e reference di v785-v788, ma GPT Image 2.6 via Higgsfield invece di ChatGPT web`,
+          cambiato: IS_SOUL
+            ? `prompt --g-da-zero adattato a Soul (senza fogli viso/occhi), identità dal Soul ID ${soulId}`
+            : `stesso prompt e reference di v785-v788, ma GPT Image 2.6 via Higgsfield invece di ChatGPT web`,
         },
       });
       console.log(`v${num} ← ${model} #${i} · ${credits} crediti · ${Math.round((Date.now() - t0) / 1000)}s`);
@@ -205,8 +252,8 @@ await withProject(PROJECT, async () => {
   initSchema();
   const posa = POSE_G[pose - 1];
   if (!posa) throw new Error(`posa ${pose} inesistente`);
-  const prompt = PROMPT_G_DA_ZERO(posa);
-  const refs = REFS.map((f) => join(dirsFor(PROJECT).DATA_DIR, "refs", f));
+  const prompt = IS_SOUL ? PROMPT_SOUL(posa, !!styleRef) : PROMPT_G_DA_ZERO(posa);
+  const refs = (IS_SOUL ? (styleRef ? [styleRef] : []) : REFS).map((f) => join(dirsFor(PROJECT).DATA_DIR, "refs", f));
   for (const p of refs) if (!existsSync(p)) throw new Error(`reference mancante: ${p}`);
   if (via === "higgsfield") await viaHiggsfield(prompt, refs);
   else await viaOpenAI(prompt, refs);

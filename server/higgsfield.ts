@@ -228,7 +228,7 @@ async function normalizeOrientation(srcPath: string): Promise<{
   return { path: srcPath, cleanup: false };
 }
 
-async function uploadImage(localPath: string): Promise<string> {
+export async function uploadImage(localPath: string): Promise<string> {
   const oriented = await normalizeOrientation(localPath);
   try {
     const filename = (oriented.path.split("/").pop() ?? "image.jpg").replace(
