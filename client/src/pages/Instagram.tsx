@@ -18,7 +18,7 @@ import { FullscreenView } from "../components/detail/FullscreenView";
  */
 
 type Kind = "reel" | "carousel" | "photo";
-type Profile = {
+export type Profile = {
   username: string;
   fetched_at: number;
   full_name: string;
@@ -30,7 +30,7 @@ type Profile = {
   posts: { href: string; kind: Kind; alt: string; image: string | null }[];
 };
 type AvatarRef = { project: string; photo: string; version: number; focus_y?: number };
-type Planned = { id: string; title: string; caption: string; photo_count: number; kind: Kind; cover: string | null };
+export type Planned = { id: string; title: string; caption: string; photo_count: number; kind: Kind; cover: string | null };
 type Payload = {
   avatar_candidates?: { version: number; url: string; current: boolean }[];
   settings: {
@@ -518,7 +518,7 @@ function Phone({
   );
 }
 
-function ProfileView({
+export function ProfileView({
   onOpen,
   p,
   dark,
@@ -690,7 +690,7 @@ const TAB_SPACE = 104;
  * Home, Reels, Messaggi, Cerca, Profilo. Il «crea» non e' piu' qui, sta in alto.
  * Sotto, l'indicatore home dell'iPhone.
  */
-function TabBar({ dark, avatar, focusY }: { dark: boolean; avatar: string | null; focusY: number }) {
+export function TabBar({ dark, avatar, focusY }: { dark: boolean; avatar: string | null; focusY: number }) {
   const fg = dark ? "#f5f5f5" : "#000";
   return (
     <>

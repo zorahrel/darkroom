@@ -2,7 +2,7 @@ import { Download, Globe, RotateCcw, Save, Stamp } from "lucide-react";
 import { IngressiVersione } from "./IngressiVersione";
 import { AnnotationLayer } from "../AnnotationLayer";
 import { FullscreenView } from "./FullscreenView";
-import { DESTINATIONS, IgAvatarPreview, type Destination } from "./DestinationPreview";
+import { DESTINATIONS, IgAvatarPreview, IgProfilePreview, type Destination } from "./DestinationPreview";
 import type { Ingresso } from "../../api/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
@@ -496,9 +496,9 @@ export function PhotoPipeline({
           }
           draggable={false}
         />
-        <span className="absolute bottom-2 left-2 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-neutral-200 pointer-events-none">
+        {!dest && <span className="absolute bottom-2 left-2 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-neutral-200 pointer-events-none">
           {busy ? "carico…" : showBase ? "originale ChatGPT (no grade)" : "grade completo"}
-        </span>
+        </span>}
         {busy && <Spinner />}
         {ingressi && (
           <IngressiVersione photoId={photoId} voci={ingressi.voci} prompt={ingressi.prompt} />
@@ -506,6 +506,7 @@ export function PhotoPipeline({
         {dest === "ig-avatar" && hasVersion && versionNumber != null && (
           <IgAvatarPreview src={displaySrc} photoId={photoId} versionNumber={versionNumber} />
         )}
+        {dest === "ig-profilo" && hasVersion && <IgProfilePreview src={displaySrc} />}
         {hasVersion && (
           <div
             className="absolute bottom-2 right-2 z-20 flex gap-2"
@@ -524,26 +525,26 @@ export function PhotoPipeline({
                 title="Mostra questa versione dove andrà, alle misure vere"
                 onClick={() => setDest((cur) => (cur === d.id ? null : d.id))}
                 className={
-                  "h-8 px-3 rounded border text-xs " +
+                  "h-8 px-2.5 sm:px-3 rounded border text-xs whitespace-nowrap " +
                   (dest === d.id
                     ? "border-sky-400 bg-sky-500/20 text-sky-100"
                     : "border-neutral-500 bg-neutral-950/85 text-neutral-100 hover:border-neutral-200")
                 }
               >
-                {dest === d.id ? `✓ come ${d.label}` : `come ${d.label}`}
+                {dest === d.id ? `✓ ${d.label}` : d.label}
               </button>
             ))}
             <button
               type="button"
               onClick={() => setFullscreen(true)}
-              className="h-8 px-3 rounded border border-neutral-500 bg-neutral-950/85 text-xs text-neutral-100 hover:border-neutral-200"
+              className="h-8 px-2.5 sm:px-3 whitespace-nowrap rounded border border-neutral-500 bg-neutral-950/85 text-xs text-neutral-100 hover:border-neutral-200"
             >
               schermo intero
             </button>
             <button
               type="button"
               onClick={() => setAnnotating(true)}
-              className="h-8 px-3 rounded border border-neutral-500 bg-neutral-950/85 text-xs text-neutral-100 hover:border-neutral-200"
+              className="h-8 px-2.5 sm:px-3 whitespace-nowrap rounded border border-neutral-500 bg-neutral-950/85 text-xs text-neutral-100 hover:border-neutral-200"
             >
               annota{annotationCount > 0 ? ` · ${annotationCount}` : ""}
             </button>

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { assoluto, currentProject, jsonFetch } from "../../api/http";
+import { ProfileView, TabBar, type Planned, type Profile } from "../../pages/Instagram";
 
 /**
  * Anteprima «a destinazione»: la versione aperta mostrata dove andra' a finire,
@@ -15,22 +16,17 @@ import { assoluto, currentProject, jsonFetch } from "../../api/http";
  * quelli della copia del profilo vero (`/api/instagram`), non testo inventato.
  */
 
-export type Destination = "ig-avatar";
+export type Destination = "ig-avatar" | "ig-profilo";
 
 export const DESTINATIONS: { id: Destination; label: string }[] = [
   { id: "ig-avatar", label: "avatar IG" },
+  { id: "ig-profilo", label: "profilo IG" },
 ];
 
 type IgPayload = {
   settings: { avatar: { project: string; photo: string; version: number; focus_y?: number } | null };
-  profile: {
-    username: string;
-    full_name: string;
-    counts: { posts: string | null; followers: string | null; following: string | null };
-    bio: string[];
-    avatar: string | null;
-    highlights: { title: string; image: string | null }[];
-  } | null;
+  profile: Profile | null;
+  planned: Planned[];
 };
 
 // Il profilo cambia di rado: una lettura per sessione, condivisa fra le versioni.
@@ -122,7 +118,7 @@ export function IgAvatarPreview({
   return (
     <div
       data-testid="dest-ig-avatar"
-      className="absolute inset-0 z-10 overflow-y-auto"
+      className="absolute inset-x-0 top-0 bottom-12 z-10 overflow-y-auto"
       style={{ background: bg, color: fg, fontSize: 14, fontFamily: "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" }}
       // Il riquadro sotto mostra l'originale finche' e' premuto: qui non deve scattare.
       onMouseDown={(e) => e.stopPropagation()}
@@ -239,6 +235,61 @@ export function IgAvatarPreview({
             {circle(28, src, "barra")}
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * La pagina del profilo intera, come la vede chi la apre: la stessa di
+ * `pages/Instagram.tsx` (intestazione, highlight, griglia dei post veri e di
+ * quelli del progetto non ancora usciti), con la versione aperta come avatar.
+ */
+export function IgProfilePreview({ src: rel }: { src: string }) {
+  // ProfileView e TabBar passano l'avatar da `assoluto`, che antepone la radice
+  // dell'API a ogni percorso: l'URL gia' pronto dell'anteprima va reso assoluto.
+  const src = new URL(rel, window.location.href).href;
+  const [ig, setIg] = useState<IgPayload | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const dark = localStorage.getItem("darkroom.ig.tema") !== "chiaro";
+  useEffect(() => {
+    loadIg().then(setIg, (e) => setErr(String((e as Error).message ?? e)));
+  }, []);
+  const p = ig?.profile ?? null;
+  const planned = (ig?.planned ?? []).filter((x) => x.cover);
+  const real = Number((p?.counts.posts ?? "").replace(/[.,]/g, "")) || null;
+  const postCount = real != null ? (real + planned.length).toLocaleString("it-IT") : (p?.counts.posts ?? null);
+  const focusY = ig?.settings.avatar?.focus_y ?? 0.32;
+  const bg = dark ? "#000" : "#fff";
+  return (
+    <div
+      data-testid="dest-ig-profilo"
+      className="absolute inset-x-0 top-0 bottom-12 z-10 overflow-y-auto"
+      style={{ background: dark ? "#0a0a0a" : "#e5e5e5" }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onTouchStart={(e) => e.stopPropagation()}
+    >
+      <div
+        className="relative mx-auto min-h-full"
+        style={{ width: 393, maxWidth: "100%", background: bg, color: dark ? "#f5f5f5" : "#000", fontSize: 14, fontFamily: "-apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif" }}
+      >
+        {err && <div style={{ padding: 16, color: "#f87171", fontSize: 12 }}>Profilo non letto: {err}</div>}
+        {ig && !p && (
+          <div style={{ padding: 16, fontSize: 13, opacity: 0.7 }}>
+            Nessun account collegato a questo progetto: sceglilo nella pagina Instagram (Impostazioni).
+          </div>
+        )}
+        {p && (
+          <>
+            <ProfileView p={p} dark={dark} avatar={src} focusY={focusY} postCount={postCount} planned={planned} />
+            {/* La barra galleggia in fondo alla finestra visibile, come nell'app. */}
+            <div className="sticky bottom-0" style={{ height: 0 }}>
+              <div className="absolute inset-x-0 bottom-0" style={{ height: 104 }}>
+                <TabBar dark={dark} avatar={src} focusY={focusY} />
+              </div>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );
