@@ -237,10 +237,10 @@ withProject(PROGETTO, () => {
     for (const [i, posa] of pose.entries()) {
       const job = enqueueJob(
         FOTO, PROMPT_G_DA_ZERO(posa), null, "chatgpt", null, "generate", null, JSON.stringify(refs),
-        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: i + 1, cambiato: `stesse reference di v759-v762 (foglio viso 4 in 1, foglio occhi 2 in 1, G), fondo un po' più ciano come il feed${process.argv.includes("--con-grana") ? ", grana da pellicola" : ", sfumature pulite senza grana"}` }),
+        JSON.stringify({ recipe: "profilo-G-da-zero", sources: [], refs: nomi, posa: POSE_G.indexOf(posa) + 1, cambiato: `stesse reference di v759-v762 (foglio viso 4 in 1, foglio occhi 2 in 1, G), fondo un po' più ciano come il feed${process.argv.includes("--con-grana") ? ", grana da pellicola" : ", sfumature pulite senza grana"}` }),
         "openbrowser", JSON.stringify(nomi),
       );
-      console.log(`job ${job.id}  posa ${i + 1}`);
+      console.log(`job ${job.id}  posa ${POSE_G.indexOf(posa) + 1}`);
     }
     return;
   }
