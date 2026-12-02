@@ -56,17 +56,20 @@ const dryRun = process.argv.includes("--dry-run");
 const soulId = arg("soul-id");
 // Soul accetta UNA immagine (ruolo image): la G entra solo come riferimento di luce, mai di viso.
 const styleRef = arg("style-ref");
-const SOUL_LIST = "tmp-lab/soul-id-foto.txt";
+// Elenco delle foto che hanno addestrato il Soul usato: finisce nella nota della versione.
+const SOUL_LIST = arg("soul-list", "tmp-lab/soul-id-foto.txt")!;
 // --short: v805-v812 col prompt lungo ignorano proprio le ultime voci (maglia, fondo) e la banda;
 // il sospetto è che Soul tagli o diluisca un prompt di 3000 caratteri: qui le stesse richieste in breve.
 const SHORT = process.argv.includes("--short");
 const PROMPT_SOUL_SHORT = (posa: string) => [
   `Frontal head-and-shoulders studio portrait of this man, square, ${posa}.`,
   "He wears a black crew-neck T-shirt, shoulders and chest fully covered.",
-  "Completely clean-shaven, freshly shaved smooth skin, no beard, no stubble, no five o'clock shadow.",
+  "Completely clean-shaven, smooth skin, no stubble, no beard, no five o'clock shadow.",
   "Olive green eyes, eyebrows with a gentle arch, his real curly dark brown hair, his small earring, no glasses.",
-  "Lighting: one narrow horizontal band of warm hard light ONLY across the eyes and eyebrows; the forehead above and the nose, mouth, cheeks and chin below fall into deep cool blue shadow.",
-  "Background: dark petrol-blue studio paper with one soft round cyan-blue glow centred right behind the head, falling off evenly to the edges, no horizontal streak, no stripes, smooth and clean.",
+  "Lighting: a narrow strip of warm light across the eyes; the forehead above and the nose, mouth, cheeks and chin below fall into deep cool blue shadow.",
+  // Attilio il 02/12 su v813-v816: la striscia nel fondo nasce dal lessico «orizzontale» della luce:
+  // nel fondo niente «band» né direzioni, solo un alone rotondo.
+  "Background: one soft ROUND cyan-blue glow, like a large circular halo, centred directly behind the head, fading evenly to dark petrol blue at all four edges, smooth and clean.",
   "Medium-format film look, no grain.",
 ].join(" ");
 
@@ -243,7 +246,7 @@ async function viaHiggsfield(prompt: string, refs: string[]) {
       const num = saveVersion(png, prompt, refs, {
         provider: "higgsfield", providerParams: { model, params }, credits,
         note: IS_SOUL
-          ? `Higgsfield ${model}, Soul ID Attilio (${soulPhotos()} foto, elenco in ${SOUL_LIST}), 2k 1:1, ${refs.length ? "G solo come riferimento di luce" : "solo testo"}; ${credits} crediti`
+          ? `Higgsfield ${model}, Soul ID ${arg("soul-name", "Attilio")} (${soulPhotos()} foto, elenco in ${SOUL_LIST}), 2k 1:1, ${refs.length ? "G solo come riferimento di luce" : "solo testo"}; ${credits} crediti`
           : `Higgsfield ${model} (GPT Image 2.6 Sunburst), quality ${quality}, ${resolution} 1:1, reference image_references; nessun parametro di fedeltà nel modello; ${credits} crediti`,
         extra: {
           credits, index: i,
