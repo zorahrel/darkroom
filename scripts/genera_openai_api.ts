@@ -57,27 +57,41 @@ const soulId = arg("soul-id");
 // Soul accetta UNA immagine (ruolo image): la G entra solo come riferimento di luce, mai di viso.
 const styleRef = arg("style-ref");
 const SOUL_LIST = "tmp-lab/soul-id-foto.txt";
+// --short: v805-v812 col prompt lungo ignorano proprio le ultime voci (maglia, fondo) e la banda;
+// il sospetto è che Soul tagli o diluisca un prompt di 3000 caratteri: qui le stesse richieste in breve.
+const SHORT = process.argv.includes("--short");
+const PROMPT_SOUL_SHORT = (posa: string) => [
+  `Frontal head-and-shoulders studio portrait of this man, square, ${posa}.`,
+  "He wears a black crew-neck T-shirt, shoulders and chest fully covered.",
+  "Completely clean-shaven, freshly shaved smooth skin, no beard, no stubble, no five o'clock shadow.",
+  "Olive green eyes, eyebrows with a gentle arch, his real curly dark brown hair, his small earring, no glasses.",
+  "Lighting: one narrow horizontal band of warm hard light ONLY across the eyes and eyebrows; the forehead above and the nose, mouth, cheeks and chin below fall into deep cool blue shadow.",
+  "Background: dark petrol-blue studio paper with one soft round cyan-blue glow centred right behind the head, falling off evenly to the edges, no horizontal streak, no stripes, smooth and clean.",
+  "Medium-format film look, no grain.",
+].join(" ");
 
 /**
  * Il prompt --g-da-zero adattato a Soul: Soul non riceve il foglio viso né quello degli occhi
  * (l'identità sta nel Soul ID), quindi spariscono «image 1/2»; restano le correzioni misurate
  * (sopracciglia alte con arco, mento lungo, iride verde oliva), la luce a banda e il fondo centrato.
+ * Attilio il 02/12 su v793-v796 (le prime in cui è lui): barba corta visibile, torso nudo, luce su
+ * quasi tutto il viso, striscia orizzontale nel fondo: rasato, maglia nera, banda SOLO sugli occhi, bagliore tondo.
  */
 const PROMPT_SOUL = (posa: string, withLightRef: boolean) => [
   withLightRef
     ? "The attached image is a LIGHTING REFERENCE only: copy its light, colours, contrast, backdrop and film look, never its person, face, beanie, jacket or pose."
     : null,
-  "A head-and-shoulders editorial studio portrait of this man for his profile picture, shot on medium-format film.",
+  "A frontal head-and-shoulders editorial studio portrait of this man for his profile picture, square, shot on medium-format film.",
   `Pose: ${posa}.`,
   "MUST HAVE, all of them:",
   "1. His real face: same face shape, same jaw width and rounded chin, same nose, eyes, brows and lips. A full oval lower face with a LONGER chin: the distance from the lips to the bottom of the chin equals the width of the mouth, the jaw does not narrow under the mouth. The face is slightly longer than wide. Thin upper lip, lower lip only slightly fuller, natural, not plump. Do NOT slim, sharpen, beautify or de-age it.",
   "2. Eyes: almond shape, natural upper-lid crease; the iris is olive green-hazel with a golden-brown ring around the pupil and fine radial fibres, and it stays olive green even inside the warm light: NOT amber, NOT gold, NOT brown. Crisp, in focus, a small catchlight; the eyes are the sharpest thing in the photo. Relaxed lids, no dark circles, no bags. Brows: sitting clearly HIGHER above the eyes, relaxed: the gap between each brow and its upper eyelid is almost half the width of an eye, never low, hooded or frowning; medium thickness, made of fine separate hairs with a gentle arch rising towards the outer end and a tapering tail, not straight flat bars; both brows the same thickness, not filled in or drawn.",
-  "3. His curly dark brown hair with its real volume and hairline, not taller, not a dome.",
-  "4. Clean-shaven skin: no beard, no stubble, no shadow of stubble; real skin texture and his small moles.",
-  "5. His small earring, nothing bigger or shinier. No glasses of any kind.",
-  "6. Light: one narrow band of warm hard light across the eyes and brows, the eyes are the brightest point; forehead, hair, nose, mouth and jaw fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
-  "7. Backdrop: seamless deep petrol-blue studio paper (dark areas around #12283A, a blue leaning a little towards cyan, not navy, not purple) with a smooth gradient: a soft cyan-steel glow (around #5A788C) CENTRED right behind his head and shoulders, falling off evenly towards all four edges, darkest at the top corners, never pushed to the bottom; nothing else: no room, no screens, no objects, no text.",
-  "8. A plain black top, near-black in the blue light.",
+  "3. His real curly dark brown hair with its real volume and hairline, not taller, not a dome.",
+  "4. Completely clean-shaven, freshly shaved smooth skin, no beard, no stubble, no five o'clock shadow; real skin texture and his small moles.",
+  "5. His small earring exactly as in his photos, nothing bigger or shinier. No glasses of any kind.",
+  "6. Light: one narrow horizontal band of warm hard light ONLY across the eyes and eyebrows, the eyes are the brightest point; the forehead above and the nose, mouth, cheeks and chin below fall into deep cool blue shadow, nearly black, with a faint cold blue rim on hair and shoulders.",
+  "7. Backdrop: seamless deep petrol-blue studio paper with one soft round cyan-blue glow (around #5A788C) centred right behind the head, falling off evenly to dark petrol blue (around #12283A, not navy, not purple) at all edges, darkest at the top corners; no horizontal streak, no stripes, smooth and clean; nothing else: no room, no screens, no objects, no text.",
+  "8. A black crew-neck T-shirt, shoulders and chest fully covered, near-black in the blue light.",
   "9. Clean photograph with NO grain and NO noise: the backdrop gradient is perfectly smooth, no speckles, no coloured dots, no blotches, no mottled or smeared patches, no banding in the dark blues; the skin keeps its real texture, nothing plastic, no glow. Square format.",
 ].filter(Boolean).join("\n");
 
@@ -252,7 +266,7 @@ await withProject(PROJECT, async () => {
   initSchema();
   const posa = POSE_G[pose - 1];
   if (!posa) throw new Error(`posa ${pose} inesistente`);
-  const prompt = IS_SOUL ? PROMPT_SOUL(posa, !!styleRef) : PROMPT_G_DA_ZERO(posa);
+  const prompt = IS_SOUL ? (SHORT ? PROMPT_SOUL_SHORT(posa) : PROMPT_SOUL(posa, !!styleRef)) : PROMPT_G_DA_ZERO(posa);
   const refs = (IS_SOUL ? (styleRef ? [styleRef] : []) : REFS).map((f) => join(dirsFor(PROJECT).DATA_DIR, "refs", f));
   for (const p of refs) if (!existsSync(p)) throw new Error(`reference mancante: ${p}`);
   if (via === "higgsfield") await viaHiggsfield(prompt, refs);
