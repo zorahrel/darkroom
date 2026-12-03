@@ -154,7 +154,7 @@ def brighten(im):
 class Ctx:
     def __init__(s, gen_path, cache):
         C = pickle.load(open(cache, "rb"))
-        s.RA = C["refs"]                                      # tutte le evidenziate, raddrizzate
+        s.RA = mp.own_only(C["refs"])                         # le evidenziate sue, raddrizzate (anche da cache vecchie)
         s.R = {fn: r for fn, r in s.RA.items() if r["frontal"]}  # quelle che misurano
         s.S = mp.stats(s.RA)
         s.M = mp.mean_shape(s.R)
@@ -704,12 +704,21 @@ MOLE_REAL = {"io-muro-dorato-7bc8b538.png": (0.96, 0.71), "io-libreria-29.jpg": 
 # più in basso vicino alla mascella, visto in rasato-m01 (le altre frontali lì sono in ombra o con la barba).
 MOLE_GEN_EXTRA = (-0.77, 0.72)
 MOLE_LEFT_REAL = {"io-rasato-2023-06-23-m01.jpg": (-0.96, 0.91)}
+# Corretto il 2026-12-03, tolte le muro-dorato (AI, senza nei): sulla guancia sinistra il vero HA un neo piccolo
+# (~1 mm), più in alto e più verso il naso di quello di v783/v849. Centro della macchia scura più netta nel
+# raggio di 0,05 IOD (fondo sfocato meno pixel), su ritagli allineati sugli occhi; in rasato-m01/p08 la zona
+# è sfocata o in ombra e non si distingue.
+MOLE_LEFT_SMALL = {"io-libreria-29.jpg": (-0.670, 0.670), "io-libreria-54.jpg": (-0.724, 0.621)}
 EARRING_REAL = {"io-muro-dorato-7bc8b538.png": (1.19, 0.77), "io-rasato-2023-06-23-p08.jpg": (1.29, 0.80)}
 EARRING_GEN = (1.04, 0.59)
 # fondo del lobo; l'altezza delle orecchie rispetto agli occhi cambia molto con l'inclinazione della testa
 LOBE_REAL = {"l": {"io-muro-dorato-7bc8b538.png": (-1.12, 0.70)},
              "r": {"io-muro-dorato-7bc8b538.png": (1.16, 0.68), "io-libreria-29.jpg": (1.28, 0.86)}}
 LOBE_GEN = {"l": (-1.08, 0.57), "r": (1.05, 0.53)}
+# le posizioni lette a vista sulle muro-dorato restano scritte sopra per memoria, ma non contano: sono AI
+MOLE_REAL, MOLE_LEFT_REAL, EARRING_REAL = mp.own_only(MOLE_REAL), mp.own_only(MOLE_LEFT_REAL), mp.own_only(EARRING_REAL)
+MOLE_LEFT_SMALL = mp.own_only(MOLE_LEFT_SMALL)
+LOBE_REAL = {k: mp.own_only(v) for k, v in LOBE_REAL.items()}
 
 IRIS_MACROS = [("io-occhio-01-2025-04-26.jpg", 0.600, 0.508, 0.290), ("io-occhio-02-2025-04-26.jpg", 0.589, 0.450, 0.200),
                ("io-occhio-07-2023-12-03.jpg", 0.596, 0.617, 0.098)]

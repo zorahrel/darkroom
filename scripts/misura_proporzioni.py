@@ -28,11 +28,25 @@ P = os.path.expanduser("~/Darkroom/projects/profilo")
 REFS = f"{P}/data/refs"
 PICK_DB = f"{P}/photos.db"
 
+# Generate con AI anche se stavano fra le evidenziate: tutte le muro-dorato, per nome (Attilio, 2026-12-03).
+# Il filtro sta qui e non nella tabella perché ogni cache, elenco a mano e scheda passa da is_own().
+NOT_OWN = re.compile(r"^io-muro-dorato-")
+# Stesso profilo delle muro-dorato (PNG senza EXIF della fotocamera): fuori finché Attilio non conferma.
+# felpa-mano-0, stessa seduta, ha l'EXIF dell'iPhone 14; la -1 no.
+SUSPECT = {"io-felpa-mano-1.png"}
+
+def is_own(fn):
+    return not NOT_OWN.match(os.path.basename(fn)) and os.path.basename(fn) not in SUSPECT
+
+def own_only(d):
+    """Un dizionario {file: ...} senza le foto che non sono sue."""
+    return {k: v for k, v in d.items() if is_own(k)}
+
 def evidenziate():
     """Le foto vere che Attilio ha evidenziato come sue (cuore in Darkroom): l'unico insieme valido.
     Altri io-* in refs sono generati da AI o fogli composti (scartati il 2026-12-02)."""
     with sqlite3.connect(PICK_DB) as c:
-        return {r[0] for r in c.execute("SELECT file FROM reference_pick WHERE file LIKE 'io-%'")}
+        return {r[0] for r in c.execute("SELECT file FROM reference_pick WHERE file LIKE 'io-%'") if is_own(r[0])}
 
 # Foto specchiate (selfie allo specchio, fotocamera frontale col mirror acceso), giudicate a vista il
 # 2026-12-02 sul lato dell'orecchino e del neo in rilievo: nella foto NON specchiata stanno a DESTRA.
