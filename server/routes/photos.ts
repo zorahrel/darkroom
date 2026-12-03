@@ -11,6 +11,7 @@ import { basename, join, sep } from "node:path";
 import { derivateDir, genDir, rawDir, refsDir } from "../project.ts";
 import { db as dbIngressi } from "../db.ts";
 import { effectiveConfig, getPhoto, getVersionsFor, promptFor, withExtra } from "../photos.ts";
+import { discardedVersions } from "../branches.ts";
 
 /** Photos: the grid, one photo's detail, and its per-photo fields. */
 export const photoRoutes = new Hono();
@@ -363,6 +364,8 @@ photoRoutes.get("/api/photos/:id", (c) => {
         })
       : versions,
     ingressi: ingressiDelle(versions),
+    // Le versioni messe da parte nel Flusso: la striscia le nasconde col filtro «solo stellate».
+    discarded: discardedVersions(id),
     effective_prompt: promptFor(withExtra(cfg, photo)),
     effective_config: cfg,
     has_override: photo.config_override !== null,

@@ -210,7 +210,11 @@ export default function DetailPage() {
     }
   }, [siblings.prev, siblings.next]);
 
-  // Keyboard: g = generate, [ / ] = prev/next photo
+  // La stella della versione aperta, da tastiera: la funzione cambia a ogni render (dipende dalla
+  // versione aperta), il listener resta uno.
+  const starOpenRef = useRef<() => void>(() => {});
+
+  // Keyboard: g = generate, [ / ] = prev/next photo, s = stella alla versione aperta
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) {
@@ -221,6 +225,8 @@ export default function DetailPage() {
       if (videoOpen) return;
       if (e.key === "g" || e.key === "G") {
         if (!generating) onGenerate();
+      } else if ((e.key === "s" || e.key === "S") && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        starOpenRef.current();
       } else if ((e.key === "[" || e.key === "ArrowLeft") && siblings.prev) {
         navigate(`${base}/photo/${encodeURIComponent(siblings.prev)}`);
       } else if ((e.key === "]" || e.key === "ArrowRight") && siblings.next) {
@@ -289,6 +295,30 @@ export default function DetailPage() {
     await api.setFavorite(photo.id, isFavorite ? null : v.id);
     await refresh();
   }
+  /** Accende o spegne la stella di una versione: subito a schermo, poi salvata; se il salvataggio
+   *  fallisce torna com'era. */
+  async function onStarToggle(versionId: number) {
+    const target = versions.find((x) => x.id === versionId);
+    if (!target) return;
+    const before = target.verdict ?? null;
+    const on = before !== "keep";
+    const apply = (verdict: typeof before) =>
+      setData((d) => {
+        if (!d) return d;
+        const next = { ...d, versions: d.versions.map((x) => (x.id === versionId ? { ...x, verdict } : x)) };
+        cacheSet(d.photo.id, next);
+        return next;
+      });
+    apply(on ? "keep" : null);
+    try {
+      await api.setStar(versionId, on);
+    } catch {
+      apply(before);
+    }
+  }
+  starOpenRef.current = () => {
+    if (v) void onStarToggle(v.id);
+  };
   async function onDeleteVersion() {
     if (!v) return;
     await api.deleteVersion(photo.id, v.id);
@@ -508,7 +538,9 @@ export default function DetailPage() {
               versions={versions}
               current={currentVersion}
               favoriteVersionId={photo.favorite_version_id}
+              discarded={data.discarded}
               onSelect={onVersionChange}
+              onToggleStar={onStarToggle}
             />
           </>
         }

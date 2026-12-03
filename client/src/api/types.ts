@@ -76,6 +76,8 @@ export type Version = {
   parent_version_id?: number | null;
   /** r1, r2… dentro la principale. */
   retouch_number?: number | null;
+  /** Il giudizio sulla versione: `keep` e' la stella della striscia («questa e' uscita bene»). */
+  verdict?: "keep" | "maybe" | "discard" | null;
 };
 
 export type Photo = {
@@ -151,6 +153,8 @@ export type PhotoDetail = {
   versions: Version[];
   /** Ingressi di ogni versione, per id di versione. */
   ingressi?: Record<number, Ingresso[]>;
+  /** Numeri delle versioni messe da parte nel Flusso. */
+  discarded?: number[];
   effective_prompt: string;
   effective_config: PromptConfig;
   has_override: boolean;

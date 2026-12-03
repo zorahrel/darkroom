@@ -98,6 +98,19 @@ export function setDiscard(photoId: string, kind: "version" | "clip", ref: numbe
   return on;
 }
 
+/**
+ * I numeri delle versioni messe da parte: la striscia della pagina foto le nasconde quando
+ * mostra solo le stellate, senza dover chiedere l'albero intero.
+ */
+export function discardedVersions(photoId: string): number[] {
+  ensure();
+  return (
+    db()
+      .query("SELECT ref FROM discards WHERE photo_id = ? AND kind = 'version' ORDER BY ref")
+      .all(photoId) as { ref: number }[]
+  ).map((r) => r.ref);
+}
+
 /** I riferimenti dichiarati nella `lineage` di una versione: solo nomi di file, mai percorsi. */
 function refsOf(lineage: string | null): string[] {
   if (!lineage) return [];

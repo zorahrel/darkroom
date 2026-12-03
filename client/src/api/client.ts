@@ -124,6 +124,12 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ version_id }),
     }),
+  /** La stella di una versione: `keep` la accende, `null` la spegne (torna «non giudicata»). */
+  setStar: (versionId: number, on: boolean) =>
+    jsonFetch<{ id: number; verdict: string | null }>(`/api/versions/${versionId}/verdict`, {
+      method: "PATCH",
+      body: JSON.stringify({ verdict: on ? "keep" : null }),
+    }),
   setPrompt: (id: string, prompt: string | null) =>
     jsonFetch(`/api/photos/${encodeURIComponent(id)}/prompt`, {
       method: "PUT",

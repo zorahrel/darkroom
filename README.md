@@ -92,7 +92,8 @@ for it, and only run the next step if everything landed.
 2. **Grid** — filter “No versions” and click **Generate missing** to queue every unedited photo with the current prompt.
 3. **Generate from scratch** — open the Generate panel, type a prompt and a count; new items appear in the gallery.
 4. **Photo detail** (`/photo/:id`) — original on the left, render carousel on the right.
-   - `←/→` switch version · `F` favorite · `G` new render · `[`/`]` prev/next photo
+   - `←/→` switch version · `F` favorite · `S` star the open version · `G` new render · `[`/`]` prev/next photo
+   - The version strip has a ★ on every thumbnail (on hover; always on touch) and a «solo stellate» filter that keeps only starred versions plus the favourite and the open one, hiding the ones put aside in the Flow. The star is the `keep` verdict, the same one the Tree page uses.
    - Tune the per‑photo prompt and **Save override** when the global look isn't enough. Each version records the exact prompt used.
 5. **Export favorites** — copies every favorite into `<root>/data/final/<photo_id>.png`.
 
