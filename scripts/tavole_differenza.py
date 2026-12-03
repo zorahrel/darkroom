@@ -32,6 +32,7 @@ CACHE_DIR = os.path.join(ROOT, "tmp-lab", "tavole")
 SEG_DIR = os.path.join(CACHE_DIR, "seg")
 FONT = "/System/Library/Fonts/Supplemental/Arial.ttf"
 FONT_B = "/System/Library/Fonts/Supplemental/Arial Bold.ttf"
+FONT_U = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"  # l'unica Arial con i numeri cerchiati ①-⑳
 MM = 63.0        # mm per IOD: stima, distanza fra i centri degli occhi di un uomo adulto
 TOL_MM = 1.5     # oltre il bordo delle vere ma entro questo: «al limite» (rumore dei landmark e della luce)
 DARK = 14        # mediana dei grigi (0-255) sotto cui un punto della generata originale non si vede
@@ -285,8 +286,10 @@ def neck_c(c, k):
     return _neck[k]
 def neck_pt(which): return lambda c, k: (neck_c(c, k) or {}).get(which)
 
-def L(label, pt, axis, words, excl=frozenset(), edge=False, fmt=None):
-    return dict(label=label, pt=pt, axis=axis, words=words, excl=excl, edge=edge, fmt=fmt)
+def L(label, pt, axis, words, excl=frozenset(), edge=False, fmt=None, val=None):
+    """val: misura scalare (IOD) da confrontare al posto della coordinata del punto, es. una larghezza;
+    il punto serve allora solo per disegnare il collegamento."""
+    return dict(label=label, pt=pt, axis=axis, words=words, excl=excl, edge=edge, fmt=fmt, val=val)
 
 def manual(label, real, gen, status, text):
     """Collegamento letto a vista: real = {foto: punto IOD} (la media fa da posizione vera), gen = punto o None."""
@@ -318,16 +321,69 @@ def compute(ctx, Lk):
         return dict(out, st="buio", txt=f"{Lk['label']}: non visibile per la luce")
     if n < mp.MIN_N:
         return dict(out, st="pochi", txt=f"{Lk['label']}: solo {n} foto valide, non giudica")
-    d = (p[ax] - m[ax]) * MM
-    lo = min(v[ax] for v in vals.values()); hi = max(v[ax] for v in vals.values())
-    out_by = max(lo - p[ax], p[ax] - hi, 0) * MM
+    if Lk.get("val"):
+        sc = {fn: Lk["val"](ctx, fn) for fn in vals}; sc = {fn: v for fn, v in sc.items() if v is not None}
+        pv = Lk["val"](ctx, None); n = len(sc)
+        if pv is None or n < mp.MIN_N:
+            return dict(out, st="pochi", n=n, txt=f"{Lk['label']}: solo {n} foto valide, non giudica")
+        mv = float(np.mean(list(sc.values()))); lo, hi = min(sc.values()), max(sc.values())
+        d = (pv - mv) * MM; out_by = max(lo - pv, pv - hi, 0) * MM
+        out["pct"] = 100 * (pv / mv - 1)
+    else:
+        d = (p[ax] - m[ax]) * MM
+        lo = min(v[ax] for v in vals.values()); hi = max(v[ax] for v in vals.values())
+        out_by = max(lo - p[ax], p[ax] - hi, 0) * MM
     word = Lk["words"][0] if d < 0 else Lk["words"][1]
     st = "diverso" if out_by > TOL_MM else "limite" if out_by > 0 else "ok"
     txt = (Lk["fmt"] and Lk["fmt"](d, word, st)) or (
-        f"{Lk['label']}: {abs(d):.0f} mm {word}" + (", al limite delle vere" if st == "limite" else "")
-        if st != "ok" else f"{Lk['label']}: come nel vero ({d:+.0f} mm, dentro le vere)")
+        f"{Lk['label']}: {mm(d)} {word}" + (", al limite delle vere" if st == "limite" else "")
+        if st != "ok" else f"{Lk['label']}: come nel vero ({smm(d)}, dentro le vere)")
     if vis == "schiarita": txt += " · al buio, letto sulla versione schiarita"
-    return dict(out, st=st, txt=txt, d=d, out_by=out_by, vis=vis)
+    return dict(out, st=st, txt=txt, d=d, out_by=out_by, vis=vis, word=word)
+
+# ---------- numeri e descrizioni ----------
+
+RANK = {"diverso": 0, "manca": 0, "in più": 0, "limite": 1, "buio": 2, "pochi": 2, "ok": 3}
+STATUS_WORD = {"diverso": "conta", "manca": "conta", "in più": "conta", "limite": "al limite",
+               "buio": "non giudicabile (luce)", "pochi": "non giudicabile (poche foto)"}
+LAST_DIFFS = []  # le righe dell'ultima tavola composta, per il riassunto
+DESCR = {}  # zona -> {etichetta: {"v": su v783, "t": nelle tue foto, "q": misura in più}}, da verdetti.json
+
+def mm(x):
+    """Millimetri da leggere: sotto 1 mm un decimale (0,4 mm, non «0 mm»), senza segno meno sullo zero."""
+    a = abs(x)
+    return "0 mm" if a < 0.05 else (f"{a:.1f}".replace(".", ",") if a < 1 else f"{a:.0f}") + " mm"
+
+def smm(x): return ("+" if x > 0 else "−" if x < 0 else "") + mm(x) if abs(x) >= 0.05 else "0 mm"
+
+def circ(n): return chr(0x2460 + n - 1) if 1 <= n <= 20 else f"({n})"
+
+def number_links(links):
+    """Prima ciò che va sistemato (conta, al limite), poi i non giudicabili, in fondo gli uguali:
+    il numero sulla tavola è la posizione nell'elenco scritto."""
+    order = sorted(range(len(links)), key=lambda i: (RANK[links[i]["st"]], i))
+    for k, i in enumerate(order, 1): links[i]["num"] = k
+    return links
+
+def describe(links, zone):
+    """Una riga per collegamento non uguale, nell'ordine dei numeri; gli uguali in una riga sola in fondo."""
+    D = DESCR.get(str(zone), {}); rows, same = [], []
+    for l in sorted(links, key=lambda l: l["num"]):
+        lab = l["label"]; d = D.get(lab, {}); st = l["st"]
+        if st == "ok":
+            same.append(f"{circ(l['num'])} {lab}" + (f" ({smm(l['d'])})" if l.get("d") is not None else "")); continue
+        v = d.get("v") or ("non si vede: è al buio anche nella versione schiarita" if st == "buio" else "—")
+        t = d.get("t") or "si vede (anello verde)"
+        if st == "buio": q = "non misurabile"
+        elif st == "pochi": q = f"solo {l['n']} foto valide"
+        elif l.get("manual"): q = d.get("q") or "a vista"
+        else:
+            q = f"{mm(l['d'])} {l['word']}" + (f" ({d['q']})" if d.get("q") else "")
+            q += ", fuori dalle tue foto" if st == "diverso" else ", al bordo delle tue foto"
+        head = d.get("name") or lab[:1].upper() + lab[1:]
+        rows.append((st, f"{circ(l['num'])} {head}: su v783 {v} · nelle tue foto {t} · {q} · {STATUS_WORD[st]}"))
+    if same: rows.append(("ok", "Uguali alle tue: " + ", ".join(same)))
+    return rows
 
 ST_COL = {"diverso": (255, 95, 85), "manca": (255, 95, 85), "limite": (240, 190, 80), "ok": (110, 220, 110),
           "pochi": (165, 165, 170), "buio": (140, 175, 220), "in più": (90, 170, 255)}
@@ -352,7 +408,8 @@ def link_panel(ctx, box, ref_fn, links, gen_bright=True, max_h=1150, title=None,
     if gen_bright and gen_img is None: gen = brighten(gen)
     real = cv2.resize(real, (pw, ph)); gen = cv2.resize(gen, (pw, ph))
     tmp = ImageDraw.Draw(Image.new("RGB", (10, 10))); f = font(23, True)
-    lab = [wrap(tmp, l["txt"], f, GUT - 40) for l in links]
+    fu = ImageFont.truetype(FONT_U, 23)
+    lab = [wrap(tmp, f"{circ(l['num'])} {l['txt']}" if "num" in l else l["txt"], fu, GUT - 40) for l in links]
     LH = [28 * len(x) + 14 for x in lab]
     head = 44
     imgs_h = 2 * ph + 44 if vert else ph
@@ -384,18 +441,20 @@ def link_panel(ctx, box, ref_fn, links, gen_bright=True, max_h=1150, title=None,
     # box larghi e bassi (occhi, sopracciglia): punti quasi alla stessa altezza, si ordina da sinistra a destra
     ax = 0 if bw / bh > 1.6 else 1
     order = sorted(range(len(links)), key=lambda i: (gp(links[i]["p"]) or gp(links[i]["mean"]) or rp(links[i]) or (0, 0))[ax])
+    if vert: order = sorted(range(len(links)), key=lambda i: links[i].get("num", i))  # in colonna: in ordine di numero
     y = head + 6; ys = {}
     want = {i: (gp(links[i]["p"]) or gp(links[i]["mean"]) or rp(links[i]) or (0, head))[1] - LH[i] / 2 for i in order}
     total = sum(LH) + 10 * len(LH)
     y = max(head + 4, min(min(want.values()) if want else head, Hc - total))
     for i in order:
         y = max(y, min(want[i], Hc - sum(LH[j] + 10 for j in order[order.index(i):]))); ys[i] = y; y += LH[i] + 10
+    badges = []
     for i in order:
         l = links[i]; col = ST_COL[l["st"]]; ly = ys[i] + LH[i] / 2
-        x0, x1 = pw + 14, pw + GUT - 14
-        if vert: x1 = x0
-        d.rounded_rectangle([x0, ys[i], x1, ys[i] + LH[i]], 8, outline=col, width=2, fill=(28, 28, 32))
-        for j, t in enumerate(lab[i]): d.text((x0 + 12, ys[i] + 7 + 28 * j), t, font=f, fill=col)
+        x0, xe = pw + 14, pw + GUT - 14
+        x1 = x0 if vert else xe  # dove partono le linee verso la generata: in verticale sta a sinistra, come la foto
+        d.rounded_rectangle([x0, ys[i], xe, ys[i] + LH[i]], 8, outline=col, width=2, fill=(28, 28, 32))
+        for j, t in enumerate(lab[i]): d.text((x0 + 12, ys[i] + 7 + 28 * j), t, font=fu, fill=col)
         r = rp(l)
         if r is not None:
             d.line([r, (x0, ly)], fill=col, width=2)
@@ -403,6 +462,7 @@ def link_panel(ctx, box, ref_fn, links, gen_bright=True, max_h=1150, title=None,
         g = gp(l["p"]); gm = gp(l["mean"]) if l["mean"] is not None else None
         if l["st"] == "in più" and g is not None:
             d.line([(x1, ly), g], fill=col, width=2); d.ellipse([g[0] - 10, g[1] - 10, g[0] + 10, g[1] + 10], outline=col, width=4)
+            badges.append((g, l, col))
             continue
         if gm is not None and l["st"] not in ("pochi",):
             d.ellipse([gm[0] - 11, gm[1] - 11, gm[0] + 11, gm[1] + 11], outline=(60, 230, 60), width=3)
@@ -413,7 +473,16 @@ def link_panel(ctx, box, ref_fn, links, gen_bright=True, max_h=1150, title=None,
                 d.line([gm, g], fill=(60, 230, 60), width=3)
         elif gm is not None:
             d.line([(x1, ly), gm], fill=col, width=2)
+        if l["st"] != "in più" and (g or gm): badges.append((g or gm, l, col))
+    for b in badges: badge(d, *b)  # dopo tutte le linee, così nessuna ci passa sopra
     return canvas
+
+def badge(d, at, l, col):
+    """Il numero del collegamento accanto al punto su v783, in un dischetto del colore dell'esito."""
+    if "num" not in l: return
+    x, y = at[0] + 17, at[1] - 17
+    d.ellipse([x - 14, y - 14, x + 14, y + 14], fill=col, outline=(10, 10, 10), width=2)
+    d.text((x, y), str(l["num"]), font=font(19, True), fill=(10, 10, 10), anchor="mm")
 
 # ---------- misure in tabella ----------
 
@@ -491,7 +560,7 @@ def grid_layout(aspect, n, max_h):
 HEAD = ["misura (unità: distanza fra gli occhi)", "v783", "tue foto min–max (n)", "scarto", "esito"]
 
 def compose(title, subtitle, panels, table_rows, verdict, light, footer=None, extra_row=None, max_h=900, head=HEAD,
-            tops=(), grid_title=None, cx=None):
+            tops=(), grid_title=None, cx=None, diffs=()):
     """tops: immagini PIL a tutta larghezza (collegamenti) sotto il titolo; panels: (BGR, etichetta) stesso formato."""
     tmp = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     vlines = wrap(tmp, verdict, font(30, True), W - 80)
@@ -512,6 +581,11 @@ def compose(title, subtitle, panels, table_rows, verdict, light, footer=None, ex
         eh = int(ew * ex_imgs[0][0].shape[0] / ex_imgs[0][0].shape[1])
         extra_h = 44 + eh + 34
     table_h = (46 + 33 * len(table_rows)) if table_rows else 0
+    global LAST_DIFFS; LAST_DIFFS = [t for _, t in diffs]
+    fd = ImageFont.truetype(FONT_U, 24)
+    dlines = [(st, wrap(tmp, t, fd, W - 70)) for st, t in diffs]
+    diffs_h = (60 + sum(31 * len(ls) + 12 for _, ls in dlines)) if diffs else 0
+    table_h += diffs_h
     H = head_h + 40 * len(vlines) + 31 * len(llines) + 16 + tops_h + grid_h + extra_h + 26 + table_h + 26 * len(flines) + 40
     canvas = Image.new("RGB", (W, int(H)), BG); d = ImageDraw.Draw(canvas)
     d.text((20, 18), title, font=font(46, True), fill=(245, 245, 245))
@@ -540,6 +614,13 @@ def compose(title, subtitle, panels, table_rows, verdict, light, footer=None, ex
             d.text((x, y + eh + 5), lab, font=font(21), fill=(215, 215, 220))
         y += eh + 34
     y += 26
+    if diffs:
+        d.text((20, y), "Le differenze, una per una", font=font(30, True), fill=(245, 245, 245)); y += 48
+        for st, ls in dlines:
+            col = (175, 220, 175) if st == "ok" else ST_COL[st]
+            for j, t in enumerate(ls): d.text((20 if j == 0 else 50, y), t, font=fd, fill=col); y += 31
+            y += 12
+        y += 12
     if table_rows:
         cx = cx or [20, 520, 700, 1000, 1150]
         for c, t in zip(cx, head): d.text((c, y), t, font=font(22, True), fill=(160, 160, 170))
@@ -639,7 +720,7 @@ def zone_links(ctx, z):
         out = []
         if EARRING_GEN is not None or EARRING_REAL:
             dy = (EARRING_GEN[1] - np.mean([p[1] for p in EARRING_REAL.values()])) * MM if EARRING_GEN is not None else 0
-            out.append(manual("orecchino", EARRING_REAL, EARRING_GEN, "limite" if abs(dy) > 3 else "ok",
+            out.append(manual("orecchino", EARRING_REAL, EARRING_GEN, "diverso" if abs(dy) > 3 else "ok",
                               f"c'è, sul lato giusto (destro), ma {abs(dy):.0f} mm {'più in alto' if dy < 0 else 'più in basso'}"
                               " (letto a vista)" if EARRING_GEN is not None else "manca"))
         for side, lab in (("l", "lobo sx"), ("r", "lobo dx")):
@@ -700,7 +781,7 @@ def zone_board(ctx, z, verdict, light):
     ppi = 1300 / tot_w if tot_w < 2.0 else 900 / tot_w
     panels = zone_panels(ctx, z, ppi)
     rows = table(z["measures"], ctx.gen["g"], ctx.S)
-    links = zone_links(ctx, z)
+    links = number_links(zone_links(ctx, z))
     tops = []
     if links:
         tops.append(link_panel(ctx, z.get("link_box", boxes[0] if len(boxes) == 1 else (-1.7, -0.6, 1.7, 1.1)), z["link_ref"], links))
@@ -715,7 +796,8 @@ def zone_board(ctx, z, verdict, light):
     sub = f"{ctx.name} contro le foto che hai evidenziato tu, allineate sugli occhi alla stessa scala"
     v = verdict or auto_verdict(rows)
     gt = "Le foto alla stessa scala" if z["polys"] in ("moles", "none") else None
-    return compose(f"{z['n']} · {z['name']}", sub, panels, rows, v, light, footer=foot, tops=tops, grid_title=gt), rows, links
+    return compose(f"{z['n']} · {z['name']}", sub, panels, rows, v, light, footer=foot, tops=tops, grid_title=gt,
+                   diffs=describe(links, z["n"])), rows, links
 
 # ---------- iride ----------
 
@@ -807,8 +889,8 @@ def iris_board(ctx, verdict, light):
     # il pannello lavora in pixel di ritaglio: si passa un box fittizio 0..S e si usano coordinate pixel
     k_r = lambda frac: (mcc[0] + frac * mrr, mcc[1])
     k_g = lambda frac: (gcc[0] + frac * grr, gcc[1])
-    links = [lk("anello esterno", real_out, gen_out, k_r(-0.78), k_g(-0.78)),
-             lk("attorno alla pupilla", real_in, gen_in, k_r(0.48), k_g(0.48))]
+    links = number_links([lk("anello esterno", real_out, gen_out, k_r(-0.78), k_g(-0.78)),
+                          lk("attorno alla pupilla", real_in, gen_in, k_r(0.48), k_g(0.48))])
     top = link_panel(ctx, (0, 0, S, S), mfn, links, gen_bright=False, max_h=640, title=f"vera · macro {short(mfn)}",
                      ref_img=mc, gen_img=gc, ref_pt=None, gen_pt=None)
     rows = []
@@ -824,6 +906,7 @@ def iris_board(ctx, verdict, light):
                   "La macro 02 è sotto luce blu.",
                   head=["campione", "luminosità", "croma · tinta (anello)", "anello esterno", "vicino alla pupilla"],
                   grid_title="Le iridi ingrandite (anello bianco = zona misurata) e il colore mediano",
+                  diffs=describe(links, 5),
                   cx=[20, 360, 520, 820, 1060])
     return img, cols
 
@@ -860,6 +943,7 @@ def proportions_board(ctx, verdict, light, ref="io-muro-dorato-7bc8b538.png"):
         links.append(compute(ctx, L(lab, (lambda c, key, k=k: None if face_lines(c, key)[k] is None
                                           else np.array([0.0, face_lines(c, key)[k]])), 1, UPDOWN, frozenset(excl),
                                     edge=(k == "mento"), fmt=chin_fmt if k == "mento" else None)))
+    links = number_links(links)
     top = link_panel(ctx, box, ref, links, max_h=1300)
     # griglia sopra: linee della foto vera (verde) sulla vera, linee della generata (rosso) + medie vere (verde) sulla generata
     s = 520 / (box[2] - box[0])
@@ -896,7 +980,8 @@ def proportions_board(ctx, verdict, light, ref="io-muro-dorato-7bc8b538.png"):
     v = verdict or auto_verdict(rows)
     img = compose("11 · Proporzioni del volto", f"altezza e larghezza, terzi, dove stanno occhi, naso e bocca nell'altezza · {ctx.name} contro le tue foto",
                   panels, rows, v, light, footer=foot, tops=[top], max_h=760,
-                  grid_title=f"La griglia: linee di ogni foto (verde) e di {ctx.name} (rosso); tratteggio verde = media delle tue foto")
+                  grid_title=f"La griglia: linee di ogni foto (verde) e di {ctx.name} (rosso); tratteggio verde = media delle tue foto",
+                  diffs=describe(links, 11))
     return img, rows, links
 
 # ---------- 12 collo ----------
@@ -926,7 +1011,11 @@ def neck_board(ctx, verdict, light, ref="io-muro-dorato-7bc8b538.png"):
         links = [compute(ctx, L("collo, lato sx", neck_pt("l"), 0, OUT_L, B, edge=True)),
                  compute(ctx, L("collo, lato dx", neck_pt("r"), 0, OUT_R, B, edge=True)),
                  compute(ctx, L("mento", lm(mp.CHIN), 1, UPDOWN, B, edge=True, fmt=chin_fmt)),
-                 compute(ctx, L("colletto", neck_pt("collar"), 1, UPDOWN, B, edge=True))]
+                 compute(ctx, L("colletto", neck_pt("collar"), 1, UPDOWN, B, edge=True)),
+                 compute(ctx, L("larghezza del collo", lambda c, k: None if neck_c(c, k) is None
+                                else (neck_c(c, k)["l"] + neck_c(c, k)["r"]) / 2, 0, ("più stretto", "più largo"), B,
+                                edge=True, val=lambda c, k: (neck_c(c, k) or {}).get("w")))]
+        links = number_links(links)
     s = 520 / (box[2] - box[0])
     def outline(img, key, col):
         img = img.copy(); n = neck_c(ctx, key)
@@ -966,7 +1055,7 @@ def neck_board(ctx, verdict, light, ref="io-muro-dorato-7bc8b538.png"):
     img = compose("12 · Collo", f"larghezza rispetto a mascella e occhi, lunghezza visibile mento→colletto, inclinazione · {ctx.name} contro le tue foto",
                   panels, rows, v, light, footer=foot, tops=tops, max_h=700,
                   grid_title="Asse e larghezza del collo (rosso v783, verde tue foto) e la sagoma: azzurro = pelle del collo, "
-                  "rosa = viso, blu = vestiti")
+                  "rosa = viso, blu = vestiti", diffs=describe(links, 12))
     return img, rows, links
 
 # ---------- panoramica ----------
@@ -1066,11 +1155,12 @@ def boards(gen, out_dir, verdicts_path=None):
     cache = cache_path(gen)
     if not os.path.exists(cache): raise SystemExit(f"manca {cache}: prima --prepara {gen}")
     verdicts = json.load(open(verdicts_path)) if verdicts_path else {}
+    DESCR.clear(); DESCR.update({n: v.get("links", {}) for n, v in verdicts.items()})
     ctx = Ctx(gen, cache)
     os.makedirs(out_dir, exist_ok=True)
     print(f"evidenziate {len(ctx.RA)}, frontali {len(ctx.R)}: {', '.join(short(f) for f in ctx.R)}; "
           f"raddrizzate: {', '.join(short(f) for f in ctx.RA if ctx.RA[f]['mirrored'])}")
-    summary = {}
+    summary, diffs = {}, {}
     for z in ZONES:
         v = verdicts.get(str(z["n"]), {})
         if z.get("iris"):
@@ -1080,13 +1170,16 @@ def boards(gen, out_dir, verdicts_path=None):
             img, rows, links = zone_board(ctx, z, v.get("verdict"), v.get("light", ""))
             summary[z["n"]] = [l["txt"] for l in links] + [f"{r['label']} {r['dtxt']} {r['st']}" for r in rows if r["sev"]]
         p = os.path.join(out_dir, f"tavola-{z['n']:02d}.png"); img.save(p, optimize=True); print(p, img.size)
+        diffs[z["n"]] = LAST_DIFFS
     for e, fn in ((EXTRA[0], proportions_board), (EXTRA[1], neck_board)):
         v = verdicts.get(str(e["n"]), {})
         img, rows, links = fn(ctx, v.get("verdict"), v.get("light", ""))
         summary[e["n"]] = [l["txt"] for l in links] + [f"{r['label']} v{r['vtxt']} vere {r['rtxt']} {r['dtxt']} {r['st']}" for r in rows]
         p = os.path.join(out_dir, f"tavola-{e['n']:02d}.png"); img.save(p, optimize=True); print(p, img.size)
+        diffs[e["n"]] = LAST_DIFFS
     ov = overview(ctx, verdicts); p = os.path.join(out_dir, "tavola-00.png"); ov.save(p, optimize=True); print(p, ov.size)
     with open(os.path.join(out_dir, "riassunto.json"), "w") as fh: json.dump(summary, fh, ensure_ascii=False, indent=1)
+    with open(os.path.join(out_dir, "differenze.json"), "w") as fh: json.dump(diffs, fh, ensure_ascii=False, indent=1)
 
 if __name__ == "__main__":
     a = sys.argv[1:]
