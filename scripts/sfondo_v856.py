@@ -2,6 +2,9 @@
 
   tmp-lab/venv-seg/bin/python scripts/sfondo_v856.py maschera IMG       confidenza persona (MediaPipe) -> tmp-lab/sfondo/
   python3 scripts/sfondo_v856.py varianti IMG                          A «chiazze lisciate», B «sfumatura centrata»
+  python3 scripts/sfondo_v856.py campiona IMG REF TAG [--simmetrico] [--contorno]
+                                                                       fondo con la luce del fondo di REF
+  python3 scripts/sfondo_v856.py confronto IMG1..IMGn LAB1..LABn OUT TITOLO PIEDE
   python3 scripts/sfondo_v856.py scheda IMG A B OUT                    IMG | A | B, intera e un angolo a contrasto alto
 
 Perché così: Attilio ha approvato «liscio le chiazze e aggiungo una grana fine uniforme, solo dove non ci sei
@@ -194,6 +197,117 @@ def hue_stats(o8, m):
     return dict(tinta_hsv=round(float(np.degrees(ang)) % 360, 1), L_p1=round(float(np.percentile(L, 1)), 1),
                 L_p99=round(float(np.percentile(L, 99)), 1))
 
+# ---------- fondo campionato da un'altra immagine (C «come la G», D «come v773») ----------
+
+def anchors(img_path):
+    """Due quote della sagoma per allineare le luci in verticale: cima della testa e linea delle spalle
+    (sotto la riga più stretta, il collo, la prima in cui la persona occupa più del 60% della larghezza;
+    i ricci da soli arrivano al 55%)."""
+    p = cv2.imread(os.path.join(WORK, f"persona-{name(img_path)}.png"), cv2.IMREAD_UNCHANGED) > 32767
+    rows = p.sum(1) / p.shape[1]; H = p.shape[0]
+    top = int(np.flatnonzero(rows > 0.005)[0])
+    a, b = top + int(0.15 * H), int(0.9 * H); neck = a + int(np.argmin(rows[a:b]))
+    wide = neck + np.flatnonzero(rows[neck:] > 0.6)
+    return top, int(wide[0]) if len(wide) else H - 1, H
+
+def ref_field(ref_path, shape, symmetric=True, target_path=None, ny=64, nd=32):
+    """La luce di fondo della reference come funzione di (altezza, distanza dal centro), in coordinate
+    normalizzate: mediana Lab per riga e per fascia di distanza, sui soli pixel di fondo sicuro, i due lati
+    insieme (ritratto frontale; la G ha la luce da sinistra e la giacca copre l'angolo in basso a destra).
+    Dietro la persona ogni riga prende il valore del fondo più vicino al bordo: così il bagliore che nella
+    reference abbraccia la sagoma abbraccia la sagoma di questa foto. Un trasferimento diretto del campo
+    (prima prova) riportava nel fondo la sagoma della persona della reference."""
+    R = lab(cv2.imread(ref_path)); _, m = trimap(ref_path)
+    H0, W0 = m.shape; yy, xx = np.mgrid[:H0, :W0]
+    iy = np.minimum((yy / H0 * ny).astype(int), ny - 1)
+    dn = np.abs(xx / W0 - 0.5) if symmetric else xx / W0
+    idd = np.minimum((dn / (0.5 if symmetric else 1.0) * nd).astype(int), nd - 1)
+    grid = np.full((ny, nd, 3), np.nan, np.float32)
+    key = iy[m] * nd + idd[m]; vals = R[m]
+    order = np.argsort(key); key, vals = key[order], vals[order]
+    cuts = np.flatnonzero(np.diff(key)) + 1
+    for k, v in zip(np.split(key, cuts), np.split(vals, cuts)):
+        if len(k) >= 30: grid[k[0] // nd, k[0] % nd] = np.median(v, 0)
+    for r in range(ny):                       # verso il centro: il valore del fondo più vicino al bordo
+        ok = np.flatnonzero(~np.isnan(grid[r, :, 0]))
+        if len(ok) == 0: continue
+        grid[r, :ok[0]] = grid[r, ok[0]]; grid[r, ok[-1] + 1:] = grid[r, ok[-1]]
+        for j in range(ok[0], ok[-1]):
+            if np.isnan(grid[r, j, 0]): grid[r, j] = grid[r, j - 1]
+    rows = np.flatnonzero(~np.isnan(grid[:, 0, 0]))
+    for r in range(ny):                       # righe senza fondo (in basso, sotto la giacca): la più vicina
+        if np.isnan(grid[r, 0, 0]): grid[r] = grid[rows[np.argmin(np.abs(rows - r))]]
+    grid = cv2.GaussianBlur(grid, (0, 0), sigmaX=2.5, sigmaY=1.5, borderType=cv2.BORDER_REPLICATE)
+    H, W = shape[:2]; ty, tx = np.mgrid[:H, :W].astype(np.float32)
+    td_ = np.abs(tx / W - 0.5) if symmetric else tx / W
+    mx = (td_ / (0.5 if symmetric else 1.0) * nd - 0.5).astype(np.float32)
+    if target_path:   # la luce segue la sagoma: testa con testa, spalle con spalle (la G è inquadrata più larga)
+        t0, t1, _ = anchors(target_path); r0, r1, rH = anchors(ref_path)
+        ty = np.interp(ty, [0, t0, t1, H], [0, r0 / rH * H, r1 / rH * H, H]).astype(np.float32)
+    my = (ty / H * ny - 0.5).astype(np.float32)
+    out = cv2.remap(grid, mx, my, cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+    return cv2.GaussianBlur(out, (0, 0), 12), m
+
+def profile(L, m):
+    """Luminosità del fondo in sei punti (mediana in una finestra 10% del lato, solo fondo), alto→basso."""
+    H, W = L.shape; r = {}
+    for nm, (u, v) in {"angolo_alto_sx": (.05, .05), "alto_centro": (.5, .03), "lato_sx_meta": (.05, .5),
+                       "lato_dx_meta": (.95, .5), "basso_sx": (.05, .9), "basso_dx": (.95, .9)}.items():
+        x0, y0 = int(u * W - .05 * W), int(v * H - .05 * H)
+        win = (slice(max(y0, 0), max(y0, 0) + int(.1 * H)), slice(max(x0, 0), max(x0, 0) + int(.1 * W)))
+        mm = m[win]; r[nm] = round(float(np.median(L[win][mm])), 1) if mm.sum() > 50 else None
+    return r
+
+def bg_stats(o8, m):
+    return dict(**hue_stats(o8, m), luce=profile(lab(o8)[..., 0], m))
+
+def campiona(img_path, ref_path, tag, symmetric, rim_hue=False):
+    I8 = cv2.imread(img_path); I = lab(I8)
+    core, sure_bg = trimap(img_path)
+    w, Bloc = background_share(I, core, sure_bg)
+    Bn, _ = ref_field(ref_path, I.shape, symmetric, img_path)
+    info0 = dict(sagoma_foto=anchors(img_path)[:2], sagoma_ref=anchors(ref_path)[:2])
+    s = np.clip(cv2.distanceTransform(sure_bg.astype(np.uint8), cv2.DIST_L2, 5) / 30, 0, 1)
+    gs = grain_std(I8); Bn = Bn + grain(I.shape, gs, 841)
+    out = I + w[..., None] * (Bn - Bloc) - (w * s)[..., None] * (I - Bloc)
+    info = dict(grana_std=round(gs, 3), simmetrico=symmetric, **info0)
+    if rim_hue:
+        out, n = rim_to_blue(out, I, w, core, Bn)
+        info["px_contorno_ritinti"] = n
+    o8 = np.clip(np.round(bgr(out)), 0, 255).astype(np.uint8)
+    keep = (w == 0) if not rim_hue else (w == 0) & ~RIM
+    o8[keep] = I8[keep]
+    p = os.path.join(WORK, f"{name(img_path)}-sfondo-{tag}.png"); cv2.imwrite(p, o8)
+    d = np.abs(o8.astype(int) - I8.astype(int)).max(2)
+    rm = cv2.imread(ref_path); _, rbg = trimap(ref_path)
+    info.update(file=p, diff_persona_max=int(d[core & ~RIM].max()) if rim_hue else int(d[w == 0].max()),
+                px_cambiati=int((d > 0).sum()), nuovo=bg_stats(o8, sure_bg), partenza=bg_stats(I8, sure_bg),
+                reference=bg_stats(rm, rbg))
+    print(json.dumps(info))
+
+RIM = None
+
+def rim_to_blue(out, I, w, core, Bn):
+    """Il controluce ciano sui ricci e sulle spalle, solo nella fascia di contorno: ruota a e b verso la
+    tinta del fondo nuovo lì accanto, croma e luminosità invariate. Fascia = persona entro 40 px dal fondo
+    e pixel più saturi della media (il controluce), la pelle e la maglia scura non si toccano."""
+    global RIM
+    persona = w < 1
+    dist = cv2.distanceTransform(persona.astype(np.uint8), cv2.DIST_L2, 5)
+    C = np.hypot(out[..., 1], out[..., 2]); h = np.arctan2(out[..., 2], out[..., 1])
+    hb = np.arctan2(Bn[..., 2], Bn[..., 1])
+    hue_old = np.degrees(np.arctan2(I[..., 2], I[..., 1]))
+    cyan = (hue_old > -160) & (hue_old < -90) & (np.hypot(I[..., 1], I[..., 2]) > 6)
+    band = persona & (dist < 40) & cyan
+    t = np.clip(1 - dist / 40, 0, 1) * np.clip((C - 6) / 6, 0, 1) * band
+    t = cv2.GaussianBlur(t.astype(np.float32), (0, 0), 2) * band
+    h2 = h + t * ((hb - h + np.pi) % (2 * np.pi) - np.pi)
+    res = out.copy()
+    res[..., 1] = np.where(band, C * np.cos(h2), out[..., 1])
+    res[..., 2] = np.where(band, C * np.sin(h2), out[..., 2])
+    RIM = band & (t > 0.002)
+    return res, int(RIM.sum())
+
 # ---------- scheda ----------
 
 def contrast(img, box, gain=6.0):
@@ -226,9 +340,37 @@ def scheda(base, a, b, out_path, title, foot):
     d.text((20, img.height - 45), foot, font=td.font(fs), fill=(185, 185, 190), anchor="lm")
     img.save(out_path, quality=92); print(out_path, img.size)
 
+def confronto(paths, labels, out_path, title, foot):
+    """N immagini affiancate alla stessa altezza (la G resta 4:5, intera) e sotto l'angolo in alto a sinistra
+    (30% del lato corto) a contrasto ×6, dove si vedono chiazze e banding."""
+    from PIL import Image, ImageDraw
+    import tavole_differenza as td, schede_differenza as sd
+    ims = [cv2.imread(p) for p in paths]; ch = 600; gap = 13
+    ws = [int(round(im.shape[1] * ch / im.shape[0])) for im in ims]
+    W_ = sum(ws) + gap * (len(ims) + 1); cc = 380
+    img = Image.new("RGB", (W_, 90 + ch + 20 + cc + 90), sd.BG); d = ImageDraw.Draw(img)
+    for sz in range(48, 29, -2):
+        if d.textlength(title, font=sd.fu(sz)) <= W_ - 40: break
+    d.text((20, 45), title, font=sd.fu(sz), fill=(255, 255, 255), anchor="lm")
+    x = gap
+    for im, w_, lab_ in zip(ims, ws, labels):
+        img.paste(td.bgr2pil(cv2.resize(im, (w_, ch), interpolation=cv2.INTER_AREA)), (x, 90))
+        k = int(0.3 * min(im.shape[:2]))
+        img.paste(td.bgr2pil(cv2.resize(contrast(im, (0, 0, k, k)), (cc, cc), interpolation=cv2.INTER_CUBIC)), (x, 90 + ch + 20))
+        for y, t in ((90, lab_), (90 + ch + 20, "angolo, contrasto ×6")):
+            ft = td.font(24, True); bb = d.textbbox((x + 12, y + 10), t, font=ft)
+            d.rounded_rectangle([bb[0] - 8, bb[1] - 6, bb[2] + 8, bb[3] + 6], 8, fill=(0, 0, 0)); d.text((x + 12, y + 10), t, font=ft, fill=(255, 255, 255))
+        x += w_ + gap
+    for fs in range(24, 13, -1):
+        if d.textlength(foot, font=td.font(fs)) <= W_ - 40: break
+    d.text((20, img.height - 45), foot, font=td.font(fs), fill=(185, 185, 190), anchor="lm")
+    img.save(out_path, quality=92); print(out_path, img.size)
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if not a: print(__doc__); sys.exit(1)
     if a[0] == "maschera": maschera(a[1])
     elif a[0] == "varianti": varianti(a[1])
+    elif a[0] == "campiona": campiona(a[1], a[2], a[3], "--simmetrico" in a, "--contorno" in a)
+    elif a[0] == "confronto": n = (len(a) - 4) // 2; confronto(a[1:1 + n], a[1 + n:1 + 2 * n], a[-3], a[-2], a[-1])
     elif a[0] == "scheda": scheda(a[1], a[2], a[3], a[4], a[5], a[6] if len(a) > 6 else "")
