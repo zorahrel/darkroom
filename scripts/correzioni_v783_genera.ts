@@ -6,7 +6,7 @@
  * il resto; tanto poi si rimette su v783 solo ciò che sta dentro la maschera.
  *
  *   bun run scripts/correzioni_v783_genera.ts --zone lobo-dx --tag a --prompt-file p.txt [--ref]
- *        [--input ritaglio.png] [--model nano_banana_2] [--params '{"resolution":"1k"}'] [--dry-run] [--max-credits 20]
+ *        [--input ritaglio.png] [--log log-giro2.jsonl] [--model nano_banana_2] [--params '{"resolution":"1k"}'] [--dry-run] [--max-credits 20]
  *
  * --dry-run chiede solo il preventivo (gratis). Ogni generazione finisce in log.jsonl con crediti e
  * saldo prima/dopo; --max-credits blocca se la somma del log più questa supererebbe il tetto.
@@ -23,14 +23,17 @@ const WORK = join(import.meta.dir, "..", "tmp-lab", "correzioni-v783");
 const ZONE = arg("--zone");
 const TAG = arg("--tag") ?? "a";
 const MODEL = arg("--model") ?? "nano_banana_2";
-const ASPECT: Record<string, string> = { "orecchino-sx": "1:1", "lobo-dx": "1:1", collo: "4:3" };
+const ASPECT: Record<string, string> = {
+  "orecchino-sx": "1:1", "lobo-dx": "1:1", "orecchino-dx": "1:1", "orecchio-dx": "1:1", collo: "4:3", "collo-lati": "4:3",
+};
 if (!ZONE || !(ZONE in ASPECT)) throw new Error(`--zone fra ${Object.keys(ASPECT).join(", ")}`);
 const PARAMS = { resolution: "1k", aspect_ratio: ASPECT[ZONE], ...JSON.parse(arg("--params") ?? "{}") };
 const promptFile = arg("--prompt-file");
 if (!promptFile) throw new Error("serve --prompt-file");
 const PROMPT = readFileSync(promptFile, "utf8").trim();
 const CAP = Number(arg("--max-credits") ?? 20);
-const LOG = join(WORK, "log.jsonl");
+// un registro per giro: il tetto di crediti vale per giro (--log log-giro2.jsonl)
+const LOG = join(WORK, arg("--log") ?? "log.jsonl");
 
 // --input: un ritaglio diverso da quello di v783 (es. un candidato già composto, per un secondo passo)
 const input = arg("--input") ?? join(WORK, `crop-${ZONE}.png`);

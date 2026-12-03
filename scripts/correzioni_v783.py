@@ -35,21 +35,38 @@ SEG_PY = os.path.join(ROOT, "tmp-lab", "venv-seg", "bin", "python")
 FEATHER = 22  # px: la maschera sale da 0 a 1 in questa fascia, tutta DENTRO la zona
 
 # Zone in pixel di v783 (1254×1254), lette sulla foto e sui landmark (iod 239 px, ~3,8 px/mm).
-# Lobo destro: il modello riaccende tutto l'orecchio (più chiaro e rosa). La zona prende la metà bassa
-# dell'orecchio, con una sfumatura più larga, e la pelle del candidato viene riportata al tono di v783
-# (tone=True); tagliata solo sul lobo lasciava il vecchio orecchino a metà e un bordo doppio.
-# crop: il ritaglio che vede il modello (con il contesto per luce e grana); poly: dove può cambiare.
+# crop: il ritaglio che vede il modello (con il contesto per luce e grana); poly: dove può cambiare
+# (None: una maschera calcolata, vedi hard_mask); box: il riquadro della scheda, in IOD (centro x, y, larghezza).
+EAR_R_CROP = (644, 464, 1156, 976)
 ZONES = {
-    "orecchino-sx": dict(n=9, crop=(134, 464, 646, 976), aspect="1:1",
+    "orecchino-sx": dict(n=9, crop=(134, 464, 646, 976), box=(-1.02, 0.55, 0.95),
                          poly=[(332, 655), (395, 655), (412, 690), (424, 745), (420, 805), (380, 822), (338, 800),
                                (322, 740)],
                          real_box=(-1.75, -0.05, -0.15, 1.55)),
-    "lobo-dx": dict(n=8, crop=(644, 464, 1156, 976), aspect="1:1",
+    # giro 1, scartato da Attilio: lobo stirato in giù e più rosato
+    "lobo-dx": dict(n=8, crop=EAR_R_CROP, box=(1.02, 0.55, 0.95),
                     poly=[(858, 648), (906, 640), (938, 662), (962, 720), (960, 805), (912, 822), (866, 800),
                           (858, 720)],
                     real_box=(0.35, -0.05, 1.95, 1.55)),
-    "collo": dict(n=7, crop=(250, 654, 1050, 1254), aspect="4:3", poly=None, real_box=(-1.7, 0.8, 1.7, 3.35)),
+    # giro 2, famiglia a: solo l'orecchino. Il bordo alto segue il fondo del lobo (y≈690) a 4 px sotto, con
+    # una sfumatura corta: il lobo resta quello di v783 pixel per pixel.
+    "orecchino-dx": dict(n=8, crop=EAR_R_CROP, box=(1.02, 0.6, 0.95), feather=10,
+                         poly=[(862, 706), (874, 698), (886, 696), (898, 694), (906, 686), (912, 674), (936, 670),
+                               (956, 700), (960, 800), (930, 826), (880, 826), (858, 800), (854, 740)],
+                         real_box=(0.35, -0.05, 1.95, 1.55)),
+    # giro 2, famiglia b: conca inferiore e lobo insieme, sfumatura larga perché la forma cambia. A sinistra
+    # scende sul bordo della mascella fino a x≈822: il vecchio orecchino arriva a x≈857 e, con la maschera
+    # ferma lì, il suo riflesso azzurro restava a metà sfumatura come un fantasma.
+    "orecchio-dx": dict(n=8, crop=EAR_R_CROP, box=(1.02, 0.55, 0.95), feather=30,
+                        poly=[(858, 626), (908, 614), (948, 638), (966, 720), (964, 812), (912, 834), (840, 812),
+                              (822, 750), (830, 700), (852, 670)],
+                        real_box=(0.35, -0.05, 1.95, 1.55)),
+    # giro 1, scartato da Attilio: aveva abbassato lo scollo
+    "collo": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, real_box=(-1.7, 0.8, 1.7, 3.35)),
+    # giro 2: solo i fianchi del collo, sopra la linea del colletto di v783
+    "collo-lati": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, real_box=(-1.7, 0.8, 1.7, 3.35)),
 }
+NECK_BANDS = ((350, 510), (790, 950))  # x dei due fianchi: il centro del collo e il davanti dello scollo restano fuori
 
 def v783(): return cv2.imread(V783)
 
@@ -68,12 +85,38 @@ def neck_poly():
                                                 (1030, 1254), (270, 1254), (270, 1100), (x0 - 115, 1000)]
     return [(int(round(x)), int(round(y))) for x, y in pts]
 
-def zone_poly(z): return ZONES[z]["poly"] or neck_poly()
+def collar_line():
+    """Per ogni colonna, l'ultima riga di pelle del collo nella sagoma di v783 (dove comincia la maglia).
+    Fuori dal collo vale il bordo più vicino: lì la maglia sta già alla stessa quota."""
+    m = cv2.imread(os.path.join(td.SEG_DIR, "v783.png"), cv2.IMREAD_UNCHANGED)
+    rows = np.arange(m.shape[0])[:, None]
+    body = (m == 2) & (rows > 900)
+    has = body.any(0); last = np.where(has, m.shape[0] - 1 - np.argmax(body[::-1], 0), -1)
+    xs = np.nonzero(has)[0]
+    return np.interp(np.arange(m.shape[1]), xs, last[xs])
+
+def hard_mask(z, shape=(1254, 1254)):
+    """255 dove la zona può cambiare, 0 altrove (esatto: fuori da qui i pixel restano quelli di v783)."""
+    hard = np.zeros(shape, np.uint8)
+    if ZONES[z]["poly"]: cv2.fillPoly(hard, [np.array(ZONES[z]["poly"], np.int32)], 255); return hard
+    cv2.fillPoly(hard, [np.array(neck_poly(), np.int32)], 255)
+    if z == "collo-lati":
+        # ogni fianco scende fino alla quota del colletto sul suo lato interno: allargare il collo sposta per
+        # forza l'attacco della maglia ai lati, ma il davanti dello scollo (fra le due bande) resta di v783
+        cl = collar_line(); keep = np.zeros(shape, bool); rows = np.arange(shape[0])[:, None]
+        for (x0, x1), inner in zip(NECK_BANDS, (NECK_BANDS[0][1], NECK_BANDS[1][0])):
+            keep[:, x0:x1] = (rows <= cl[inner] + 8)
+        hard[~keep] = 0
+    return hard
+
+def zone_outlines(z):
+    cs, _ = cv2.findContours(hard_mask(z), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    return [c[:, 0, :] for c in cs]
 
 def alpha(z, shape=(1254, 1254)):
-    """0 fuori dal poligono (esatto), 1 a FEATHER px dentro, sfumata in mezzo."""
+    """0 fuori dalla zona (esatto), 1 a FEATHER px dentro, sfumata in mezzo."""
     FEATHER = ZONES[z].get("feather", globals()["FEATHER"])
-    hard = np.zeros(shape, np.uint8); cv2.fillPoly(hard, [np.array(zone_poly(z), np.int32)], 255)
+    hard = hard_mask(z, shape)
     # il bordo dell'immagine non è un bordo della zona: lì la maschera resta piena fino in fondo
     pad = cv2.copyMakeBorder(hard, FEATHER, FEATHER, FEATHER, FEATHER, cv2.BORDER_REPLICATE)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (FEATHER + 1, FEATHER + 1))
@@ -91,15 +134,15 @@ def prepara():
     os.makedirs(WORK, exist_ok=True)
     im = v783(); s = cache()["gen"]["fr"][2]
     over = im.copy()
-    for z, Z in ZONES.items():
-        x0, y0, x1, y1 = Z["crop"]
+    for z in (sys.argv[2:] or ZONES):
+        Z = ZONES[z]; x0, y0, x1, y1 = Z["crop"]
         cv2.imwrite(os.path.join(WORK, f"crop-{z}.png"), im[y0:y1, x0:x1])
         a = alpha(z); cv2.imwrite(os.path.join(WORK, f"mask-{z}.png"), (a * 255).round().astype(np.uint8))
         cv2.imwrite(os.path.join(WORK, f"real-{z}.png"), real_crop(z, s))
         over[a > 0] = (0.5 * over[a > 0] + 0.5 * np.array([0, 220, 255])).astype(np.uint8)
-        cv2.polylines(over, [np.array(zone_poly(z), np.int32)], True, (0, 255, 255), 2)
+        cv2.polylines(over, zone_outlines(z), True, (0, 255, 255), 2)
         cv2.rectangle(over, (x0, y0), (x1, y1), (255, 120, 0), 2)
-    cv2.imwrite(os.path.join(WORK, "zone.jpg"), td.brighten(over))
+    cv2.imwrite(os.path.join(WORK, f"zone{'-' + '-'.join(sys.argv[2:]) if sys.argv[2:] else ''}.jpg"), td.brighten(over))
     print(WORK)
 
 def align(cand, orig, keep):
@@ -178,7 +221,8 @@ def componi(z, cand_path, out_path):
 def unisci(out_path, files):
     im = v783(); out = im.copy(); used = np.zeros(im.shape[:2], bool)
     for f in files:
-        z = next(k for k in ZONES if f"-{k}-" in os.path.basename(f) or os.path.basename(f).startswith(f"{k}-"))
+        # la chiave più lunga che combacia: «collo-lati-a.png» è collo-lati, non collo
+        z = max((k for k in ZONES if os.path.basename(f).startswith(f"{k}-")), key=len)
         m = alpha(z) > 0
         if (m & used).any(): raise SystemExit(f"maschere sovrapposte: {z}")
         out[m] = cv2.imread(f)[m]; used |= m
@@ -226,7 +270,7 @@ def orecchio(z, path, out_path):
     """Ritaglio dell'orecchio ingrandito ×3 e schiarito, con tacche ogni 0,02 IOD (≈1,3 mm) a sinistra
     e righe ogni 0,1, etichettate in IOD: lobo e orecchino si leggono a vista come nelle schede."""
     g = cache()["gen"]; im = cv2.imread(path)
-    cx = 0.98 if z == "lobo-dx" else -1.02
+    cx = -1.02 if z == "orecchino-sx" else 0.98
     box = (cx - 0.35, 0.25, cx + 0.35, 0.95); s = 239 * 3
     c = td.brighten(td.warp(im, g["fr"], box, s))
     for i in range(26, 95, 2):
@@ -244,29 +288,30 @@ def scheda(z, after, out_path, title, foot=""):
     import schede_differenza as sd
     ctx = td.Ctx(V783, CACHE)
     # collo: il riquadro finisce in basso al bordo della foto (2,86 IOD), altrimenti resta una fascia vuota
-    box = {"orecchino-sx": sd.box_at(-1.02, 0.55, 0.95), "lobo-dx": sd.box_at(1.02, 0.55, 0.95),
-           "collo": sd.box_at(0.0, 1.69, 2.2)}[z]
+    box = sd.box_at(*ZONES[z]["box"])
+    neck = z.startswith("collo")
     c = sd.Card(ctx, ZONES[z]["n"], title, box, None)
     aft = cv2.imread(after)
     for x, im in ((sd.XL, ctx.gen_img), (sd.XR, aft)):
         crop = td.warp(im, ctx.gen["fr"], box, c.s)
-        crop = td.brighten(crop) if z == "collo" else sd.mild(crop, 0.62)
+        crop = td.brighten(crop) if neck else sd.mild(crop, 0.62)
         c.img.paste(td.bgr2pil(cv2.resize(crop, (sd.CW, sd.CH))), (x, sd.TOP))
-    # la zona: il contorno del poligono, nello stesso sistema
+    # la zona: un'ellisse attorno a ogni pezzo della maschera, nello stesso sistema
     fr = ctx.gen["fr"]; mid, ang, d = fr
     Rm = np.array([[np.cos(-ang), -np.sin(-ang)], [np.sin(-ang), np.cos(-ang)]])
-    poly = (np.asarray(zone_poly(z), float) - mid) @ Rm.T / d
-    for side in ("g", "r"):
-        pts = [c.P(p, side) for p in poly]
-        xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
-        lo, hi = (sd.XL, sd.XL + sd.CW) if side == "g" else (sd.XR, sd.XR + sd.CW)
-        cx_, cy_ = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
-        rx, ry = (max(xs) - min(xs)) / 2, (max(ys) - min(ys)) / 2
-        rx = min(rx, (hi - lo) / 2 - 12); cx_ = min(max(cx_, lo + rx + 8), hi - rx - 8)
-        ry = min(ry, (sd.BOT - sd.TOP) / 2 - 12); cy_ = min(max(cy_, sd.TOP + ry + 8), sd.BOT - ry - 8)
-        c.ellipse((cx_, cy_), rx, ry)
-    c.labels(gen_lab="v783 (prima)" + (" schiarita" if z == "collo" else ""),
-             ref_lab=f"{os.path.splitext(os.path.basename(after))[0]} (dopo)" + (" schiarita" if z == "collo" else ""))
+    for outline in zone_outlines(z):
+        poly = (np.asarray(outline, float) - mid) @ Rm.T / d
+        for side in ("g", "r"):
+            pts = [c.P(p, side) for p in poly]
+            xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
+            lo, hi = (sd.XL, sd.XL + sd.CW) if side == "g" else (sd.XR, sd.XR + sd.CW)
+            cx_, cy_ = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+            rx, ry = (max(xs) - min(xs)) / 2, (max(ys) - min(ys)) / 2
+            rx = min(rx, (hi - lo) / 2 - 12); cx_ = min(max(cx_, lo + rx + 8), hi - rx - 8)
+            ry = min(ry, (sd.BOT - sd.TOP) / 2 - 12); cy_ = min(max(cy_, sd.TOP + ry + 8), sd.BOT - ry - 8)
+            c.ellipse((cx_, cy_), rx, ry)
+    c.labels(gen_lab="v783 (prima)" + (" schiarita" if neck else ""),
+             ref_lab=f"{os.path.splitext(os.path.basename(after))[0]} (dopo)" + (" schiarita" if neck else ""))
     img = c.finish(foot)
     img.save(out_path, quality=92)
     print(out_path)
