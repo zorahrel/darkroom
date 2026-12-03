@@ -5,10 +5,14 @@
   misura_proporzioni.py --vere               le foto vere usate e media/intervallo di ogni misura
   misura_proporzioni.py --banda              quanto la luce a banda delle generate sposta ogni misura sulle foto vere
   misura_proporzioni.py --sovrapponi DIR IMG contorni medi veri (verde) e generati (rosso) + ritaglio affiancato
+  --solo-evidenziate (con qualunque modo)    solo le foto vere evidenziate da Attilio (tabella reference_pick)
 
 Perché esiste: ArcFace dice «quanto somiglia», non «cosa è diverso». Qui ogni tratto è un numero
 in unità di distanza fra i centri degli occhi (IOD), confrontato con la variabilità naturale delle
 foto vere frontali, così un «non sono io» diventa «naso +18%, labbro superiore -30%».
+
+Le foto specchiate (MIRRORED) vengono ribaltate PRIMA dei landmark: sinistra e destra nelle misure sono
+sempre quelle della foto non specchiata (orecchino e neo in rilievo a destra).
 
 Convenzioni: sistema ruotato con gli occhi orizzontali, origine fra gli occhi, y verso il basso.
 _l / _r = lato SINISTRO / DESTRO NELLA FOTO (il sinistro nella foto è il suo occhio destro).
@@ -16,26 +20,49 @@ Altezza del viso = sopracciglia -> mento: l'attaccatura dei capelli non ha landm
 Le misure con suffisso «deg» sono angoli in gradi, quelle in «iod» posizioni assolute: per
 entrambe lo scarto è una differenza, non una percentuale.
 """
-import os, re, sys, warnings
+import os, re, sys, sqlite3, warnings
 import numpy as np, cv2
 warnings.filterwarnings("ignore")
 
 P = os.path.expanduser("~/Darkroom/projects/profilo")
 REFS = f"{P}/data/refs"
+PICK_DB = f"{P}/photos.db"
+
+def evidenziate():
+    """Le foto vere che Attilio ha evidenziato come sue (cuore in Darkroom): l'unico insieme valido.
+    Altri io-* in refs sono generati da AI o fogli composti (scartati il 2026-12-02)."""
+    with sqlite3.connect(PICK_DB) as c:
+        return {r[0] for r in c.execute("SELECT file FROM reference_pick WHERE file LIKE 'io-%'")}
+
+# Foto specchiate (selfie allo specchio, fotocamera frontale col mirror acceso), giudicate a vista il
+# 2026-12-02 sul lato dell'orecchino e del neo in rilievo: nella foto NON specchiata stanno a DESTRA.
+# libreria-29 (neo in rilievo a destra al bordo della barba) e libreria-54 (niente orecchino né neo in
+# rilievo, ma lo stesso puntino sopra il labbro, a sinistra, di libreria-29) NON sono specchiate, al
+# contrario di quanto pensato in un primo giro. muro-dorato-7bc8 porta due orecchini: decide il neo, a destra.
+MIRRORED = {"io-360-p19.jpg", "io-dallalto-56E417C5.jpg", "io-rasato-2023-06-23-m01.jpg",
+            "io-rasato-2023-06-23-p08.jpg", "io-selfie-rasato-orecchino.jpg",
+            "io-muro-dorato-2ed11381.png"}  # quest'ultima non è fra le evidenziate: giudizio del primo giro
 # fogli composti: ritagli delle foto singole (doppioni) con scritte e cerchi sopra
 SCARTA = re.compile(r"^io-(viso-4in1|occhio-|occhi-|occhio-e-sopracciglio-|cheatsheet|identita-nei|unica|due-foto|"
                     r"tre-foto|rasati-tre|scelte|tavola-rasato|volti-)")
 # Giudicati a vista il 2026-12-02 sul foglio delle frontali: il detector non vede occhiali né barba.
 # Le lenti da miope rimpiccioliscono occhi e sopracciglia dietro il vetro e il ponte copre la radice del naso.
 OCCHIALI = {"io-rasato-2023-06-23-m01.jpg", "io-rasato-2023-06-23-p08.jpg", "io-rasato-2025-03-08-m08.jpg",
-            "io-rasato-2025-03-08-m15.jpg", "io-rasato-2025-03-08-m19.jpg", "io-selfie-barba-vicino.jpg"}
+            "io-rasato-2025-03-08-m15.jpg", "io-rasato-2025-03-08-m19.jpg", "io-selfie-barba-vicino.jpg",
+            "io-selfie-rasato-orecchino.jpg", "io-tre-quarti-2026-11-15.jpg"}
 # La barba piena sposta il contorno di mascella e mento e copre il labbro superiore.
-BARBA = {"io-libreria-29.jpg", "io-selfie-barba-vicino.jpg"}
-# Sorriso, smorfia, bocca aperta: cambiano larghezza della bocca e spessore delle labbra.
+BARBA = {"io-libreria-29.jpg", "io-selfie-barba-vicino.jpg", "io-360-p19.jpg", "io-libreria-112.jpg",
+         "io-libreria-23.jpg", "io-libreria-37.jpg", "io-libreria-48.jpg"}
+# Sorriso, smorfia, bocca aperta, mano sulla bocca: cambiano larghezza della bocca e spessore delle labbra.
 ESPRESSIONE = {"io-libreria-54.jpg", "io-rasato-2025-03-08-m08.jpg", "io-rasato-2025-03-08-m15.jpg",
-               "io-rasato-2025-03-08-m19.jpg"}
+               "io-rasato-2025-03-08-m19.jpg", "io-libreria-68.jpg", "io-libreria-112.jpg", "io-libreria-48.jpg",
+               "io-libreria-23.jpg", "io-felpa-mano-0.jpeg", "io-felpa-mano-1.png"}
+# Gruppo «verticali»: posizioni misurate dalla linea degli occhi in giù. Il centro dell'occhio non si sposta
+# dietro una lente da miope (la lente rimpicciolisce attorno alla pupilla), le sopracciglia sì: queste misure
+# tengono le foto con gli occhiali e perdono solo quelle con la barba, che sposta il mento.
 GRUPPI = {"occhi": OCCHIALI, "contorno": OCCHIALI | BARBA, "mento": BARBA, "naso": OCCHIALI, "narici": set(),
-          "bocca": ESPRESSIONE | BARBA, "terzi": OCCHIALI | BARBA, "simmetria": OCCHIALI | BARBA}
+          "bocca": ESPRESSIONE | BARBA, "terzi": OCCHIALI | BARBA, "simmetria": OCCHIALI | BARBA,
+          "verticali": BARBA, "mascella": BARBA}
 
 # Indici 2d106 (verificati a vista su io-rasato-2023-06-23-p08, tmp-lab/proporzioni/indici106.jpg)
 CL = [1, 9, 10, 11, 12, 13, 14, 15, 16, 2, 3, 4, 5, 6, 7, 8]          # contorno sinistro nella foto, dall'alto
@@ -92,6 +119,10 @@ MEASURES = {
     "sym_mouth_deg": ("simmetria", "abs", "inclinazione della bocca (gradi)"),
     "sym_nose_iod":  ("simmetria", "abs", "naso fuori asse (IOD, + = verso dx foto)"),
     "sym_chin_iod":  ("simmetria", "abs", "mento fuori asse (IOD)"),
+    "eye_chin":      ("verticali", "rel", "occhi->mento (altezza del viso dalla linea degli occhi)"),
+    "nose_pos_e":    ("verticali", "rel", "base del naso nell'altezza occhi->mento"),
+    "mouth_pos_e":   ("verticali", "rel", "bocca nell'altezza occhi->mento"),
+    "jaw_eye_chin":  ("mascella", "rel", "mascella / altezza occhi->mento"),
 }
 
 # Misurate con --banda il 2026-12-02: sulla stessa foto vera la luce a banda delle generate sposta
@@ -179,6 +210,10 @@ def geo(A):
     m["sym_mouth_deg"] = ang(A[MOUTH_R] - A[MOUTH_L])
     m["sym_nose_iod"] = float(nb[0])
     m["sym_chin_iod"] = float(chin[0])
+    m["eye_chin"] = chin[1]
+    m["nose_pos_e"] = nb[1] / chin[1]
+    m["mouth_pos_e"] = mouth_y / chin[1]
+    m["jaw_eye_chin"] = m["jaw_w"] / chin[1]
     return {k: float(v) for k, v in m.items()}
 
 def load(path, img=None):
@@ -188,34 +223,46 @@ def load(path, img=None):
     A, fr = frame(f)
     return dict(A=A, fr=fr, g=geo(A), yaw=float(f.pose[1]), pitch=float(f.pose[0]), emb=f.normed_embedding, img=img, kps=f.kps)
 
-def references():
-    out = {}
+def references(solo=False, tutte=False):
+    """Foto vere: frontali (|yaw|,|pitch| < 15°) salvo tutte=True, che le tiene tutte col flag «frontal».
+    solo=True: solo le evidenziate da Attilio. Le specchiate vengono ribaltate prima dei landmark."""
+    out = {}; pick = evidenziate() if solo else None
     for fn in sorted(os.listdir(REFS)):
         if not fn.startswith("io-") or "face-sheet" in fn or SCARTA.match(fn): continue
+        if pick is not None and fn not in pick: continue
         img = cv2.imread(f"{REFS}/{fn}")
         if img is None: continue
+        if fn in MIRRORED: img = cv2.flip(img, 1)
         fs = app().get(img)
         if not fs: continue
         w = lambda f: f.bbox[2] - f.bbox[0]
         big = max(fs, key=w)
         # più di un volto grande = foglio composto (doppioni delle foto singole), si scarta
         if sum(w(f) > 0.5 * w(big) for f in fs) > 1: continue
-        if abs(big.pose[1]) >= 15 or abs(big.pose[0]) >= 15: continue
+        frontal = abs(big.pose[1]) < 15 and abs(big.pose[0]) < 15
+        if not frontal and not tutte: continue
         A, fr = frame(big)
-        out[fn] = dict(A=A, fr=fr, g=geo(A), yaw=float(big.pose[1]), pitch=float(big.pose[0]), emb=big.normed_embedding, img=img, kps=big.kps)
+        out[fn] = dict(A=A, fr=fr, g=geo(A), yaw=float(big.pose[1]), pitch=float(big.pose[0]), emb=big.normed_embedding,
+                       img=img, kps=big.kps, bbox=big.bbox.astype(float), mirrored=fn in MIRRORED, frontal=frontal)
     return out
+
+MIN_N = 3  # sotto, una misura non ha intervallo: due foto non dicono quanto varia un tratto
 
 def stats(R):
     S = {}
+    R = {fn: r for fn, r in R.items() if r.get("frontal", True)}
     for k, (grp, typ, _) in MEASURES.items():
-        vals = [r["g"][k] for fn, r in R.items() if fn not in GRUPPI[grp]]
+        used = [fn for fn in R if fn not in GRUPPI[grp]]
+        vals = [R[fn]["g"][k] for fn in used]
         occh = [r["g"][k] for fn, r in R.items() if fn in OCCHIALI]
-        mu = float(np.mean(vals)); lo, hi = float(min(vals)), float(max(vals))
-        spread = (hi - lo) / abs(mu) if typ == "rel" else hi - lo
+        few = len(vals) < MIN_N
+        mu = float(np.mean(vals)) if vals else float("nan")
+        lo, hi = (float("nan"), float("nan")) if few else (float(min(vals)), float(max(vals)))
+        spread = 0 if few else ((hi - lo) / abs(mu) if typ == "rel" else hi - lo)
         # rumorosa: le vere stesse variano più del 35% (o più di 8 gradi / 0.15 IOD) -> non giudica niente
-        noisy = len(vals) < 3 or (spread > 0.35 if typ == "rel" else spread > (8 if k.endswith("deg") else 0.15))
-        S[k] = dict(mean=mu, lo=lo, hi=hi, n=len(vals), sd=float(np.std(vals)), noisy=noisy,
-                    occh=float(np.mean(occh)) if occh else float("nan"))
+        noisy = few or (spread > 0.35 if typ == "rel" else spread > (8 if k.endswith("deg") else 0.15))
+        S[k] = dict(mean=mu, lo=lo, hi=hi, n=len(vals), sd=float(np.std(vals)) if vals else float("nan"), noisy=noisy,
+                    few=few, used=used, occh=float(np.mean(occh)) if occh else float("nan"))
     return S
 
 def delta(k, v, s):
@@ -227,6 +274,8 @@ def judge(g, S):
     rows = []
     for k, s in S.items():
         v = g[k]; d = delta(k, v, s)
+        if s["few"]:
+            rows.append(dict(k=k, v=v, d=d, out=False, raw_out=False, noisy=True, excess=0)); continue
         out = v < s["lo"] or v > s["hi"]
         # quanto è fuori oltre il bordo dell'intervallo, in punti % del viso: per gli angoli 1° = 2 punti,
         # per le posizioni 0.01 IOD = 1 punto (in deviazioni standard vincerebbero le misure con 5 vere strette)
@@ -240,10 +289,12 @@ def mean_shape(R):
     """Forma media vera: ogni regione dalla sua popolazione pulita (niente occhiali sugli occhi, ecc.)."""
     reg = {"contorno": CL + CR + [CHIN], "occhi": EYE_L["poly"] + EYE_R["poly"] + BROW_L["poly"] + BROW_R["poly"],
            "naso": sum(NOSE_LINES, []), "bocca": LIPS_OUT + LIPS_IN}
+    R = {fn: r for fn, r in R.items() if r.get("frontal", True)}
     M = np.mean([r["A"] for r in R.values()], 0)
     excl = {"contorno": BARBA, "occhi": OCCHIALI, "naso": OCCHIALI, "bocca": ESPRESSIONE | BARBA}
     for g, idx in reg.items():
-        M[idx] = np.mean([r["A"][idx] for fn, r in R.items() if fn not in excl[g]], 0)
+        keep = [r["A"][idx] for fn, r in R.items() if fn not in excl[g]]
+        if keep: M[idx] = np.mean(keep, 0)
     return M
 
 def to_img(A, fr):
@@ -291,15 +342,18 @@ def band(img, kps):
     return np.clip(b * im * [0.55, 0.85, 1.05] + (1 - b) * im * [0.32, 0.20, 0.16], 0, 255).astype(np.uint8)
 
 def main(argv):
-    detail = "--dettaglio" in argv; argv = [a for a in argv if a != "--dettaglio"]
-    R = references(); S = stats(R)
+    detail = "--dettaglio" in argv; solo = "--solo-evidenziate" in argv
+    argv = [a for a in argv if a not in ("--dettaglio", "--solo-evidenziate")]
+    R = references(solo=solo); S = stats(R)
     anchor = np.mean([r["emb"] for r in R.values()], 0); anchor /= np.linalg.norm(anchor)
     if argv[:1] == ["--vere"]:
         for fn, r in R.items():
             tags = ",".join(t for t, z in (("occhiali", OCCHIALI), ("barba", BARBA), ("espressione", ESPRESSIONE)) if fn in z)
-            print(f"{fn:34s} yaw {r['yaw']:+5.1f} pitch {r['pitch']:+5.1f} {tags}")
+            print(f"{fn:34s} yaw {r['yaw']:+5.1f} pitch {r['pitch']:+5.1f} {tags}{' specchiata->raddrizzata' if r['mirrored'] else ''}")
         print(f"{'misura':16s} {'n':>2s} {'media':>7s} {'min':>7s} {'max':>7s} {'spread':>7s} {'occhiali':>8s}")
         for k, s in S.items():
+            if s["few"]:
+                print(f"{k:16s} {s['n']:2d} {s['mean']:7.3f}   solo {s['n']} foto valide: nessun intervallo"); continue
             sp = (s["hi"] - s["lo"]) / abs(s["mean"]) * 100 if MEASURES[k][1] == "rel" else s["hi"] - s["lo"]
             print(f"{k:16s} {s['n']:2d} {s['mean']:7.3f} {s['lo']:7.3f} {s['hi']:7.3f} {sp:6.1f}{'%' if MEASURES[k][1]=='rel' else ' '}"
                   f" {s['occh']:8.3f}{'  RUMOROSA' if s['noisy'] else ''}")
