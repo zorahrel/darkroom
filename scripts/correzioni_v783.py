@@ -87,8 +87,16 @@ ZONES = {
     # mento→colletto deve restare 0,52)
     "collo-scollo": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, feather=30,
                          keep_shirt=True),
+    # giro 5, sopra v849: sopracciglia (schede ①②), nei (③④), occhi (⑥). Maschere dai landmark del viso
+    # (face_polys); sopracciglia e occhi si toccano senza sovrapporsi, così si possono unire
+    "sopracciglia": dict(n=1, crop=(350, 380, 920, 760), box=(0.0, -0.22, 2.0), poly=None, feather=10, face=True),
+    "nei": dict(n=3, crop=(360, 560, 984, 1028), box=(0.12, 0.72, 2.3), poly=None, feather=12, face=True),
+    "occhi": dict(n=6, crop=(350, 380, 920, 760), box=(0.0, 0.0, 2.0), poly=None, feather=10, face=True),
 }
 NECK_BANDS = ((350, 510), (790, 950))
+# nei: dove metterli, in pixel di v849 (= v783 nel viso). Destro: media di libreria-29 e rasato-p08
+# (td.MOLE_REAL); sinistro: media di libreria-29 e libreria-54 (td.MOLE_LEFT_SMALL), quello grande di v849 è a (455, 746)
+MOLE_R, MOLE_L_NEW, MOLE_L_OLD = (871, 754), (472, 728), (455, 746)
 NECK_BANDS_WIDE = ((310, 570), (730, 990))  # x dei due fianchi: il centro del collo e il davanti dello scollo restano fuori
 
 # CORREZIONI_BASE: l'immagine su cui si ricompone (default v783). Giro 4: v841 = v783 + orecchino sinistro
@@ -121,9 +129,44 @@ def collar_line():
     xs = np.nonzero(has)[0]
     return np.interp(np.arange(m.shape[1]), xs, last[xs])
 
+def face_polys(z):
+    """Poligoni delle zone del viso dai landmark (pixel di v783/v849).
+    Sopracciglia: dal bordo alto alzato di 45 px (spazio per alzarle) a 12 px sotto il bordo basso, così il
+    sopracciglio vecchio sta tutto dove la maschera è piena e non ne resta l'ombra. Occhi: da 13 px sotto il
+    sopracciglio (subito sotto la maschera delle sopracciglia: comprende la piega della palpebra) a 14 px sotto
+    la palpebra inferiore. Nei: due cerchi, il destro dove va il neo nuovo, il sinistro attorno al neo vecchio
+    e al posto nuovo."""
+    P = td.iod_to_img(cache()["gen"]["A"], cache()["gen"]["fr"])
+    out = []
+    if z == "nei":
+        circ = lambda c, r: [(int(c[0] + r * np.cos(t)), int(c[1] + r * np.sin(t))) for t in np.linspace(0, 2 * np.pi, 40)]
+        return [circ(MOLE_R, 34), circ(((MOLE_L_NEW[0] + MOLE_L_OLD[0]) / 2, (MOLE_L_NEW[1] + MOLE_L_OLD[1]) / 2), 40)]
+    for B, E in ((mp.BROW_L, mp.EYE_L), (mp.BROW_R, mp.EYE_R)):
+        low = P[B["low"]]; low = low[np.argsort(low[:, 0])]; up = P[B["up"]]; up = up[np.argsort(up[:, 0])]
+        if z == "sopracciglia":
+            x0, x1 = min(low[0, 0], up[0, 0]) - 30, max(low[-1, 0], up[-1, 0]) + 30
+            xs = np.linspace(x0, x1, 24)
+            top = np.interp(xs, up[:, 0], up[:, 1]) - 45
+            bot = np.interp(xs, low[:, 0], low[:, 1]) + 12
+        else:
+            eye = P[E["poly"]]; x0, x1 = eye[:, 0].min() - 25, eye[:, 0].max() + 25
+            xs = np.linspace(x0, x1, 24)
+            top = np.interp(xs, low[:, 0], low[:, 1]) + 13
+            lower = eye[eye[:, 1] >= np.median(eye[:, 1])]; lower = lower[np.argsort(lower[:, 0])]
+            bot = np.interp(xs, np.r_[eye[:, 0].min(), lower[:, 0], eye[:, 0].max()],
+                            np.r_[eye[eye[:, 0].argmin(), 1], lower[:, 1], eye[eye[:, 0].argmax(), 1]]) + 14
+        out.append([(int(x), int(y)) for x, y in zip(xs, top)] + [(int(x), int(y)) for x, y in zip(xs[::-1], bot[::-1])])
+    return out
+
 def hard_mask(z, shape=(1254, 1254)):
     """255 dove la zona può cambiare, 0 altrove (esatto: fuori da qui i pixel restano quelli di v783)."""
     hard = np.zeros(shape, np.uint8)
+    if ZONES[z].get("face"):
+        for poly in face_polys(z): cv2.fillPoly(hard, [np.array(poly, np.int32)], 255)
+        if z == "occhi": hard[hard_mask("sopracciglia", shape) > 0] = 0
+        # il fondo dell'orecchino destro scende fino a y 727 a x 874-890, a ridosso del neo: resta fuori
+        if z == "nei": hard[:736, 860:910] = 0
+        return hard
     if ZONES[z]["poly"]: cv2.fillPoly(hard, [np.array(ZONES[z]["poly"], np.int32)], 255); return hard
     cv2.fillPoly(hard, [np.array(neck_poly(6 if z == "collo-fianchi" else 14), np.int32)], 255)
     if z in ("collo-lati", "collo-fianchi", "collo-apertura"):
@@ -489,7 +532,7 @@ def vero(gen, out_dir, refs_ear=("io-selfie-rasato-orecchino.jpg", "io-felpa-man
     print(json.dumps({("v" if k is None else k): {str(dy): (None if R[k][dy] is None else [round(R[k][dy]["ratio"], 3), round(R[k][dy]["w"], 3)])
                        for dy in NECK_LEVELS} | {"jaw": round(R[k]["jaw"], 3)} for k in keys}))
 
-def scheda3(z, after, real, real_lab, out_path, title, foot="", after_lab=None):
+def scheda3(z, after, real, real_lab, out_path, title, foot="", after_lab=None, view=None, n=None):
     """Prima/dopo con la foto vera accanto: v783 | corretta | tua foto. Le prime due nello stesso
     ritaglio IOD; la vera nel suo (stessa scala IOD se è frontale, ritaglio a mano se è girata)."""
     import schede_differenza as sd
@@ -497,10 +540,11 @@ def scheda3(z, after, real, real_lab, out_path, title, foot="", after_lab=None):
     W_, H_ = 1600, 1000; CW_ = 520; TOP, BOT = sd.TOP, sd.BOT; CH_ = BOT - TOP
     # ritaglio largo quanto la colonna: stessa altezza, larghezza ridotta attorno al centro
     bw = (box[3] - box[1]) * CW_ / CH_; cx = (box[0] + box[2]) / 2; b3 = (cx - bw / 2, box[1], cx + bw / 2, box[3])
-    if neck:
-        # il collo è largo 1,6-2,1 IOD: in una colonna alta e stretta i fianchi restano fuori, e i fianchi sono
+    if view or neck:
+        # view: riquadro IOD scelto a mano (giro 5: un sopracciglio, un neo, un occhio per scheda).
+        # Il collo è largo 1,6-2,1 IOD: in una colonna alta e stretta i fianchi restano fuori, e i fianchi sono
         # proprio ciò che si confronta. Colonna larga 2,8 IOD, dalla bocca al bordo basso della foto
-        b3 = (-1.4, 0.75, 1.4, 2.86); bw = b3[2] - b3[0]
+        b3 = view or (-1.4, 0.75, 1.4, 2.86); bw = b3[2] - b3[0]
         CH_ = round(CW_ * (b3[3] - b3[1]) / bw); H_ = TOP + CH_ + (1000 - BOT); BOT = TOP + CH_
     img = Image.new("RGB", (W_, H_), sd.BG); d = ImageDraw.Draw(img)
     sc = CW_ / bw
@@ -509,7 +553,7 @@ def scheda3(z, after, real, real_lab, out_path, title, foot="", after_lab=None):
     if isinstance(real, tuple):
         fn, (x, y, h) = real; im = ctx.img(fn); cols.append(im[y - h * CH_ // CW_ // 2:y + h * CH_ // CW_ // 2, x - h // 2:x + h // 2])
     else:
-        rb = b3 if neck else ear_box(ctx, real, "r" if cx > 0 else "l", bw)
+        rb = b3 if (neck or view) else ear_box(ctx, real, "r" if cx > 0 else "l", bw)
         cols.append(ctx.crop_ref(real, (rb[0], rb[1], rb[2], rb[1] + bw * CH_ / CW_), sc))
     labs = [f"{os.path.splitext(os.path.basename(BASE))[0]} (prima)", after_lab or f"{os.path.splitext(os.path.basename(after))[0]} (dopo)", real_lab]
     for i, (c, lab) in enumerate(zip(cols, labs)):
@@ -522,11 +566,13 @@ def scheda3(z, after, real, real_lab, out_path, title, foot="", after_lab=None):
     mid, ang, dd = ctx.gen["fr"]; Rm = np.array([[np.cos(-ang), -np.sin(-ang)], [np.sin(-ang), np.cos(-ang)]])
     for outline in zone_outlines(z):
         P = ((np.asarray(outline, float) - mid) @ Rm.T / dd - np.array(b3[:2])) * sc
+        c0 = P.mean(0)
+        if not (0 <= c0[0] <= CW_ and 0 <= c0[1] <= CH_): continue  # l'altra metà della zona, fuori dal riquadro
         for i in range(2):
             x0 = 10 + i * (CW_ + 15); xs = np.clip(P[:, 0], 8, CW_ - 8) + x0; ys = np.clip(P[:, 1], 8, CH_ - 8) + TOP
             e = [xs.min() - 6, ys.min() - 6, xs.max() + 6, ys.max() + 6]
             d.ellipse(e, outline=sd.INK, width=11); d.ellipse(e, outline=sd.HL, width=7)
-    t = f"{td.circ(ZONES[z]['n'])} {title}"
+    t = f"{td.circ(n or ZONES[z]['n'])} {title}"
     for sz in range(54, 39, -2):
         if d.textlength(t, font=sd.fu(sz)) <= W_ - 48: break
     if d.textlength(t, font=sd.fu(sz)) > W_ - 48: raise SystemExit(f"titolo troppo lungo: {t}")
