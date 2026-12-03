@@ -7,6 +7,7 @@
   correzioni_v783.py orecchio ZONA IMG OUT    ritaglio dell'orecchio con la griglia IOD, per leggere lobo e orecchino
   correzioni_v783.py scheda ZONA DOPO OUT TITOLO [PIEDE]   prima/dopo nello stile di schede_differenza.py
   correzioni_v783.py tutte OUT SCHEDA...      le schede una sotto l'altra, larghe 1200
+  correzioni_v783.py vero OUT_DIR             orecchini e collo di v783 accanto alle foto vere (collo / mascella)
 
 Perché esiste: Attilio vuole cambiate solo tre zone di v783 e tutto il resto identico al pixel. Un
 modello di edit ritocca sempre un po' tutto (colore, grana, mezzo pixel di spostamento), quindi gli si
@@ -28,7 +29,10 @@ import tavole_differenza as td
 
 ROOT = td.ROOT
 V783 = os.path.expanduser("~/Darkroom/projects/profilo/data/generations/1/v783.png")
-REAL = "io-muro-dorato-7bc8b538.png"   # l'unica evidenziata con un orecchino per lato e il collo scoperto
+# Le io-muro-dorato-*.png sono generate con AI (Attilio, 2026-12-03), non foto sue: escluse ovunque, anche se
+# la cache dei landmark o reference_pick le contengono ancora. Profilo: JPEG chiamato .png, 1440×2560, senza EXIF.
+NOT_REAL = ("muro-dorato",)
+def is_real(fn): return not any(t in fn for t in NOT_REAL)
 WORK = os.path.join(ROOT, "tmp-lab", "correzioni-v783")
 CACHE = td.cache_path(V783)
 SEG_PY = os.path.join(ROOT, "tmp-lab", "venv-seg", "bin", "python")
@@ -41,45 +45,56 @@ EAR_R_CROP = (644, 464, 1156, 976)
 ZONES = {
     "orecchino-sx": dict(n=9, crop=(134, 464, 646, 976), box=(-1.02, 0.55, 0.95),
                          poly=[(332, 655), (395, 655), (412, 690), (424, 745), (420, 805), (380, 822), (338, 800),
-                               (322, 740)],
-                         real_box=(-1.75, -0.05, -0.15, 1.55)),
+                               (322, 740)]),
     # giro 1, scartato da Attilio: lobo stirato in giù e più rosato
     "lobo-dx": dict(n=8, crop=EAR_R_CROP, box=(1.02, 0.55, 0.95),
                     poly=[(858, 648), (906, 640), (938, 662), (962, 720), (960, 805), (912, 822), (866, 800),
-                          (858, 720)],
-                    real_box=(0.35, -0.05, 1.95, 1.55)),
+                          (858, 720)]),
     # giro 2, famiglia a: solo l'orecchino. Il bordo alto segue il fondo del lobo (y≈690) a 4 px sotto, con
     # una sfumatura corta: il lobo resta quello di v783 pixel per pixel.
     "orecchino-dx": dict(n=8, crop=EAR_R_CROP, box=(1.02, 0.6, 0.95), feather=10,
                          poly=[(862, 706), (874, 698), (886, 696), (898, 694), (906, 686), (912, 674), (936, 670),
-                               (956, 700), (960, 800), (930, 826), (880, 826), (858, 800), (854, 740)],
-                         real_box=(0.35, -0.05, 1.95, 1.55)),
+                               (956, 700), (960, 800), (930, 826), (880, 826), (858, 800), (854, 740)]),
     # giro 2, famiglia b: conca inferiore e lobo insieme, sfumatura larga perché la forma cambia. A sinistra
     # scende sul bordo della mascella fino a x≈822: il vecchio orecchino arriva a x≈857 e, con la maschera
     # ferma lì, il suo riflesso azzurro restava a metà sfumatura come un fantasma.
     "orecchio-dx": dict(n=8, crop=EAR_R_CROP, box=(1.02, 0.55, 0.95), feather=30,
                         poly=[(858, 626), (908, 614), (948, 638), (966, 720), (964, 812), (912, 834), (840, 812),
-                              (822, 750), (830, 700), (852, 670)],
-                        real_box=(0.35, -0.05, 1.95, 1.55)),
+                              (822, 750), (830, 700), (852, 670)]),
     # giro 1, scartato da Attilio: aveva abbassato lo scollo
-    "collo": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, real_box=(-1.7, 0.8, 1.7, 3.35)),
+    "collo": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None),
     # giro 2: solo i fianchi del collo, sopra la linea del colletto di v783
-    "collo-lati": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, real_box=(-1.7, 0.8, 1.7, 3.35)),
+    "collo-lati": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None),
+    # giro 3: orecchini piccoli (huggie) su entrambi i lati, partendo da v783; il destro copre anche il
+    # cerchio grande di v783, che va tolto
+    "huggie-dx": dict(n=8, crop=EAR_R_CROP, box=(1.02, 0.55, 0.95), feather=14,
+                      poly=[(850, 640), (905, 628), (938, 648), (950, 700), (940, 742), (900, 754), (858, 744),
+                            (846, 700)]),
+    "huggie-sx": dict(n=9, crop=(134, 464, 646, 976), box=(-1.02, 0.55, 0.95),
+                      poly=[(332, 655), (395, 655), (412, 690), (424, 745), (420, 805), (380, 822), (338, 800),
+                            (322, 740)]),
+    # giro 3: fianchi più larghi e attacco mandibola-collo compreso, sfumatura larga contro i bozzi
+    "collo-fianchi": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, feather=30),
+    # giro 3, seconda prova: a 0,25 sotto il mento il collo di v783 è chiuso dal colletto ai lati, non dalla pelle
+    # (segmentatore: vestiti 213 px | pelle 251 | vestiti 188). Allargarlo senza toccare il colletto non cambia
+    # niente; qui l'apertura della maglia si allarga ai lati, il davanti (x 570-730) resta di v783.
+    "collo-apertura": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, feather=30),
 }
-NECK_BANDS = ((350, 510), (790, 950))  # x dei due fianchi: il centro del collo e il davanti dello scollo restano fuori
+NECK_BANDS = ((350, 510), (790, 950))
+NECK_BANDS_WIDE = ((310, 570), (730, 990))  # x dei due fianchi: il centro del collo e il davanti dello scollo restano fuori
 
 def v783(): return cv2.imread(V783)
 
 def cache():
     return pickle.load(open(CACHE, "rb"))
 
-def neck_poly():
+def neck_poly(jaw_gap=14):
     """Sotto la mascella, giù fino al bordo: collo, scollo e l'attacco delle spalle. La linea in alto
     segue il contorno dei landmark spostato di 14 px verso il basso, così mento e mascella restano fuori."""
     g = cache()["gen"]; P = td.iod_to_img(g["A"], g["fr"])
     left = [P[i] for i in mp.CL if P[i][1] > 840]; right = [P[i] for i in mp.CR if P[i][1] > 840]
     jaw = sorted(left, key=lambda p: p[0]) + [P[mp.CHIN]] + sorted(right, key=lambda p: p[0])
-    top = [(float(x), float(y) + 14) for x, y in jaw]
+    top = [(float(x), float(y) + jaw_gap) for x, y in jaw]
     x0, x1 = top[0][0], top[-1][0]
     pts = [(x0 - 55, top[0][1] + 10)] + top + [(x1 + 55, top[-1][1] + 10), (x1 + 120, 1000), (1030, 1100),
                                                 (1030, 1254), (270, 1254), (270, 1100), (x0 - 115, 1000)]
@@ -99,13 +114,15 @@ def hard_mask(z, shape=(1254, 1254)):
     """255 dove la zona può cambiare, 0 altrove (esatto: fuori da qui i pixel restano quelli di v783)."""
     hard = np.zeros(shape, np.uint8)
     if ZONES[z]["poly"]: cv2.fillPoly(hard, [np.array(ZONES[z]["poly"], np.int32)], 255); return hard
-    cv2.fillPoly(hard, [np.array(neck_poly(), np.int32)], 255)
-    if z == "collo-lati":
+    cv2.fillPoly(hard, [np.array(neck_poly(6 if z == "collo-fianchi" else 14), np.int32)], 255)
+    if z in ("collo-lati", "collo-fianchi", "collo-apertura"):
+        bands, extra = {"collo-lati": (NECK_BANDS, 8), "collo-fianchi": (NECK_BANDS_WIDE, 20),
+                        "collo-apertura": (NECK_BANDS_WIDE, 75)}[z]
         # ogni fianco scende fino alla quota del colletto sul suo lato interno: allargare il collo sposta per
         # forza l'attacco della maglia ai lati, ma il davanti dello scollo (fra le due bande) resta di v783
         cl = collar_line(); keep = np.zeros(shape, bool); rows = np.arange(shape[0])[:, None]
-        for (x0, x1), inner in zip(NECK_BANDS, (NECK_BANDS[0][1], NECK_BANDS[1][0])):
-            keep[:, x0:x1] = (rows <= cl[inner] + 8)
+        for (x0, x1), inner in zip(bands, (bands[0][1], bands[1][0])):
+            keep[:, x0:x1] = (rows <= cl[inner] + extra)
         hard[~keep] = 0
     return hard
 
@@ -126,9 +143,14 @@ def alpha(z, shape=(1254, 1254)):
     a[hard == 0] = 0
     return a
 
-def real_crop(z, s):
-    rec = cache()["refs"][REAL]
-    return td.warp(cv2.imread(os.path.join(mp.REFS, REAL)), rec["fr"], ZONES[z]["real_box"], s)
+def load_ctx(gen=None, cache_file=None):
+    """Ctx di tavole_differenza senza le foto che non sono di Attilio (NOT_REAL): RA, R e le statistiche
+    ricalcolate, così ctx.valid() e le medie non le vedono più."""
+    ctx = td.Ctx(gen or V783, cache_file or CACHE)
+    ctx.RA = {k: v for k, v in ctx.RA.items() if is_real(k)}
+    ctx.R = {k: v for k, v in ctx.R.items() if is_real(k)}
+    ctx.S = mp.stats(ctx.RA); ctx.M = mp.mean_shape(ctx.R)
+    return ctx
 
 def prepara():
     os.makedirs(WORK, exist_ok=True)
@@ -138,7 +160,6 @@ def prepara():
         Z = ZONES[z]; x0, y0, x1, y1 = Z["crop"]
         cv2.imwrite(os.path.join(WORK, f"crop-{z}.png"), im[y0:y1, x0:x1])
         a = alpha(z); cv2.imwrite(os.path.join(WORK, f"mask-{z}.png"), (a * 255).round().astype(np.uint8))
-        cv2.imwrite(os.path.join(WORK, f"real-{z}.png"), real_crop(z, s))
         over[a > 0] = (0.5 * over[a > 0] + 0.5 * np.array([0, 220, 255])).astype(np.uint8)
         cv2.polylines(over, zone_outlines(z), True, (0, 255, 255), 2)
         cv2.rectangle(over, (x0, y0), (x1, y1), (255, 120, 0), 2)
@@ -245,7 +266,10 @@ def misura(paths):
     for p, dst, name in names:
         lc = os.path.join(WORK, "misura", name + "-landmark.pkl")
         pickle.dump(C, open(lc, "wb"))
-        ctx = td.Ctx(dst, lc); td._neck.clear()
+        ctx = load_ctx(dst, lc); td._neck.clear()
+        r = neck_ratio(ctx, None)
+        print(json.dumps(dict(img=p, collo_mascella={str(dy): None if r[dy] is None else [round(r[dy]["ratio"], 3), round(r[dy]["w"], 3)]
+                                                      for dy in NECK_LEVELS}, mascella=round(r["jaw"], 3))))
         n = td.neck_c(ctx, None); edge = False
         if n is None:
             # scollo sotto il bordo della foto: la sagoma finisce in «sfondo» e il colletto non si trova.
@@ -286,7 +310,7 @@ def scheda(z, after, out_path, title, foot=""):
     """Come schede_differenza.Card: v783 a sinistra, versione corretta a destra, stessa scala e stesso
     ritaglio (sistema degli occhi), la zona cerchiata in giallo, la misura nel titolo."""
     import schede_differenza as sd
-    ctx = td.Ctx(V783, CACHE)
+    ctx = load_ctx()
     # collo: il riquadro finisce in basso al bordo della foto (2,86 IOD), altrimenti resta una fascia vuota
     box = sd.box_at(*ZONES[z]["box"])
     neck = z.startswith("collo")
@@ -316,6 +340,172 @@ def scheda(z, after, out_path, title, foot=""):
     img.save(out_path, quality=92)
     print(out_path)
 
+# ---------- giro 3: collo in rapporto alla mascella, orecchini contro le foto vere ----------
+
+# Collo / mascella: misurabili solo rasato-p08 e rasato-m01 fra le frontali (libreria-54: barba e colletto
+# bianco, la sagoma non trova il collo; felpa-mano-1: mano sul mento e testa girata di 26°). libreria-5 e
+# selfie-rasato-orecchino sono girate di 20-30°: la rotazione accorcia mascella e collo quasi allo stesso
+# modo, quindi entrano nell'intervallo largo, non in quello stretto.
+NECK_REFS = ["io-rasato-2023-06-23-p08.jpg", "io-rasato-2023-06-23-m01.jpg", "io-libreria-5.jpg",
+             "io-selfie-rasato-orecchino.jpg", "io-felpa-mano-1.png", "io-libreria-54.jpg"]
+NECK_FRONTAL = NECK_REFS[:2]
+NECK_LEVELS = (0.10, 0.25)  # IOD sotto il mento: subito sotto la mandibola e a metà del collo visibile di v783
+
+def neck_at(ctx, key, dy):
+    """Larghezza del collo (IOD) dy sotto il mento: il tratto di pelle del corpo che contiene l'asse."""
+    m = ctx.mask(key)
+    if m is None: return None
+    A = ctx.A(key); chin = A[mp.CHIN]
+    row = m[td.yrow(ctx, chin[1] + dy)]; cx = int(round((chin[0] - ctx.MBOX[0]) * ctx.MS))
+    body = np.nonzero(row == 2)[0]
+    if len(body) == 0: return None
+    x0 = body[np.argmin(np.abs(body - cx))]
+    if abs(x0 - cx) > 0.4 * ctx.MS: return None
+    lo = hi = x0
+    while lo > 0 and row[lo - 1] == 2: lo -= 1
+    while hi < len(row) - 1 and row[hi + 1] == 2: hi += 1
+    to_x = lambda px: px / ctx.MS + ctx.MBOX[0]
+    return dict(w=(hi - lo) / ctx.MS, l=to_x(lo), r=to_x(hi), y=chin[1] + dy)
+
+def gonion(A, side):
+    """Angolo della mandibola: il punto del contorno più lontano dalla corda fra il primo punto del
+    contorno (all'altezza dell'orecchio) e il mento."""
+    c = A[mp.CL if side == "l" else mp.CR]; top, ch = c[0], A[mp.CHIN]
+    v = ch - top; n = np.array([-v[1], v[0]]) / np.linalg.norm(v)
+    return c[int(np.argmax(np.abs((c - top) @ n)))]
+
+def neck_ratio(ctx, key):
+    """Collo / mascella all'angolo (distanza orizzontale fra i due gonion dei landmark). Nelle foto vere
+    il collo scende quasi dritto (−3/−10% fra 0,10 e 0,35 sotto il mento), in v783 rientra (−28%)."""
+    gl, gr = gonion(ctx.A(key), "l"), gonion(ctx.A(key), "r")
+    jaw = float(gr[0] - gl[0]); out = dict(jaw=jaw, gl=gl, gr=gr)
+    for dy in NECK_LEVELS:
+        n = neck_at(ctx, key, dy)
+        out[dy] = None if n is None or n["w"] < 0.5 * jaw else dict(n, ratio=n["w"] / jaw)
+    return out
+
+def ratio_table(ctx, keys):
+    rows = {}
+    for k in keys:
+        r = neck_ratio(ctx, k)
+        rows[k] = {dy: (None if r[dy] is None else round(r[dy]["ratio"], 3)) for dy in NECK_LEVELS}
+    return rows
+
+# foto girate: centro (x, y) dell'orecchino in pixel della foto raddrizzata e lato del ritaglio, letti a vista
+EAR_PX = {"io-selfie-rasato-orecchino.jpg": {"r": (706, 981, 330)}}
+
+def ear_box(ctx, key, side, w=0.8):
+    """Riquadro dell'orecchio (IOD) attorno al contorno del viso all'altezza del lobo."""
+    A = ctx.A(key); c = A[mp.CL if side == "l" else mp.CR]
+    x = mp.x_at(c, 0.5) + (-0.12 if side == "l" else 0.12)
+    return (x - w / 2, 0.6 - w * 0.55, x + w / 2, 0.6 + w * 0.45)
+
+def panel(im, label, W_, H_):
+    im = cv2.resize(im, (W_, H_), interpolation=cv2.INTER_AREA if im.shape[1] > W_ else cv2.INTER_CUBIC)
+    p = td.bgr2pil(im); d = ImageDraw.Draw(p); f = td.font(26, True)
+    bb = d.textbbox((12, 10), label, font=f); d.rounded_rectangle([bb[0] - 8, bb[1] - 6, bb[2] + 8, bb[3] + 6], 6, fill=(0, 0, 0))
+    d.text((12, 10), label, font=f, fill=(255, 255, 255)); return p
+
+def sheet(title, foot, tiles, cols, tw, th):
+    import schede_differenza as sd
+    rows_ = (len(tiles) + cols - 1) // cols; W_ = cols * tw + (cols + 1) * 10
+    img = Image.new("RGB", (W_, 90 + rows_ * (th + 10) + 70), sd.BG); d = ImageDraw.Draw(img)
+    d.text((20, 45), title, font=sd.fu(40), fill=(255, 255, 255), anchor="lm")
+    for i, t in enumerate(tiles): img.paste(t, (10 + (i % cols) * (tw + 10), 90 + (i // cols) * (th + 10)))
+    yb = 90 + rows_ * (th + 10) + 30
+    for fs in range(24, 14, -1):
+        if d.textlength(foot, font=td.font(fs)) <= W_ - 40: break
+    d.text((20, yb), foot, font=td.font(fs), fill=(185, 185, 190), anchor="lm")
+    return img
+
+def vero(gen, out_dir, refs_ear=("io-selfie-rasato-orecchino.jpg", "io-felpa-mano-1.png", "io-rasato-2023-06-23-p08.jpg",
+                                 "io-rasato-2023-06-23-m01.jpg"),
+         tag="v783"):
+    """Schede «vero contro generata»: orecchini (entrambi i lati, alla stessa scala IOD) e collo con le
+    larghezze ai due livelli e il rapporto con la mascella."""
+    ctx = load_ctx(gen)
+    os.makedirs(out_dir, exist_ok=True)
+    s = 900; tiles = []
+    for side, lab in (("r", "destro"), ("l", "sinistro")):
+        tiles.append(panel(td.brighten(ctx.crop_gen(ear_box(ctx, None, side), s)), f"{tag} · orecchio {lab} (schiarito)", 380, 420))
+        for fn in refs_ear:
+            if fn in EAR_PX:  # girata: il riquadro dai landmark cade sugli occhiali, si ritaglia a mano
+                if side not in EAR_PX[fn]:
+                    tiles.append(panel(np.full((420, 380, 3), 24, np.uint8), f"{td.short(fn)[:14]} · {lab}: girato", 380, 420)); continue
+                x, y, h = EAR_PX[fn][side]; im = ctx.img(fn)
+                tiles.append(panel(im[y - h // 2:y + h // 2, x - h * 19 // 40:x + h * 19 // 40], f"{td.short(fn)[:14]} · {lab} (più vicina)", 380, 420))
+                continue
+            tiles.append(panel(ctx.crop_ref(fn, ear_box(ctx, fn, side), s), f"{td.short(fn)[:20]} · {lab}", 380, 420))
+    ear = sheet("Orecchini: le tue foto contro " + tag + ", stessa scala (distanza fra gli occhi)",
+                "Riga sopra: orecchio destro nella foto, riga sotto: sinistro · foto specchiate raddrizzate · "
+                "dove l'orecchio è girato o coperto il riquadro mostra la guancia", tiles, 1 + len(refs_ear), 380, 420)
+    ear.save(os.path.join(out_dir, f"vero-orecchini-{tag}.jpg"), quality=90)
+    box = (-1.5, 0.9, 1.5, 2.86); s2 = 400 / (box[2] - box[0]); tiles = []
+    keys = [None] + NECK_REFS
+    R = {k: neck_ratio(ctx, k) for k in keys}
+    for k in keys:
+        im = (td.brighten(ctx.crop_gen(box, s2)) if k is None else ctx.crop_ref(k, box, s2)).copy()
+        P = lambda q: tuple(int(round(v)) for v in ((np.asarray(q, float) - np.array(box[:2])) * s2))
+        gl, gr = R[k]["gl"], R[k]["gr"]; gy = (gl[1] + gr[1]) / 2
+        cv2.line(im, P((gl[0], gy)), P((gr[0], gy)), (0, 140, 255), 3, cv2.LINE_AA)
+        for dy in NECK_LEVELS:
+            n = R[k][dy]
+            if n: cv2.line(im, P((n["l"], n["y"])), P((n["r"], n["y"])), (0, 230, 255), 3, cv2.LINE_AA)
+        r = [R[k][dy]["ratio"] if R[k][dy] else None for dy in NECK_LEVELS]
+        lab = f"{tag if k is None else td.short(k)[:16]} · " + " / ".join("—" if v is None else f"{v:.2f}" for v in r)
+        tiles.append(panel(im, lab, 400, int(400 * (box[3] - box[1]) / (box[2] - box[0]))))
+    real = [R[k][NECK_LEVELS[1]]["ratio"] for k in NECK_FRONTAL if R[k][NECK_LEVELS[1]]]
+    wide = [R[k][NECK_LEVELS[1]]["ratio"] for k in NECK_REFS if R[k][NECK_LEVELS[1]]]
+    th = int(400 * (box[3] - box[1]) / (box[2] - box[0]))
+    neck = sheet(f"Collo / mascella: {tag} contro le tue foto",
+                 f"Arancio = mascella all'angolo · giallo = collo 0,10 e 0,25 sotto il mento · numeri = collo/mascella · "
+                 f"a metà collo: frontali {min(real):.2f}-{max(real):.2f}, con le girate {min(wide):.2f}-{max(wide):.2f}", tiles, 4, 400, th)
+    neck.save(os.path.join(out_dir, f"vero-collo-{tag}.jpg"), quality=90)
+    print(json.dumps({("v" if k is None else k): {str(dy): (None if R[k][dy] is None else [round(R[k][dy]["ratio"], 3), round(R[k][dy]["w"], 3)])
+                       for dy in NECK_LEVELS} | {"jaw": round(R[k]["jaw"], 3)} for k in keys}))
+
+def scheda3(z, after, real, real_lab, out_path, title, foot="", after_lab=None):
+    """Prima/dopo con la foto vera accanto: v783 | corretta | tua foto. Le prime due nello stesso
+    ritaglio IOD; la vera nel suo (stessa scala IOD se è frontale, ritaglio a mano se è girata)."""
+    import schede_differenza as sd
+    ctx = load_ctx(); box = sd.box_at(*ZONES[z]["box"]); neck = z.startswith("collo")
+    W_, H_ = 1600, 1000; CW_ = 520; TOP, BOT = sd.TOP, sd.BOT; CH_ = BOT - TOP
+    img = Image.new("RGB", (W_, H_), sd.BG); d = ImageDraw.Draw(img)
+    # ritaglio largo quanto la colonna: stessa altezza, larghezza ridotta attorno al centro
+    bw = (box[3] - box[1]) * CW_ / CH_; cx = (box[0] + box[2]) / 2; b3 = (cx - bw / 2, box[1], cx + bw / 2, box[3])
+    sc = CW_ / bw
+    look = (lambda im: td.brighten(im)) if neck else (lambda im: sd.mild(im, 0.62))
+    cols = [look(td.warp(ctx.gen_img, ctx.gen["fr"], b3, sc)), look(td.warp(cv2.imread(after), ctx.gen["fr"], b3, sc))]
+    if isinstance(real, tuple):
+        fn, (x, y, h) = real; im = ctx.img(fn); cols.append(im[y - h * CH_ // CW_ // 2:y + h * CH_ // CW_ // 2, x - h // 2:x + h // 2])
+    else:
+        A = ctx.A(real); rb = (b3[0], b3[1], b3[2], b3[3]) if neck else ear_box(ctx, real, "r" if cx > 0 else "l", bw)
+        cols.append(ctx.crop_ref(real, (rb[0], rb[1], rb[2], rb[1] + bw * CH_ / CW_), sc))
+    labs = ["v783 (prima)", after_lab or f"{os.path.splitext(os.path.basename(after))[0]} (dopo)", real_lab]
+    for i, (c, lab) in enumerate(zip(cols, labs)):
+        x0 = 10 + i * (CW_ + 15)
+        img.paste(td.bgr2pil(cv2.resize(c, (CW_, CH_), interpolation=cv2.INTER_AREA)), (x0, TOP))
+        ft = td.font(28, True); bb = d.textbbox((x0 + 14, TOP + 12), lab, font=ft)
+        d.rounded_rectangle([bb[0] - 8, bb[1] - 6, bb[2] + 8, bb[3] + 6], 8, fill=(0, 0, 0))
+        d.text((x0 + 14, TOP + 12), lab, font=ft, fill=(255, 255, 255))
+    # la zona cambiata, cerchiata su prima e dopo
+    mid, ang, dd = ctx.gen["fr"]; Rm = np.array([[np.cos(-ang), -np.sin(-ang)], [np.sin(-ang), np.cos(-ang)]])
+    for outline in zone_outlines(z):
+        P = ((np.asarray(outline, float) - mid) @ Rm.T / dd - np.array(b3[:2])) * sc
+        for i in range(2):
+            x0 = 10 + i * (CW_ + 15); xs = np.clip(P[:, 0], 8, CW_ - 8) + x0; ys = np.clip(P[:, 1], 8, CH_ - 8) + TOP
+            e = [xs.min() - 6, ys.min() - 6, xs.max() + 6, ys.max() + 6]
+            d.ellipse(e, outline=sd.INK, width=11); d.ellipse(e, outline=sd.HL, width=7)
+    t = f"{td.circ(ZONES[z]['n'])} {title}"
+    for sz in range(54, 39, -2):
+        if d.textlength(t, font=sd.fu(sz)) <= W_ - 48: break
+    if d.textlength(t, font=sd.fu(sz)) > W_ - 48: raise SystemExit(f"titolo troppo lungo: {t}")
+    d.text((24, TOP / 2), t, font=sd.fu(sz), fill=(255, 255, 255), anchor="lm")
+    for fs in range(24, 15, -1):
+        if d.textlength(foot, font=td.font(fs)) <= W_ - 48: break
+    d.text((24, (BOT + H_) / 2), foot, font=td.font(fs), fill=(185, 185, 190), anchor="lm")
+    img.save(out_path, quality=92); print(out_path)
+
 def tutte(out_path, files, width=1200):
     ims = [Image.open(f).convert("RGB") for f in files]
     ims = [im.resize((width, round(im.height * width / im.width)), Image.LANCZOS) for im in ims]
@@ -336,4 +526,5 @@ if __name__ == "__main__":
     elif cmd == "orecchio": orecchio(a[1], a[2], a[3])
     elif cmd == "scheda": scheda(a[1], a[2], a[3], a[4], a[5] if len(a) > 5 else "")
     elif cmd == "tutte": tutte(a[1], a[2:])
+    elif cmd == "vero": vero(V783, a[1])
     else: print(__doc__); sys.exit(1)
