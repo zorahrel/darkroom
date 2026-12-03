@@ -23,8 +23,42 @@ const ZONES = [
   "Proporzioni del volto", "Collo",
 ];
 
+/**
+ * Schede «a colpo d'occhio» (schede_differenza.py): `--schede CARTELLA FOTO_ID` legge schede.json
+ * [{file, name, title}] e fa della prima scheda l'originale e delle altre le versioni 1..n-1.
+ */
+function importCards(dir: string, photoId: string) {
+  const cards = JSON.parse(readFileSync(join(dir, "schede.json"), "utf8")) as { file: string; name: string; title: string }[];
+  for (const c of cards) if (!existsSync(c.file)) throw new Error(`manca ${c.file}`);
+  const now = Date.now();
+  db().transaction(() => {
+    if (db().query("SELECT 1 FROM photos WHERE id = ?").get(photoId)) {
+      db().run("UPDATE photos SET original_path = ?, updated_at = ? WHERE id = ?", [cards[0].file, now, photoId]);
+      db().run("DELETE FROM versions WHERE photo_id = ?", [photoId]);
+    } else {
+      db().run(
+        `INSERT INTO photos (id, original_path, original_ext, kind, created_at, updated_at) VALUES (?, ?, '.png', 'generated', ?, ?)`,
+        [photoId, cards[0].file, now, now],
+      );
+    }
+    cards.slice(1).forEach((c, i) => {
+      const n = i + 1;
+      const dest = join(dir, `v${String(n).padStart(2, "0")}.png`);
+      copyFileSync(c.file, dest);
+      const cfg = JSON.stringify({ recipe: "schede-differenza", card: n + 1, script: "scripts/schede_differenza.py" });
+      db().run(
+        `INSERT INTO versions (photo_id, version_number, image_path, prompt_used, config, lineage, provider, source, note, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'local', 'generated', ?, ?)`,
+        [photoId, n, dest, c.title, cfg, cfg, c.title, now + n],
+      );
+    });
+  })();
+  console.log(`${photoId}: originale ${cards[0].title}, ${cards.length - 1} versioni`);
+}
+
 withProject(PROJECT, () => {
   initSchema();
+  if (process.argv[2] === "--schede") return importCards(process.argv[3], process.argv[4]);
   const gen = process.argv[3] ?? "v783";
   const photoId = `differenze-${gen}-tue-foto`;
   const oldId = `differenze-${gen}-foto-vere`;
