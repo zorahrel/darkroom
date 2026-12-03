@@ -26,7 +26,7 @@ const MODEL = arg("--model") ?? "nano_banana_2";
 const ASPECT: Record<string, string> = {
   "orecchino-sx": "1:1", "lobo-dx": "1:1", "orecchino-dx": "1:1", "orecchio-dx": "1:1", collo: "4:3", "collo-lati": "4:3",
   "huggie-dx": "1:1", "huggie-sx": "1:1", "collo-fianchi": "4:3", "collo-apertura": "4:3",
-  "collo-scollo": "4:3", sopracciglia: "3:2", occhi: "3:2", nei: "4:3",
+  "collo-scollo": "4:3", sopracciglia: "3:2", occhi: "3:2", iridi: "3:2", nei: "4:3",
 };
 if (!ZONE || !(ZONE in ASPECT)) throw new Error(`--zone fra ${Object.keys(ASPECT).join(", ")}`);
 const PARAMS = { resolution: "1k", aspect_ratio: ASPECT[ZONE], ...JSON.parse(arg("--params") ?? "{}") };

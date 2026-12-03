@@ -92,11 +92,16 @@ ZONES = {
     "sopracciglia": dict(n=1, crop=(350, 380, 920, 760), box=(0.0, -0.22, 2.0), poly=None, feather=10, face=True),
     "nei": dict(n=3, crop=(360, 560, 984, 1028), box=(0.12, 0.72, 2.3), poly=None, feather=12, face=True),
     "occhi": dict(n=6, crop=(350, 380, 920, 760), box=(0.0, 0.0, 2.0), poly=None, feather=10, face=True),
+    # giro 5b: v852 aveva calato le palpebre (apertura 0,36→0,31, sotto le foto vere 0,32-0,36). Qui cambia
+    # solo l'iride: cerchio dell'iride di v849 tagliato dall'apertura dell'occhio (landmark), sfumatura corta
+    "iridi": dict(n=6, crop=(350, 380, 920, 760), box=(0.0, 0.0, 2.0), poly=None, feather=3, face=True),
 }
 NECK_BANDS = ((350, 510), (790, 950))
 # nei: dove metterli, in pixel di v849 (= v783 nel viso). Destro: media di libreria-29 e rasato-p08
 # (td.MOLE_REAL); sinistro: media di libreria-29 e libreria-54 (td.MOLE_LEFT_SMALL), quello grande di v849 è a (455, 746)
 MOLE_R, MOLE_L_NEW, MOLE_L_OLD = (871, 754), (472, 728), (455, 746)
+# iridi di v849: centro da td.find_iris (pixel), raggio visibile ~20 px misurato a vista sull'ingrandimento
+IRIS_C, IRIS_R = ((513.0, 563.8), (749.5, 556.6)), 20
 NECK_BANDS_WIDE = ((310, 570), (730, 990))  # x dei due fianchi: il centro del collo e il davanti dello scollo restano fuori
 
 # CORREZIONI_BASE: l'immagine su cui si ricompone (default v783). Giro 4: v841 = v783 + orecchino sinistro
@@ -161,6 +166,14 @@ def face_polys(z):
 def hard_mask(z, shape=(1254, 1254)):
     """255 dove la zona può cambiare, 0 altrove (esatto: fuori da qui i pixel restano quelli di v783)."""
     hard = np.zeros(shape, np.uint8)
+    if z == "iridi":
+        P = td.iod_to_img(cache()["gen"]["A"], cache()["gen"]["fr"])
+        for c, E in zip(IRIS_C, (mp.EYE_L, mp.EYE_R)):
+            disc = np.zeros(shape, np.uint8); cv2.circle(disc, (int(round(c[0])), int(round(c[1]))), IRIS_R + 1, 255, -1)
+            eye = np.zeros(shape, np.uint8); cv2.fillPoly(eye, [np.round(P[E["poly"]]).astype(np.int32)], 255)
+            eye = cv2.erode(eye, np.ones((5, 5), np.uint8))  # due pixel dentro il bordo: la linea delle ciglia resta fuori
+            hard |= disc & eye
+        return hard
     if ZONES[z].get("face"):
         for poly in face_polys(z): cv2.fillPoly(hard, [np.array(poly, np.int32)], 255)
         if z == "occhi": hard[hard_mask("sopracciglia", shape) > 0] = 0
@@ -581,6 +594,25 @@ def scheda3(z, after, real, real_lab, out_path, title, foot="", after_lab=None, 
         if d.textlength(foot, font=td.font(fs)) <= W_ - 48: break
     d.text((24, (BOT + H_) / 2), foot, font=td.font(fs), fill=(185, 185, 190), anchor="lm")
     img.save(out_path, quality=92); print(out_path)
+
+def fascia(before, after, out_path, title, foot, band=(380, 420, 890, 650)):
+    """Prima/dopo della fascia degli occhi, una sopra l'altra a tutta larghezza: si confrontano palpebre,
+    apertura e iride alla stessa scala, senza ellissi sopra."""
+    import schede_differenza as sd
+    x0, y0, x1, y1 = band; W_ = 1600; sc = (W_ - 40) / (x1 - x0); h = int((y1 - y0) * sc)
+    img = Image.new("RGB", (W_, 90 + 2 * (h + 20) + 70), sd.BG); d = ImageDraw.Draw(img)
+    for sz in range(48, 33, -2):
+        if d.textlength(title, font=sd.fu(sz)) <= W_ - 48: break
+    d.text((24, 45), title, font=sd.fu(sz), fill=(255, 255, 255), anchor="lm")
+    for i, (f, lab) in enumerate(((before, "prima"), (after, "dopo"))):
+        c = cv2.resize(cv2.imread(f)[y0:y1, x0:x1], (W_ - 40, h), interpolation=cv2.INTER_CUBIC)
+        y = 90 + i * (h + 20); img.paste(td.bgr2pil(c), (20, y))
+        t = f"{os.path.splitext(os.path.basename(f))[0]} ({lab})"; ft = td.font(30, True); bb = d.textbbox((36, y + 14), t, font=ft)
+        d.rounded_rectangle([bb[0] - 8, bb[1] - 6, bb[2] + 8, bb[3] + 6], 8, fill=(0, 0, 0)); d.text((36, y + 14), t, font=ft, fill=(255, 255, 255))
+    for fs in range(24, 15, -1):
+        if d.textlength(foot, font=td.font(fs)) <= W_ - 48: break
+    d.text((24, img.height - 35), foot, font=td.font(fs), fill=(185, 185, 190), anchor="lm")
+    img.save(out_path, quality=92); print(out_path, img.size)
 
 def tutte(out_path, files, width=1200):
     ims = [Image.open(f).convert("RGB") for f in files]
