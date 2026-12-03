@@ -78,12 +78,23 @@ ZONES = {
     # giro 3, seconda prova: a 0,25 sotto il mento il collo di v783 è chiuso dal colletto ai lati, non dalla pelle
     # (segmentatore: vestiti 213 px | pelle 251 | vestiti 188). Allargarlo senza toccare il colletto non cambia
     # niente; qui l'apertura della maglia si allarga ai lati, il davanti (x 570-730) resta di v783.
-    "collo-apertura": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, feather=30),
+    "collo-apertura": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, feather=30,
+                           keep_shirt=True),
+    # giro 4: con le sole bande laterali restavano due cuciture verticali sulla pelle (centro del collo di v783,
+    # fianchi del modello) e uno scalino nel colletto dove si incontrano. Qui cambia tutto il collo, colletto
+    # compreso fino a 75 px sotto la sua linea, ma dove sia v783 sia il candidato sono maglia restano i pixel di
+    # v783: il davanti dello scollo resta quello di v783 se il modello non lo sposta (si verifica con `misura`,
+    # mento→colletto deve restare 0,52)
+    "collo-scollo": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None, feather=30,
+                         keep_shirt=True),
 }
 NECK_BANDS = ((350, 510), (790, 950))
 NECK_BANDS_WIDE = ((310, 570), (730, 990))  # x dei due fianchi: il centro del collo e il davanti dello scollo restano fuori
 
-def v783(): return cv2.imread(V783)
+# CORREZIONI_BASE: l'immagine su cui si ricompone (default v783). Giro 4: v841 = v783 + orecchino sinistro
+# approvato; il collo si rifà sopra di lei e fuori maschera deve restare identica a lei.
+BASE = os.path.expanduser(os.environ.get("CORREZIONI_BASE", V783))
+def v783(): return cv2.imread(BASE)
 
 def cache():
     return pickle.load(open(CACHE, "rb"))
@@ -124,6 +135,10 @@ def hard_mask(z, shape=(1254, 1254)):
         for (x0, x1), inner in zip(bands, (bands[0][1], bands[1][0])):
             keep[:, x0:x1] = (rows <= cl[inner] + extra)
         hard[~keep] = 0
+    if z == "collo-scollo":
+        cl = collar_line(); rows = np.arange(shape[0])[:, None]
+        hard[~(rows <= cl[None, :] + 75)] = 0
+        hard[:, :NECK_BANDS_WIDE[0][0]] = 0; hard[:, NECK_BANDS_WIDE[1][1]:] = 0
     return hard
 
 def zone_outlines(z):
@@ -210,6 +225,15 @@ def skin_tone(cand, orig, A):
     out = Lc * (1 - wc[..., None]) + out * wc[..., None]
     return cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR).astype(np.float32)
 
+def shirt_both(cand, orig):
+    """1 dove sia l'originale sia il candidato sono maglia nera: lì restano i pixel dell'originale. Il modello
+    rende il nero più cupo e senza la trama della maglia, e schiarendo la foto si vedono chiazze rettangolari
+    lungo il bordo della maschera; così cambia solo dove la pelle prende il posto della maglia o viceversa.
+    Soglie sulla L di Lab (0-100) sfocata: maglia ~0,8, pelle del collo in ombra 2,5-6."""
+    Lab = lambda im: cv2.cvtColor(np.clip(im, 0, 255).astype(np.float32) / 255, cv2.COLOR_BGR2LAB)[..., 0]
+    w = lambda im: np.clip((2.2 - cv2.GaussianBlur(Lab(im), (0, 0), 2)) / 0.8, 0, 1)
+    return cv2.GaussianBlur(w(cand) * w(orig), (0, 0), 3)
+
 def componi(z, cand_path, out_path):
     im = v783(); x0, y0, x1, y1 = ZONES[z]["crop"]
     orig = im[y0:y1, x0:x1]
@@ -225,6 +249,7 @@ def componi(z, cand_path, out_path):
     if ring.sum() < 500: ring = out_zone
     al = colour_match(al, orig, ring.astype(np.float32))
     if ZONES[z].get("tone"): al = skin_tone(al, orig, A)
+    if ZONES[z].get("keep_shirt"): A = A * (1 - shirt_both(al, orig))
     res = im.astype(np.float32).copy()
     sub = res[y0:y1, x0:x1]
     sub[:] = orig.astype(np.float32) * (1 - A[..., None]) + al * A[..., None]
@@ -470,18 +495,23 @@ def scheda3(z, after, real, real_lab, out_path, title, foot="", after_lab=None):
     import schede_differenza as sd
     ctx = load_ctx(); box = sd.box_at(*ZONES[z]["box"]); neck = z.startswith("collo")
     W_, H_ = 1600, 1000; CW_ = 520; TOP, BOT = sd.TOP, sd.BOT; CH_ = BOT - TOP
-    img = Image.new("RGB", (W_, H_), sd.BG); d = ImageDraw.Draw(img)
     # ritaglio largo quanto la colonna: stessa altezza, larghezza ridotta attorno al centro
     bw = (box[3] - box[1]) * CW_ / CH_; cx = (box[0] + box[2]) / 2; b3 = (cx - bw / 2, box[1], cx + bw / 2, box[3])
+    if neck:
+        # il collo è largo 1,6-2,1 IOD: in una colonna alta e stretta i fianchi restano fuori, e i fianchi sono
+        # proprio ciò che si confronta. Colonna larga 2,8 IOD, dalla bocca al bordo basso della foto
+        b3 = (-1.4, 0.75, 1.4, 2.86); bw = b3[2] - b3[0]
+        CH_ = round(CW_ * (b3[3] - b3[1]) / bw); H_ = TOP + CH_ + (1000 - BOT); BOT = TOP + CH_
+    img = Image.new("RGB", (W_, H_), sd.BG); d = ImageDraw.Draw(img)
     sc = CW_ / bw
     look = (lambda im: td.brighten(im)) if neck else (lambda im: sd.mild(im, 0.62))
-    cols = [look(td.warp(ctx.gen_img, ctx.gen["fr"], b3, sc)), look(td.warp(cv2.imread(after), ctx.gen["fr"], b3, sc))]
+    cols = [look(td.warp(v783(), ctx.gen["fr"], b3, sc)), look(td.warp(cv2.imread(after), ctx.gen["fr"], b3, sc))]
     if isinstance(real, tuple):
         fn, (x, y, h) = real; im = ctx.img(fn); cols.append(im[y - h * CH_ // CW_ // 2:y + h * CH_ // CW_ // 2, x - h // 2:x + h // 2])
     else:
-        A = ctx.A(real); rb = (b3[0], b3[1], b3[2], b3[3]) if neck else ear_box(ctx, real, "r" if cx > 0 else "l", bw)
+        rb = b3 if neck else ear_box(ctx, real, "r" if cx > 0 else "l", bw)
         cols.append(ctx.crop_ref(real, (rb[0], rb[1], rb[2], rb[1] + bw * CH_ / CW_), sc))
-    labs = ["v783 (prima)", after_lab or f"{os.path.splitext(os.path.basename(after))[0]} (dopo)", real_lab]
+    labs = [f"{os.path.splitext(os.path.basename(BASE))[0]} (prima)", after_lab or f"{os.path.splitext(os.path.basename(after))[0]} (dopo)", real_lab]
     for i, (c, lab) in enumerate(zip(cols, labs)):
         x0 = 10 + i * (CW_ + 15)
         img.paste(td.bgr2pil(cv2.resize(c, (CW_, CH_), interpolation=cv2.INTER_AREA)), (x0, TOP))

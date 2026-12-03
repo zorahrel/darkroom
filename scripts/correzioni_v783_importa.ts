@@ -15,7 +15,8 @@ import { setParent } from "../server/branches.ts";
 
 const PROJECT = "profilo";
 const PHOTO = "1";
-const PARENT = 783;
+// la versione da cui nasce: 783, o quella passata con PARENT=841 (giro 4: collo sopra v841)
+const PARENT = Number(process.env.PARENT ?? 783);
 type Item = { file: string; zone: string; model: string; credits: number; note: string; prompt: string };
 const items = JSON.parse(readFileSync(process.argv[2], "utf8")) as Item[];
 for (const it of items) if (!existsSync(it.file)) throw new Error(`manca ${it.file}`);
