@@ -85,8 +85,11 @@ def fill(img, m, sigmas=(4, 12, 40, 120, 300)):
 
 def trimap(img_path):
     p = cv2.imread(os.path.join(WORK, f"persona-{name(img_path)}.png"), cv2.IMREAD_UNCHANGED).astype(np.float32) / 65535
-    core = cv2.erode((p > 0.5).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31))) > 0
-    near = cv2.dilate((p > 0.15).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41))) > 0
+    # margini tarati su 1254 px; su un'immagine più piccola (l'avatar IG di kkasnoreal è 150 px) scalano con lei,
+    # altrimenti 41 px di margine si mangiano tutto il fondo chiaro dietro le spalle
+    k = lambda n: max(3, int(round(n * min(1.0, max(p.shape) / 1254))) | 1)
+    core = cv2.erode((p > 0.5).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k(31), k(31)))) > 0
+    near = cv2.dilate((p > 0.15).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k(41), k(41)))) > 0
     return core, ~near   # sicuramente persona, sicuramente fondo
 
 def background_share(I, core, sure_bg, grow_from=None):
@@ -297,7 +300,8 @@ def bg_stats(o8, m):
 # Quota degli occhi (media dei due occhi dei 5 punti di insightface buffalo_l, det 640) delle immagini usate:
 # serve con la linea delle spalle (anchors) per mettere i profili sulla stessa scala, t = 0 agli occhi, 1 alle
 # spalle. v841 e tutte le figlie di v783 hanno la stessa geometria.
-EYES = {"v841": 560.9, "g-keive-ex-pectativa": 533.4, "stile-x-01-pinterest-blu-notte": 1033.0}
+EYES = {"v841": 560.9, "g-keive-ex-pectativa": 533.4, "stile-x-01-pinterest-blu-notte": 1033.0,
+        "kkasnoreal-avatar": 66.0}   # 150 px, troppo piccola per insightface: letta a vista sulla griglia, pupille
 
 def eye_y(path):
     n = name(path)
@@ -324,7 +328,9 @@ def linear_profile(path, side=0.3, nbin=120):
             if mm.sum() >= 40: prof[i] = np.median(R[edges[i]:edges[i + 1]][mm], 0)
         ok = np.flatnonzero(~np.isnan(prof[:, 0]))
         prof = np.stack([np.interp(np.arange(nbin), ok, prof[ok, j]) for j in range(3)], 1)
-        out[k] = cv2.GaussianBlur(prof[:, None, :], (1, 0), sigmaX=0.1, sigmaY=2.0,
+        # su una reference piccola (avatar IG 150 px) i blocchi JPEG fanno increspature nel profilo, che sulla
+        # foto a 1254 px diventano fasce di tinta: si liscia in proporzione
+        out[k] = cv2.GaussianBlur(prof[:, None, :], (1, 0), sigmaX=0.1, sigmaY=2.0 * max(1.0, 600 / H),
                                   borderType=cv2.BORDER_REPLICATE)[:, 0, :]
     return t, out
 
@@ -362,7 +368,11 @@ def lineare(img_path, tag, refs, tilt=0.0):
     I8 = cv2.imread(img_path); I = lab(I8)
     core, sure_bg = trimap(img_path)
     e = eye_y(img_path); g0 = int(e + 0.25 * (anchors(img_path)[1] - e))
-    w, Bloc = background_share(I, core, sure_bg, g0)
+    # la quota di fondo per pixel non dipende dalla reference: si calcola una volta per foto (è la parte lenta,
+    # e col Mac carico un giro intero sfora i due minuti)
+    cache = os.path.join(WORK, f"quota-fondo-{name(img_path)}-{int(os.path.getmtime(img_path))}-{g0}.npz")
+    if os.path.exists(cache): z = np.load(cache); w, Bloc = z["w"], z["B"]
+    else: w, Bloc = background_share(I, core, sure_bg, g0); np.savez(cache, w=w, B=Bloc)
     Bn = linear_field(img_path, refs, tilt)
     s = np.clip(cv2.distanceTransform(sure_bg.astype(np.uint8), cv2.DIST_L2, 5) / 30, 0, 1)
     gs = grain_std(I8); Bn = Bn + grain(I.shape, gs, 841)
@@ -483,6 +493,26 @@ def confronto(paths, labels, out_path, title, foot):
     d.text((20, img.height - 45), foot, font=td.font(fs), fill=(185, 185, 190), anchor="lm")
     img.save(out_path, quality=92); print(out_path, img.size)
 
+def affianca(paths, labels, out_path, title, ch=900, crop_h=None):
+    """Immagini affiancate alla stessa altezza con etichette grandi (per Attilio, che le guarda in Darkroom).
+    crop_h: tiene solo la parte alta (frazione), per le anteprime del profilo IG."""
+    from PIL import Image, ImageDraw
+    import tavole_differenza as td, schede_differenza as sd
+    ims = [cv2.imread(p) for p in paths]
+    if crop_h: ims = [im[:int(crop_h * im.shape[0])] for im in ims]
+    gap = 16; ws = [int(round(im.shape[1] * ch / im.shape[0])) for im in ims]; W_ = sum(ws) + gap * (len(ims) + 1)
+    img = Image.new("RGB", (W_, 110 + ch + gap), sd.BG); d = ImageDraw.Draw(img)
+    for sz in range(56, 29, -2):
+        if d.textlength(title, font=sd.fu(sz)) <= W_ - 40: break
+    d.text((20, 55), title, font=sd.fu(sz), fill=(255, 255, 255), anchor="lm")
+    x = gap; ft = td.font(44, True)
+    for im, w_, lab_ in zip(ims, ws, labels):
+        img.paste(td.bgr2pil(cv2.resize(im, (w_, ch), interpolation=cv2.INTER_AREA if im.shape[0] > ch else cv2.INTER_CUBIC)), (x, 110))
+        bb = d.textbbox((x + 18, 110 + 16), lab_, font=ft)
+        d.rounded_rectangle([bb[0] - 10, bb[1] - 8, bb[2] + 10, bb[3] + 8], 10, fill=(0, 0, 0)); d.text((x + 18, 110 + 16), lab_, font=ft, fill=(255, 255, 255))
+        x += w_ + gap
+    img.save(out_path); print(out_path, img.size)
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if not a: print(__doc__); sys.exit(1)
@@ -493,5 +523,9 @@ if __name__ == "__main__":
         tl = [float(x.split("=")[1]) for x in a if x.startswith("--inclinazione=")]
         lineare(a[1], a[2], [x for x in a[3:] if not x.startswith("--")], tl[0] if tl else 0.0)
     elif a[0] == "profilo": print(json.dumps({name(x): report_points(x) for x in a[1:]}))
+    elif a[0] == "affianca":   # affianca OUT TITOLO [--alto F] IMG ETICHETTA IMG ETICHETTA ...
+        r = a[3:]; ch_ = None
+        if r[0] == "--alto": ch_ = float(r[1]); r = r[2:]
+        affianca(r[0::2], r[1::2], a[1], a[2], crop_h=ch_)
     elif a[0] == "confronto": n = (len(a) - 4) // 2; confronto(a[1:1 + n], a[1 + n:1 + 2 * n], a[-3], a[-2], a[-1])
     elif a[0] == "scheda": scheda(a[1], a[2], a[3], a[4], a[5], a[6] if len(a) > 6 else "")

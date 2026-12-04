@@ -5,6 +5,8 @@ solo colore: approvato da Attilio («ok» alla proposta).
   python3 scripts/luce_fredda_v841.py misura [IMG...]       pelle nella banda: tinta/sat/luce (HSV) e Lab
   python3 scripts/luce_fredda_v841.py applica K             persona di v841 ricolorata (K = intensità, 1 = fino
                                                             alla media delle reference) sui tre fondi F, G2, X
+  python3 scripts/luce_fredda_v841.py applica K --fondo TAG=N   la stessa persona di v864-866 su un altro fondo
+                                                            (la versione N, es. K=867); scrive solo quello
 
 Perché così:
 - Nelle reference la pelle in luce non è grigia: ha la stessa tinta (18-25°) ma metà della saturazione
@@ -114,7 +116,7 @@ def misura(paths):
     print(json.dumps(out)); return out
 
 
-def applica(k):
+def applica(k, extra=None):
     os.makedirs(WORK, exist_ok=True)
     O8 = cv2.imread(BASE); I = sf.lab(O8); m = band_mask("v841", O8)
     ref = [skin_stats(cv2.imread(p), band_mask(n, cv2.imread(p))) for n, p in REFS.items()]
@@ -124,7 +126,9 @@ def applica(k):
     # solo dove tutti e tre i fondi hanno ancora i byte di v841 (la persona): vicino al viso c'è anche fondo
     # vecchio nella luce, e ricolorarlo per incollarlo riportava il ciano sopra il fondo nuovo
     same = np.ones(O8.shape[:2], bool)
-    for _, path in FONDI.values(): same &= np.abs(cv2.imread(path).astype(int) - O8.astype(int)).max(2) == 0
+    fondi = dict(FONDI)
+    if extra: fondi[extra[0]] = (extra[1], P + f"/generations/1/v{extra[1]}.png")
+    for _, path in fondi.values(): same &= np.abs(cv2.imread(path).astype(int) - O8.astype(int)).max(2) == 0
     w[~same] = 0
     J = I.copy(); J[..., 1] += w * da; J[..., 2] += w * db
     R8 = np.clip(np.round(sf.bgr(J)), 0, 255).astype(np.uint8)
@@ -146,7 +150,8 @@ def applica(k):
     out = dict(k=k, shift_ab=[round(float(da), 2), round(float(db), 2)], banda_prima=before,
                banda_dopo=skin_stats(R8, m), reference={n: r for n, r in zip(REFS, ref)},
                occhi=eye_check, grana_reference={n: round(g, 3) for n, g in zip(REFS, g_ref)}, fondi={})
-    for tag, (vn, path) in FONDI.items():
+    # con un fondo in più la maschera resta l'intersezione di tutti: la persona è la stessa di v864-866
+    for tag, (vn, path) in (fondi.items() if not extra else [(extra[0], fondi[extra[0]])]):
         V8 = cv2.imread(path)
         bad = int((np.abs(V8.astype(int) - O8.astype(int)).max(2)[touched] > 0).sum())
         C8 = V8.copy(); C8[touched] = R8[touched]
@@ -157,10 +162,14 @@ def applica(k):
         out["fondi"][tag] = dict(file=p, parent=vn, px_ricolorati_fuori_persona=bad, grana_prima=round(g0, 3),
                                  grana_aggiunta=round(add, 3), grana_dopo=round(grain_level(F8, "v841"), 3),
                                  banda_finale=skin_stats(F8, m))
-    print(json.dumps(out)); json.dump(out, open(os.path.join(WORK, f"luce-k{int(round(k * 100))}.json"), "w"))
+    tail = f"-{extra[0]}" if extra else ""
+    print(json.dumps(out)); json.dump(out, open(os.path.join(WORK, f"luce-k{int(round(k * 100))}{tail}.json"), "w"))
 
 
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[0] == "misura": misura(a[1:] or [BASE, *REFS.values()])
-    elif a[0] == "applica": applica(float(a[1]) if len(a) > 1 else 1.0)
+    elif a[0] == "applica":
+        ex = None
+        if "--fondo" in a: t, v = a[a.index("--fondo") + 1].split("="); ex = (t, int(v))
+        applica(float(a[1]) if len(a) > 1 and a[1] != "--fondo" else 1.0, ex)
