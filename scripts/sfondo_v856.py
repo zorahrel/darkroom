@@ -3,6 +3,9 @@
   tmp-lab/venv-seg/bin/python scripts/sfondo_v856.py maschera IMG       confidenza persona (MediaPipe) -> tmp-lab/sfondo/
   python3 scripts/sfondo_v856.py varianti IMG                          A «chiazze lisciate», B «sfumatura centrata»
   python3 scripts/sfondo_v856.py campiona IMG REF TAG [--simmetrico] [--contorno]
+  python3 scripts/sfondo_v856.py lineare IMG TAG REF1 [REF2] [--inclinazione=0.5]
+                                                                       gradiente lineare verticale da studio
+  python3 scripts/sfondo_v856.py profilo IMG...                        fondo ai lati: alto/occhi/spalle/basso
                                                                        fondo con la luce del fondo di REF
   python3 scripts/sfondo_v856.py confronto IMG1..IMGn LAB1..LABn OUT TITOLO PIEDE
   python3 scripts/sfondo_v856.py scheda IMG A B OUT                    IMG | A | B, intera e un angolo a contrasto alto
@@ -86,18 +89,46 @@ def trimap(img_path):
     near = cv2.dilate((p > 0.15).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (41, 41))) > 0
     return core, ~near   # sicuramente persona, sicuramente fondo
 
-def background_share(I, core, sure_bg):
+def background_share(I, core, sure_bg, grow_from=None):
     """w = quota di fondo per pixel: 0 sulla persona sicura, 1 sul fondo sicuro; nella fascia, quanto il pixel
     somiglia al fondo vecchio lì (estrapolato dal fondo sicuro): un keying per differenza contro un fondo
     noto. Ricci in controluce (azzurri più chiari e saturi) e capelli scuri se ne staccano di 8+ ΔE e restano;
     il fondo con la sua grana (~1-3 ΔE dal liscio) passa. La proiezione sulla retta capelli→fondo falliva qui:
     il controluce rende i capelli dello stesso azzurro del fondo e w restava 0, cioè un alone di fondo vecchio."""
     B = fill(I, sure_bg, (6, 15, 40, 120, 300))
+    band = ~core & ~sure_bg
+    # Il fondo vecchio si schiarisce stringendo la sagoma (il bagliore di v841 la abbraccia): la stima dal fondo
+    # sicuro resta indietro e accanto a mandibola e collo il fondo vecchio restava, come un alone ciano. Il fondo
+    # noto cresce allora verso la sagoma a piccoli passi, solo su pixel lisci come il fondo (deviazione di L in
+    # 7x7 sotto 0,8: il fondo sta a 0,4-0,5, i ricci e i loro fili in controluce molto sopra) e vicini alla stima
+    # aggiornata; così segue il gradiente del bagliore senza mangiare il controluce dei capelli.
+    L = I[..., 0]; mu = cv2.blur(L, (7, 7))
+    smooth = np.sqrt(np.maximum(cv2.blur(L * L, (7, 7)) - mu * mu, 0)) < 0.8
+    # Solo da grow_from in giù (mandibola, collo, spalle: lì il bordo è liscio e c'era l'alone); sopra, fra i
+    # ricci, la crescita si mangiava i fili più sottili. grow_from=None: keying di prima, senza crescita.
+    valid = sure_bg.copy()
+    if grow_from is not None: smooth[:grow_from] = False
+    for _ in range(12 if grow_from is not None else 0):
+        dE = np.sqrt(((I - B) ** 2).sum(-1))
+        grow = band & smooth & ~valid & (dE < 4.0)
+        if grow.sum() < 50: break
+        valid |= grow
+        den = cv2.GaussianBlur(valid.astype(np.float32), (0, 0), 5); near = den > 0.15
+        B[near] = nconv(I, valid, 5)[near]   # solo la scala fine: lontano dalla sagoma la stima non cambia
     dE = np.sqrt(((I - B) ** 2).sum(-1))
     w = np.clip(1 - (dE - 2.5) / 6.0, 0, 1)
-    band = ~core & ~sure_bg
     out = np.zeros(I.shape[:2], np.float32); out[sure_bg] = 1; out[band] = w[band]
     out[core] = 0
+    if grow_from is not None:
+        # Sotto i capelli il fondo vecchio accanto alla sagoma può essere più scuro della stima (ombra della
+        # mandibola, dentro il cerchietto destro): stessa tinta, 7-8 punti di L in meno. Lì, solo per i pixel più
+        # scuri della stima, la luminosità pesa un terzo. Il controluce ciano su collo e spalle è più chiaro del
+        # fondo e resta col keying pieno; la persona sicura non si tocca (una prova che la toccava cambiava la pelle
+        # del collo in controluce).
+        dE2 = np.sqrt(((I[..., 0] - B[..., 0]) / 3) ** 2 + ((I[..., 1:] - B[..., 1:]) ** 2).sum(-1))
+        w2 = np.clip(1 - (dE2 - 2.5) / 6.0, 0, 1)
+        b2 = band & (I[..., 0] <= B[..., 0] + 3); b2[:grow_from] = False
+        out[b2] = np.maximum(out[b2], w2[b2])
     return out, B
 
 def grain_std(I):
@@ -261,6 +292,92 @@ def profile(L, m):
 def bg_stats(o8, m):
     return dict(**hue_stats(o8, m), luce=profile(lab(o8)[..., 0], m))
 
+# ---------- gradiente lineare verticale da studio (F, G2, X): come le due reference di Attilio ----------
+
+# Quota degli occhi (media dei due occhi dei 5 punti di insightface buffalo_l, det 640) delle immagini usate:
+# serve con la linea delle spalle (anchors) per mettere i profili sulla stessa scala, t = 0 agli occhi, 1 alle
+# spalle. v841 e tutte le figlie di v783 hanno la stessa geometria.
+EYES = {"v841": 560.9, "g-keive-ex-pectativa": 533.4, "stile-x-01-pinterest-blu-notte": 1033.0}
+
+def eye_y(path):
+    n = name(path)
+    if n not in EYES: sys.exit(f"quota occhi di {n} non misurata: aggiungila a EYES (insightface, kps 0-1)")
+    return EYES[n]
+
+def to_t(path, y):
+    e = eye_y(path); sh = anchors(path)[1]
+    return (np.asarray(y, float) - e) / (sh - e)
+
+def linear_profile(path, side=0.3, nbin=120):
+    """Profilo verticale del fondo, riga per riga: mediana Lab dei soli pixel di fondo sicuro nelle colonne
+    laterali (x < 30% o > 70%; la persona esclusa dalla segmentazione), per i due lati insieme e per ciascuno.
+    Restituisce t (quota normalizzata occhi→spalle) e i profili; le fasce senza fondo prendono la più vicina."""
+    R = lab(cv2.imread(path)); _, m = trimap(path)
+    H, W = m.shape; xs = np.arange(W) / W
+    cols = {"sx": xs < side, "dx": xs > 1 - side}; cols["lati"] = cols["sx"] | cols["dx"]
+    edges = np.linspace(0, H, nbin + 1).astype(int); t = to_t(path, (edges[:-1] + edges[1:]) / 2)
+    out = {}
+    for k, c in cols.items():
+        prof = np.full((nbin, 3), np.nan, np.float32)
+        for i in range(nbin):
+            mm = m[edges[i]:edges[i + 1]] & c[None]
+            if mm.sum() >= 40: prof[i] = np.median(R[edges[i]:edges[i + 1]][mm], 0)
+        ok = np.flatnonzero(~np.isnan(prof[:, 0]))
+        prof = np.stack([np.interp(np.arange(nbin), ok, prof[ok, j]) for j in range(3)], 1)
+        out[k] = cv2.GaussianBlur(prof[:, None, :], (1, 0), sigmaX=0.1, sigmaY=2.0,
+                                  borderType=cv2.BORDER_REPLICATE)[:, 0, :]
+    return t, out
+
+def linear_field(img_path, refs, tilt=0.0):
+    """Fondo nuovo = gradiente lineare verticale: ogni riga della foto prende, alla stessa quota t, il colore
+    medio del fondo delle reference (media in Lab se sono due), uguale su tutta la riga: nessun centro, nessun
+    alone attorno alla testa. tilt > 0 aggiunge la differenza sinistra/destra delle reference (la G è più chiara
+    a sinistra) come pendenza orizzontale lineare, per la frazione indicata."""
+    H, W = cv2.imread(img_path).shape[:2]; ty = to_t(img_path, np.arange(H) + 0.5)
+    base = np.zeros((H, 3), np.float32); slope = np.zeros((H, 3), np.float32)
+    for r in refs:
+        t, pr = linear_profile(r)
+        f = lambda p: np.stack([np.interp(ty, t, p[:, j]) for j in range(3)], 1)
+        base += f(pr["lati"]) / len(refs); slope += (f(pr["sx"]) - f(pr["dx"])) / 2 / len(refs)
+    x = 1 - 2 * (np.arange(W) + 0.5) / W          # +1 a sinistra, -1 a destra
+    return (base[:, None, :] + tilt * slope[:, None, :] * x[None, :, None]).astype(np.float32)
+
+def report_points(path, m=None, o8=None):
+    """Tinta/saturazione/luminosità (HSV, mediana) del fondo nelle colonne laterali a quattro quote: alto
+    (3% dell'altezza), occhi, spalle, basso (l'ultima fascia con fondo laterale)."""
+    im = cv2.imread(path) if o8 is None else o8
+    if m is None: _, m = trimap(path)
+    H, W = m.shape; xs = np.arange(W) / W; side = (xs < 0.3) | (xs > 0.7)
+    hsv = cv2.cvtColor(im, cv2.COLOR_BGR2HSV_FULL).astype(np.float32)
+    def at(y):
+        h = max(4, H // 150); r = slice(max(y - h, 0), y + h); mm = m[r] & side[None]
+        if mm.sum() < 20: return None
+        p = hsv[r][mm]; ang = np.degrees(np.angle(np.mean(np.exp(1j * np.radians(p[:, 0] * 360 / 256))))) % 360
+        return dict(tinta=round(float(ang)), sat=round(float(np.median(p[:, 1]) / 255), 2), luce=int(np.median(p[:, 2])))
+    rows = np.flatnonzero((m & side[None]).sum(1) >= 20)
+    return dict(alto=at(int(0.03 * H)), occhi=at(int(eye_y(path))), spalle=at(anchors(path)[1]),
+                basso=at(int(rows[-1]) - H // 150))
+
+def lineare(img_path, tag, refs, tilt=0.0):
+    I8 = cv2.imread(img_path); I = lab(I8)
+    core, sure_bg = trimap(img_path)
+    e = eye_y(img_path); g0 = int(e + 0.25 * (anchors(img_path)[1] - e))
+    w, Bloc = background_share(I, core, sure_bg, g0)
+    Bn = linear_field(img_path, refs, tilt)
+    s = np.clip(cv2.distanceTransform(sure_bg.astype(np.uint8), cv2.DIST_L2, 5) / 30, 0, 1)
+    gs = grain_std(I8); Bn = Bn + grain(I.shape, gs, 841)
+    out = I + w[..., None] * (Bn - Bloc) - (w * s)[..., None] * (I - Bloc)
+    o8 = np.clip(np.round(bgr(out)), 0, 255).astype(np.uint8)
+    o8[w == 0] = I8[w == 0]
+    p = os.path.join(WORK, f"{name(img_path)}-sfondo-{tag}.png"); cv2.imwrite(p, o8)
+    d = np.abs(o8.astype(int) - I8.astype(int)).max(2)
+    print(json.dumps(dict(file=p, refs=[name(r) for r in refs], inclinazione=tilt, grana_std=round(gs, 3), crescita_da_riga=g0,
+                          diff_persona_max=int(d[w == 0].max()), px_persona=int((w == 0).sum()),
+                          px_cambiati_dentro_maschera_persona=int(((d > 0) & core).sum()),
+                          px_cambiati=int((d > 0).sum()), nuovo=report_points(img_path, sure_bg, o8),
+                          partenza=report_points(img_path, sure_bg),
+                          reference={name(r): report_points(r) for r in refs})))
+
 def campiona(img_path, ref_path, tag, symmetric, rim_hue=False):
     I8 = cv2.imread(img_path); I = lab(I8)
     core, sure_bg = trimap(img_path)
@@ -372,5 +489,9 @@ if __name__ == "__main__":
     if a[0] == "maschera": maschera(a[1])
     elif a[0] == "varianti": varianti(a[1])
     elif a[0] == "campiona": campiona(a[1], a[2], a[3], "--simmetrico" in a, "--contorno" in a)
+    elif a[0] == "lineare":
+        tl = [float(x.split("=")[1]) for x in a if x.startswith("--inclinazione=")]
+        lineare(a[1], a[2], [x for x in a[3:] if not x.startswith("--")], tl[0] if tl else 0.0)
+    elif a[0] == "profilo": print(json.dumps({name(x): report_points(x) for x in a[1:]}))
     elif a[0] == "confronto": n = (len(a) - 4) // 2; confronto(a[1:1 + n], a[1 + n:1 + 2 * n], a[-3], a[-2], a[-1])
     elif a[0] == "scheda": scheda(a[1], a[2], a[3], a[4], a[5], a[6] if len(a) > 6 else "")
