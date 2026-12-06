@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { clampView, zoomAround } from "../lib/panZoom";
 
 /**
  * Il player di Darkroom: serve a GIUDICARE un video, non solo a guardarlo.
@@ -61,10 +62,9 @@ export default function VideoPlayer({
   const clampPan = useCallback((x: number, y: number, z: number) => {
     const el = stageRef.current;
     if (!el) return { x: 0, y: 0 };
-    return {
-      x: clamp(x, el.clientWidth * (1 - z), 0),
-      y: clamp(y, el.clientHeight * (1 - z), 0),
-    };
+    const box = { w: el.clientWidth, h: el.clientHeight };
+    const v = clampView({ z, x, y }, box, box);
+    return { x: v.x, y: v.y };
   }, []);
 
   const zoomAt = useCallback(
@@ -73,14 +73,16 @@ export default function VideoPlayer({
         const nz = clamp(nextZoom, 1, MAX_ZOOM);
         setPan((p) => {
           // Il punto sotto il cursore resta fermo: e' cio' che fa sentire lo zoom "su" qualcosa.
-          const lx = (cx - p.x) / z;
-          const ly = (cy - p.y) / z;
-          return nz === 1 ? { x: 0, y: 0 } : clampPan(cx - nz * lx, cy - nz * ly, nz);
+          const el = stageRef.current;
+          if (!el) return { x: 0, y: 0 };
+          const box = { w: el.clientWidth, h: el.clientHeight };
+          const v = zoomAround({ z, x: p.x, y: p.y }, nz, cx, cy, box, box);
+          return { x: v.x, y: v.y };
         });
         return nz;
       });
     },
-    [clampPan],
+    [],
   );
 
   const resetZoom = useCallback(() => {

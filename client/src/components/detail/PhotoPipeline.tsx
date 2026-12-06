@@ -2,6 +2,7 @@ import { Download, Globe, RotateCcw, Save, Stamp } from "lucide-react";
 import { IngressiVersione } from "./IngressiVersione";
 import { AnnotationLayer } from "../AnnotationLayer";
 import { FullscreenView } from "./FullscreenView";
+import { ZoomStage } from "./ZoomStage";
 import { DESTINATIONS, IgAvatarPreview, IgProfilePreview, type Destination } from "./DestinationPreview";
 import type { Ingresso } from "../../api/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -167,6 +168,14 @@ export function PhotoPipeline({
   // server's default project, where this photo doesn't exist — the base layer
   // of the compare slider was a broken image on every project but the default.
   const baseSrc = hasVersion ? thumbGenUrl(photoId, versionNumber, W) : "";
+  // Da zoomata serve il file intero: senza grade e' il PNG generato com'e', con il grade il
+  // server lo rende alla larghezza massima che accetta (3200).
+  const gradeOn = draft.enabled && draft.steps.some((s) => s.enabled && s.type !== "ai");
+  const hiSrc = hasVersion
+    ? gradeOn
+      ? gradedPreviewUrl(photoId, versionNumber, draft, 3200)
+      : genUrl(photoId, versionNumber)
+    : "";
   const dirty = JSON.stringify(draft) !== effSig;
   // While loading the graded render (or switching photo) show the ungraded base
   // underneath + a spinner, so it's clear something is happening.
@@ -472,30 +481,15 @@ export function PhotoPipeline({
   // "tieni premuto": scegliere una versione non deve far lampeggiare la base.
   const previewNode = (
     <div className="absolute inset-0 flex flex-col">
-      <div
-        className="relative flex-1 min-h-0 select-none"
-        onMouseDown={() => setCompare(true)}
-        onMouseUp={() => setCompare(false)}
-        onMouseLeave={() => setCompare(false)}
-        onTouchStart={() => setCompare(true)}
-        onTouchEnd={() => setCompare(false)}
-        title="Tieni premuto per l'originale (senza grade)"
+      <ZoomStage
+        src={displaySrc}
+        hiSrc={hiSrc}
+        base={{ src: baseSrc, hiSrc: genUrl(photoId, versionNumber!), visible: showBase }}
+        disabled={!!dest || fullscreen || annotating}
+        resetKey={photoId}
+        onHold={setCompare}
+        title="Tieni premuto per l'originale (senza grade) · doppio clic, Ctrl+rotella o pizzico per zoomare"
       >
-        <img
-          src={displaySrc}
-          alt="anteprima gradata"
-          className="absolute inset-0 w-full h-full object-contain"
-          draggable={false}
-        />
-        <img
-          src={baseSrc}
-          alt="base"
-          className={
-            "absolute inset-0 w-full h-full object-contain transition-opacity " +
-            (showBase ? "opacity-100" : "opacity-0")
-          }
-          draggable={false}
-        />
         {!dest && <span className="absolute bottom-2 left-2 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-neutral-200 pointer-events-none">
           {busy ? "carico…" : showBase ? "originale ChatGPT (no grade)" : "grade completo"}
         </span>}
@@ -565,7 +559,7 @@ export function PhotoPipeline({
             onClose={() => setAnnotating(false)}
           />
         )}
-      </div>
+      </ZoomStage>
       {versionStrip}
     </div>
   );
