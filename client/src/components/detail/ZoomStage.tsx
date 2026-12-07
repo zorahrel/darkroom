@@ -54,6 +54,14 @@ export function ZoomStage({
   const [z, setZ] = useState<View>({ z: 1, x: 0, y: 0 });
   const [wantHi, setWantHi] = useState(false);
   const [hiLoaded, setHiLoaded] = useState<string | null>(null);
+  // URLs that answered with an error. WebKit paints a failed <img> as a "?" icon plus its alt
+  // text, even under other layers, so a layer whose URL failed is not rendered at all.
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const usable = (u: string) => !!u && !failed.has(u);
+  const markFailed = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const u = e.currentTarget.getAttribute("src");
+    if (u) setFailed((prev) => (prev.has(u) ? prev : new Set(prev).add(u)));
+  };
 
   const fit = fitBox(stage, aspect);
   const view = clampView(z, stage, fit);
@@ -257,6 +265,10 @@ export function ZoomStage({
   }, []);
 
   const hiShown = wantHi && hiLoaded === hiSrc;
+  // The base layer falls back to its light preview if the full-size file fails, and is forced
+  // visible when the graded preview fails, so there is always a real image on screen.
+  const baseSrc = wantHi && usable(base.hiSrc) ? base.hiSrc : base.src;
+  const baseVisible = base.visible || !usable(src);
   const boxStyle: React.CSSProperties =
     aspect > 0
       ? { width: fit.w * view.z, height: fit.h * view.z, transform: `translate(${view.x}px, ${view.y}px)` }
@@ -288,14 +300,17 @@ export function ZoomStage({
       title={title}
     >
       <div data-testid="zoom-box" className="absolute left-0 top-0 will-change-transform" style={boxStyle}>
-        <img
-          src={src}
-          alt="anteprima gradata"
-          className={img}
-          draggable={false}
-          onLoad={(e) => setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
-        />
-        {wantHi && (
+        {usable(src) && (
+          <img
+            src={src}
+            alt="anteprima gradata"
+            className={img}
+            draggable={false}
+            onLoad={(e) => setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
+            onError={markFailed}
+          />
+        )}
+        {wantHi && usable(hiSrc) && (
           <img
             src={hiSrc}
             alt="piena risoluzione"
@@ -307,14 +322,20 @@ export function ZoomStage({
               setHiLoaded(i.getAttribute("src"));
               setNatural({ w: i.naturalWidth, h: i.naturalHeight });
             }}
+            onError={markFailed}
           />
         )}
-        <img
-          src={wantHi ? base.hiSrc : base.src}
-          alt="base"
-          className={img + " transition-opacity " + (base.visible ? "opacity-100" : "opacity-0")}
-          draggable={false}
-        />
+        {usable(baseSrc) && (
+          <img
+            src={baseSrc}
+            alt="base"
+            className={img + " transition-opacity " + (baseVisible ? "opacity-100" : "opacity-0")}
+            draggable={false}
+            // Without the graded preview the box would have no aspect ratio and zoom could not fit.
+            onLoad={(e) => !aspect && setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
+            onError={markFailed}
+          />
+        )}
       </div>
       {zoomed && (
         <button
