@@ -1,5 +1,5 @@
 import { spawn } from "bun";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, extname } from "node:path";
 import * as motore from "./core.ts";
 import {
@@ -55,6 +55,26 @@ export async function thumbnailPath(
   const livello = livelloPer(maxDim);
   const cachePath = percorsoCache(source, livello.nome);
   if (existsSync(cachePath)) return cachePath;
+
+  // One render per cache entry: the photo page asks for the same thumbnail from several
+  // layers at once, and parallel renders into the same output collided (sips "Cannot rename
+  // temporary file", 404s on a file a sibling had just replaced): 20 of 80 parallel requests
+  // failed, and the page showed a broken image.
+  const running = inFlight.get(cachePath);
+  if (running) return running;
+  const job = render(source, livello, cachePath).finally(() => inFlight.delete(cachePath));
+  inFlight.set(cachePath, job);
+  return job;
+}
+
+/** Renders in progress, by cache path. */
+const inFlight = new Map<string, Promise<string>>();
+
+async function render(
+  source: string,
+  livello: ReturnType<typeof livelloPer>,
+  cachePath: string,
+): Promise<string> {
   mkdirSync(dirname(cachePath), { recursive: true });
 
   const ext = extname(source).toLowerCase();
@@ -89,21 +109,29 @@ function forseSfratta() {
 
 /** La vecchia strada, tenuta solo per i formati che il motore non copre. */
 async function conSips(source: string, maxDim: number, cachePath: string): Promise<string> {
-  const proc = spawn({
-    cmd: [
-      "sips",
-      "-Z", String(maxDim),
-      "-s", "format", "jpeg",
-      "-s", "formatOptions", "high",
-      source, "--out", cachePath,
-    ],
-    stdout: "ignore",
-    stderr: "pipe",
-  });
-  const code = await proc.exited;
-  if (code !== 0) {
-    const err = await new Response(proc.stderr).text();
-    throw new Error(`sips failed (${code}): ${err}`);
+  // A private temp file, then an atomic rename: another process (a script, a second server)
+  // rendering the same entry can neither collide with it nor be served a half-written file.
+  const tmp = `${cachePath}.${process.pid}.${crypto.randomUUID()}.tmp.jpg`;
+  try {
+    const proc = spawn({
+      cmd: [
+        "sips",
+        "-Z", String(maxDim),
+        "-s", "format", "jpeg",
+        "-s", "formatOptions", "high",
+        source, "--out", tmp,
+      ],
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const code = await proc.exited;
+    if (code !== 0) {
+      const err = await new Response(proc.stderr).text();
+      throw new Error(`sips failed (${code}): ${err}`);
+    }
+    renameSync(tmp, cachePath);
+    return cachePath;
+  } finally {
+    rmSync(tmp, { force: true });
   }
-  return cachePath;
 }
