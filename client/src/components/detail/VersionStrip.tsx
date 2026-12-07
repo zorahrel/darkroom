@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { thumbGenUrl, type Version } from "../../api";
+import { Thumb } from "../Thumb";
 
 /** Un ritocco sta sotto la sua principale (`parent_version_id`); il resto e' una generazione. */
 export function isRetouch(v: Version): boolean {
@@ -187,7 +188,7 @@ export function VersionStrip({
                 (selected ? "border-sky-400" : "border-transparent opacity-70 hover:opacity-100")
               }
             >
-              <img
+              <Thumb
                 src={thumbGenUrl(photoId, v.version_number, 160)}
                 alt=""
                 loading="lazy"
@@ -337,7 +338,7 @@ function RetouchChip({
           : "border-neutral-700 bg-neutral-900 text-neutral-300 hover:border-neutral-500")
       }
     >
-      {thumb && <img src={thumb} alt="" loading="lazy" draggable={false} className="h-full aspect-square object-contain bg-black rounded-l-sm" />}
+      {thumb && <Thumb src={thumb} alt="" loading="lazy" draggable={false} className="h-full aspect-square object-contain bg-black rounded-l-sm" />}
       {label}
       {favorite && <span className="text-amber-300" aria-label="preferita">★</span>}
     </button>

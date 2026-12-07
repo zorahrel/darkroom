@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { Version } from "../api";
 import { genUrl, thumbGenUrl } from "../api";
 import CompareSlider from "./CompareSlider";
+import { Thumb } from "./Thumb";
 
 export default function VersionCarousel({
   versions,
@@ -270,7 +271,7 @@ export default function VersionCarousel({
               }
             >
               {/* Miniatura, non il PNG intero: con 337 versioni erano centinaia di MB a ogni apertura e la pagina restava nera. */}
-              <img
+              <Thumb
                 src={thumbGenUrl(vv.photo_id, vv.version_number, 160)}
                 alt={`v${vv.version_number}`}
                 loading="lazy"

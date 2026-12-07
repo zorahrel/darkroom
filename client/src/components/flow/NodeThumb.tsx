@@ -1,5 +1,6 @@
 import { thumbGenUrl } from "../../api";
 import { children, nodeOf, sisters, type Flow, type Ref } from "./tree";
+import { Thumb } from "../Thumb";
 
 /**
  * La miniatura di un nodo, uguale in tutte e tre le viste.
@@ -55,7 +56,7 @@ export default function NodeThumb({
       } ${discarded ? "opacity-40 grayscale" : ""}`}
     >
       {frame != null ? (
-        <img src={thumbGenUrl(photoId, frame, 160)} alt={label} loading="lazy" className="h-full w-full object-cover" />
+        <Thumb src={thumbGenUrl(photoId, frame, 160)} alt={label} loading="lazy" className="h-full w-full object-cover" />
       ) : (
         <span className="flex h-full w-full items-center justify-center text-[10px] text-neutral-500">rif.</span>
       )}

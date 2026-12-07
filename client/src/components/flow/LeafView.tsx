@@ -2,6 +2,7 @@ import { genUrl, thumbRefUrl, type Clip } from "../../api";
 import { ClipItem } from "../ClipsCard";
 import NodeThumb, { type ViewProps } from "./NodeThumb";
 import { ancestors, children, nodeOf, sisters, type Ref } from "./tree";
+import { Thumb } from "../Thumb";
 
 /**
  * La FOGLIA: un nodo al centro, con sopra da dove arriva e sotto cosa ne e' nato.
@@ -60,7 +61,7 @@ export default function LeafView({
             <p className="mb-1 text-xs text-neutral-500">Riferimenti usati</p>
             <div className="flex flex-wrap gap-2">
               {node.refs.map((f) => (
-                <img
+                <Thumb
                   key={f}
                   src={thumbRefUrl(f, 160)}
                   alt={f}

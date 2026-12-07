@@ -10,6 +10,7 @@ import {
   type PhotoListItem,
   type StoryboardSettings,
 } from "../api";
+import { Thumb } from "../components/Thumb";
 
 /**
  * The storyboard: panels in order with their duration, cast and scene labels.
@@ -525,7 +526,7 @@ function AddExisting({
                     (on ? "border-sky-500" : "border-transparent hover:border-neutral-600")
                   }
                 >
-                  <img
+                  <Thumb
                     src={thumbRawUrl(p.id, 160)}
                     alt={p.id}
                     loading="lazy"

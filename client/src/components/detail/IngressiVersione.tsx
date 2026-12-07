@@ -4,6 +4,7 @@ import type { Ingresso } from "../../api/types";
 import { refUrl, thumbGenUrl, thumbRefUrl } from "../../api/urls";
 import { FullscreenView } from "./FullscreenView";
 import { currentProject } from "../../api/http";
+import { Thumb } from "../Thumb";
 
 /**
  * Da cosa e' nata la versione che hai davanti: foto di partenza, riferimenti
@@ -81,7 +82,7 @@ export function IngressiVersione({
                   (i.ruolo === "partenza" ? "ring-2 ring-white/80" : "ring-1 ring-white/20")
                 }
               >
-                <img src={miniatura(i)} alt={i.nome} className="h-full w-full object-contain" draggable={false} />
+                <Thumb src={miniatura(i)} alt={i.nome} className="h-full w-full object-contain" draggable={false} />
                 <span className={`absolute top-0 left-0 rounded-br px-1 text-[10px] leading-4 ${et.classe}`}>
                   {et.testo}
                 </span>
