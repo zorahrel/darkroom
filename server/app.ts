@@ -25,6 +25,7 @@ import { cullingRoutes } from "./routes/culling.ts";
 import { giratoRoutes } from "./routes/girato.ts";
 import { mcpLogRoutes } from "./routes/mcpLog.ts";
 import { instagramRoutes } from "./routes/instagram.ts";
+import { scanRoutes } from "./routes/scan.ts";
 
 /**
  * The Darkroom HTTP app: middleware + every route module, with no side effects
@@ -85,6 +86,7 @@ app.route("/", annotationRoutes);
 app.route("/", clipRoutes);
 app.route("/", branchRoutes);
 app.route("/", instagramRoutes);
+app.route("/", scanRoutes);
 // Ultimo: mediaRoutes chiude con il fallback dell'interfaccia (qualunque GET non riconosciuta).
 app.route("/", mediaRoutes);
 

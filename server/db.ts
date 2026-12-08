@@ -353,6 +353,15 @@ const SCHEMA_STATEMENTS = [
     missing TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
   )`,
+  // I QR della scansione del volto dal telefono: il token nell'indirizzo e'
+  // l'unica chiave della pagina di caricamento, e scade (massimo 24 ore).
+  `CREATE TABLE IF NOT EXISTS scan_sessions (
+    token TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    uploads INTEGER NOT NULL DEFAULT 0,
+    last_folder TEXT
+  )`,
 ];
 
 /**

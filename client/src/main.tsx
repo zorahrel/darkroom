@@ -26,6 +26,9 @@ const CullingPage = lazy(() => import("./pages/Culling"));
 const GiratoPage = lazy(() => import("./pages/Girato"));
 // L'anteprima del profilo Instagram: la base della futura pubblicazione.
 const InstagramPage = lazy(() => import("./pages/Instagram"));
+// La scansione del volto dal telefono: pagina a schermo intero, fuori dal
+// guscio dell'app (niente testata), e con MediaPipe dentro: solo a richiesta.
+const FaceScanPage = lazy(() => import("./pages/FaceScan"));
 
 function PageFallback() {
   return <div className="p-6 text-neutral-400 text-sm">Carico…</div>;
@@ -38,6 +41,14 @@ ReactDOM.createRoot(root).render(
   <React.StrictMode>
     <BrowserRouter>
       <Routes>
+        <Route
+          path="/p/:pid/scan"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <FaceScanPage />
+            </Suspense>
+          }
+        />
         <Route path="/" element={<App />}>
           <Route index element={<Home />} />
           <Route path="tools" element={<Home />} />

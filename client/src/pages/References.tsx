@@ -5,6 +5,7 @@ import { Pills } from "../ui";
 import { AnnotationLayer } from "../components/AnnotationLayer";
 import { FullscreenView } from "../components/detail/FullscreenView";
 import { useViewState, readOneOf } from "../viewState";
+import { FaceScanQr } from "../components/FaceScanQr";
 
 // From the reference to the recipe (REF-02).
 //
@@ -424,7 +425,10 @@ export default function ReferencesPage() {
        spazio che c'e'. */
     <div className="space-y-6 py-4 pb-20">
       <div className="space-y-2 max-w-3xl">
-        <h2 className="text-lg font-semibold">Riferimento → ricetta</h2>
+        <div className="flex items-center gap-3 flex-wrap">
+          <h2 className="text-lg font-semibold">Riferimento → ricetta</h2>
+          <FaceScanQr onScan={() => void load()} />
+        </div>
         <p className="text-sm text-neutral-400">
           Un'immagine di riferimento diventa un testo riusabile: luce, tonalità, inquadratura,
           pelle, trattamento. Il testo è una proposta da correggere, non un risultato.
