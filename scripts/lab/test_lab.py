@@ -157,3 +157,13 @@ def test_edit_region_offline(tmp_path):
     mask[10:30, 10:30] = 1
     out = np.asarray(paste(base, render, (10, 10, 30, 30), mask, feather=4))
     assert out[0, 0, 0] == 10 and out[20, 20, 0] == 200 and out[10, 10, 0] < 200
+
+
+def test_matte_gradio_client_imports():
+    """lab matte chiama lo Space con gradio_client: con typer < 0.12 l import esplode (12/12)."""
+    pytest.importorskip("pymatting")
+    try:
+        import gradio_client  # noqa: F401
+    except ImportError:
+        pytest.skip("gradio_client non installato")
+    from gradio_client import Client, handle_file  # noqa: F401

@@ -16,6 +16,8 @@ def birefnet_alpha(image_path, weights="BiRefNet_HR-matting", res="2048x2048"):
         from gradio_client import Client, handle_file
     except ImportError as e:  # pragma: no cover
         raise SystemExit("serve gradio_client: pip install gradio_client") from e
+    except TypeError as e:  # typer < 0.12 rompe l'import di gradio_client (Option() senza default)
+        raise SystemExit("gradio_client non si importa: pip install -U 'typer>=0.12'") from e
     c = Client(SPACE, verbose=False)
     gallery, _zip = c.predict([handle_file(image_path)], res, weights, api_name="/batch")
     return load_alpha(gallery[0]["image"]["path"])
