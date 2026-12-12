@@ -142,3 +142,18 @@ def test_guard_lets_through_delivered_and_plain_text(tmp_path):
     assert _guard("http://localhost:3535/p/profilo/photo/1?v=1157", reg)[0] == 0
     assert _guard("v1156 bocciata dal revisore, rifaccio il collo", reg)[0] == 0
     assert deliver_guard.check("niente versioni qui") == []
+
+
+def test_edit_region_offline(tmp_path):
+    """Grafo e composito senza chiamare il PC."""
+    from .edit_region import build_workflow, paste, work_size
+    w, h = work_size(1254, 554)
+    assert w % 16 == 0 and h % 16 == 0 and abs(w * h - 1e6) < 6e4
+    g = build_workflow({"image": "a.png", "refs": ["b.png"], "mask": "m.png"}, "p", "", 1, 8, 1.0, 1.0, 3.0, 8, True)
+    assert g["pos"]["inputs"]["image2"] == ["img2", 0] and g["ks"]["inputs"]["latent_image"] == ["noisemask", 0]
+    base = Image.fromarray(np.full((40, 40, 3), 10, np.uint8))
+    render = Image.fromarray(np.full((20, 20, 3), 200, np.uint8))
+    mask = np.zeros((40, 40), np.float32)
+    mask[10:30, 10:30] = 1
+    out = np.asarray(paste(base, render, (10, 10, 30, 30), mask, feather=4))
+    assert out[0, 0, 0] == 10 and out[20, 20, 0] == 200 and out[10, 10, 0] < 200

@@ -2,13 +2,13 @@
 import argparse
 import sys
 
-from . import board, check, composite, matte
+from . import board, check, composite, edit_region, matte
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="lab", description="Strumenti condivisi del laboratorio di ritocco")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for mod in (board, check, matte, composite):
+    for mod in (board, check, matte, composite, edit_region):
         mod.add_parser(sub)
     a = p.parse_args(argv)
     return a.func(a)
