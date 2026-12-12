@@ -90,7 +90,11 @@ def _run(host, graph, timeout=900):
         timeout=60).read())["prompt_id"]
     t0 = time.time()
     while time.time() - t0 < timeout:
-        h = json.loads(urllib.request.urlopen(f"{host}/history/{pid}", timeout=30).read())
+        try:
+            h = json.loads(urllib.request.urlopen(f"{host}/history/{pid}", timeout=30).read())
+        except OSError:  # PC sotto carico: la history a volte non risponde, si riprova
+            time.sleep(5)
+            continue
         if pid in h:
             st = h[pid].get("status", {})
             if st.get("status_str") == "error":
