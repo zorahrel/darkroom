@@ -181,7 +181,7 @@ export function IgAvatarPreview({
                 [`v${versionNumber}`, src],
               ].map(([t, s]) => (
                 <div key={t} className="flex flex-col items-center" style={{ gap: 6 }}>
-                  {circle(88, s)}
+                  {circle(88, s ?? null)}
                   <span style={{ fontSize: 12, color: sub }}>{t}</span>
                 </div>
               ))}
