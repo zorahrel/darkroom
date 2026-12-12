@@ -26,6 +26,9 @@ import {
 
 import { loggedCall } from "./loggedCall.ts";
 import { currentProjectId } from "../server/project.ts";
+import { deliver, importVersion } from "../server/lab.ts";
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 const invocation = new AsyncLocalStorage<{ project: string | null; scoped: boolean }>();
@@ -50,6 +53,21 @@ export function receipt(d: unknown): unknown {
     if (Array.isArray(v)) o[grosso] = `${v.length} voci — chiedile con video_shots/video_cuts`;
   }
   return o;
+}
+
+/** I comandi d'immagine di scripts/lab: JSON se l'uscita lo e', altrimenti il testo. */
+function labPython(args: string[]): unknown {
+  const r = spawnSync("python3", ["-m", "scripts.lab", ...args], {
+    cwd: resolve(import.meta.dir, ".."),
+    encoding: "utf8",
+  });
+  const out = (r.stdout ?? "").trim();
+  if (r.status !== 0 && r.status !== 1) throw new Error(r.stderr || `lab ${args[0]} uscito ${r.status}`);
+  try {
+    return JSON.parse(out);
+  } catch {
+    return { output: out };
+  }
 }
 
 async function call(
@@ -319,6 +337,86 @@ export const tools: Tool[] = [
       "Write the board to Storyboarder's native format (.storyboarder + images/) under the project's final/ folder, ready to open in Storyboarder. Returns the file path.",
     inputSchema: { type: "object", properties: {} },
     handler: (a) => call("POST", "/api/storyboard/export", undefined, a.project),
+  },
+  // ---- Lab tools (scripts/lab) --------------------------------------------
+  // Girano nel processo MCP, non via HTTP: sono gli stessi comandi di `bun run lab`.
+  {
+    name: "lab_board",
+    description:
+      "Tavola di revisione PNG di una o piu' zone: candidato e reference affiancati a 1x/2x/3x, con righe schiarite e passa-alto opzionali. Percorsi assoluti.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        images: { type: "array", items: { type: "string" }, description: "Candidato prima, poi le reference" },
+        boxes: { type: "array", items: { type: "string" }, description: "Zone x0,y0,x1,y1" },
+        out: { type: "string", description: "PNG di uscita" },
+        scales: { type: "string", description: "Es. 1,2,3" },
+        gain: { type: "number" },
+        highpass: { type: "number", description: "Sigma del passa-alto" },
+      },
+      required: ["images", "boxes", "out"],
+    },
+    global: true,
+    handler: async (a) =>
+      labPython([
+        "board", ...a.images, ...a.boxes.flatMap((b: string) => ["--box", b]), "--out", a.out,
+        ...(a.scales ? ["--scales", a.scales] : []),
+        ...(a.gain ? ["--gain", String(a.gain)] : []),
+        ...(a.highpass ? ["--highpass", String(a.highpass)] : []),
+      ]),
+  },
+  {
+    name: "lab_check",
+    description:
+      "Barra di un ritocco locale contro la base: px cambiati fuori dalla zona, salto sulla giuntura, grana dentro/fuori, linee chiare sottili. Torna il JSON; `failures` non vuoto = soglia saltata.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        base: { type: "string" },
+        candidate: { type: "string" },
+        zone: { type: "string", description: "bbox x0,y0,x1,y1 o maschera PNG" },
+        max_outside: { type: "number" },
+        max_seam_ratio: { type: "number" },
+        min_grain_ratio: { type: "number" },
+        max_grain_ratio: { type: "number" },
+        max_thin_lines: { type: "number" },
+      },
+      required: ["base", "candidate"],
+    },
+    global: true,
+    handler: async (a) => {
+      const flags = ["max_outside", "max_seam_ratio", "min_grain_ratio", "max_grain_ratio", "max_thin_lines"]
+        .filter((k) => a[k] !== undefined)
+        .flatMap((k) => [`--${k.replaceAll("_", "-")}`, String(a[k])]);
+      return labPython(["check", a.base, a.candidate, ...(a.zone ? ["--zone", a.zone] : []), ...flags]);
+    },
+  },
+  {
+    name: "lab_import_version",
+    description: "Registra un PNG come nuova versione di una foto, con genitore e nota. Non e' una consegna.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        photo: { type: "string" },
+        file: { type: "string", description: "Percorso assoluto del PNG" },
+        parent: { type: "number" },
+        note: { type: "string" },
+      },
+      required: ["photo", "file"],
+    },
+    handler: async (a) =>
+      importVersion(a.project ?? currentProjectId(), a.photo, a.file, { parent: a.parent, note: a.note }),
+  },
+  {
+    name: "lab_deliver",
+    description:
+      "Consegna una versione: rifiuta se l'ultima revisione (bun run lab review, fatta da un agente diverso dall'autore) non e' pass. Solo cio' che passa da qui si mostra ad Attilio; torna il link Darkroom.",
+    inputSchema: {
+      type: "object",
+      properties: { photo: { type: "string" }, version: { type: "number" } },
+      required: ["photo", "version"],
+    },
+    handler: async (a) => deliver(a.project ?? currentProjectId(), a.photo, a.version),
   },
   // ---- Quality control ----------------------------------------------------
   // The gate reports; it never changes a favorite or deletes a render.

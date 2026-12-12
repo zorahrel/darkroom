@@ -42,7 +42,8 @@
     "kaumat:nuovo": "bun run scripts/kaumat_nuovo.ts --n 1",
     "kaumat:tre": "bun run scripts/kaumat_nuovo.ts --n 3",
     "kaumat:volto": "bun run scripts/kaumat_nuovo.ts --volto --n 3",
-    "copertine": "bun run scripts/copertine.ts"
+    "copertine": "bun run scripts/copertine.ts",
+    "lab": "bun run scripts/lab/cli.ts"
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.3.0",

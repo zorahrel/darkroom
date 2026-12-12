@@ -212,7 +212,7 @@ export const TOOLS: Tool[] = [
     icon: "quality",
     views: ["photo", "storyboard"],
     api: ["POST /api/verify/photos/:id", "POST /api/verify/batch", "GET /api/verify/summary", "GET /api/verify/modes"],
-    mcp: ["check_photo", "verification_summary", "list_failure_modes", "add_failure_mode"],
+    mcp: ["check_photo", "verification_summary", "list_failure_modes", "add_failure_mode", "lab_board", "lab_check", "lab_import_version", "lab_deliver"],
     needs: ["ffmpeg", "moondream"],
     starters: [
       {
