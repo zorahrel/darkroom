@@ -321,6 +321,26 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_annotations_target
      ON annotations(photo_id, version_number, ref_file)`,
+  // Cancello di consegna (bun run lab review/deliver): una versione si mostra ad Attilio solo
+  // dopo una revisione pass di chi NON l'ha prodotta. checklist = JSON, una voce per feedback
+  // numerato del brief della foto, con esito e prova.
+  `CREATE TABLE IF NOT EXISTS version_reviews (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL REFERENCES versions(id) ON DELETE CASCADE,
+    reviewer   TEXT    NOT NULL,
+    author     TEXT    NOT NULL,
+    verdict    TEXT    NOT NULL CHECK (verdict IN ('pass','fail')),
+    checklist  TEXT    NOT NULL,
+    created_at INTEGER NOT NULL,
+    CHECK (reviewer <> author)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_version_reviews_version ON version_reviews(version_id, id DESC)`,
+  // Le versioni uscite da `lab deliver`: e' questa riga che scripts/lab/deliver_guard.py legge.
+  `CREATE TABLE IF NOT EXISTS version_deliveries (
+    version_id   INTEGER PRIMARY KEY REFERENCES versions(id) ON DELETE CASCADE,
+    review_id    INTEGER NOT NULL REFERENCES version_reviews(id),
+    delivered_at INTEGER NOT NULL
+  )`,
   // Le foto che chi lavora ha scelto per il PROSSIMO giro: e' un segno che si mette e si toglie,
   // separato dal ruolo (quello dice a cosa serve una reference, questo dice se oggi la voglio).
   `CREATE TABLE IF NOT EXISTS reference_pick (

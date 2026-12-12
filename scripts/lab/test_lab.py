@@ -1,0 +1,144 @@
+"""Test minimi dei comandi del laboratorio, su immagini sintetiche."""
+import io
+import json
+import sqlite3
+import subprocess
+import sys
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from . import deliver_guard
+from .__main__ import main
+from .check import measure
+from .composite import backdrop, lightwrap
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def _img(tmp, name, arr):
+    p = tmp / name
+    Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8)).save(p)
+    return str(p)
+
+
+@pytest.fixture
+def pair(tmp_path):
+    rng = np.random.default_rng(1)
+    base = np.clip(100 + rng.normal(0, 6, (120, 120, 3)), 0, 255)
+    cand = base.copy()
+    cand[40:80, 40:80] = 100  # ritocco liscio: grana persa
+    return tmp_path, base, cand
+
+
+def run_cli(*args):
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        code = main(list(args))
+    return code, buf.getvalue()
+
+
+def test_board_png(pair):
+    tmp, base, cand = pair
+    out = tmp / "b.png"
+    code, _ = run_cli("board", _img(tmp, "c.png", cand), _img(tmp, "b0.png", base),
+                      "--box", "30,30,90,90", "--scales", "1,2", "--gain", "2", "--highpass", "1", "--out", str(out))
+    assert code == 0
+    im = Image.open(out)
+    assert im.width >= 2 * 120 and im.height > 3 * 2 * 60  # 2 immagini; 3 modi x 2 scale
+
+
+def test_check_flags_outside_and_flat_grain(pair):
+    tmp, base, cand = pair
+    b, c = _img(tmp, "b.png", base), _img(tmp, "c.png", cand)
+    code, out = run_cli("check", b, c, "--zone", "40,40,80,80", "--max-outside", "0")
+    assert code == 0 and json.loads(out)["changed_outside"] == 0
+    code, out = run_cli("check", b, c, "--zone", "40,40,60,60", "--max-outside", "0", "--min-grain-ratio", "0.5")
+    R = json.loads(out)
+    assert code == 1 and R["changed_outside"] > 0 and R["grain_ratio"] < 0.5
+    assert len(R["failures"]) == 2
+
+
+def test_check_counts_added_thin_line():
+    base = np.full((60, 60, 3), 60.0)
+    cand = base.copy()
+    cand[10:50, 30] = 140  # filo chiaro largo 1 px
+    R = measure(base, cand)
+    assert R["thin_lines_added"] >= 30
+
+
+def test_backdrop_and_lightwrap():
+    fg = np.full((50, 50, 3), 40.0)
+    bg = np.full((50, 50, 3), 200.0)
+    a = np.zeros((50, 50))
+    a[10:40, 10:40] = 1
+    comp = backdrop(fg, a, bg)
+    assert comp[0, 0, 0] == 200 and comp[25, 25, 0] == 40
+    lw = lightwrap(fg, a, bg, sigma=3, width=5, gain=1)
+    assert lw[11, 25, 0] > 40 + 5  # il bordo prende luce dal fondo
+    assert lw[25, 25, 0] == 40  # il centro no
+
+
+def test_matte_with_given_alpha(tmp_path):
+    pytest.importorskip("pymatting")
+    img = _img(tmp_path, "i.png", np.full((32, 32, 3), 90.0))
+    al = _img(tmp_path, "a.png", np.full((32, 32), 255.0))
+    code, _ = run_cli("matte", img, "--alpha", al, "--fg-out", str(tmp_path / "f.png"))
+    assert code == 0 and (tmp_path / "f.png").exists()
+
+
+def test_matte_alpha_passthrough(tmp_path):
+    """Senza --fg-out non serve pymatting: l'alpha data viene riscritta uguale."""
+    img = _img(tmp_path, "i.png", np.full((16, 16, 3), 90.0))
+    a = np.zeros((16, 16))
+    a[4:12, 4:12] = 255
+    al = _img(tmp_path, "a.png", a)
+    code, _ = run_cli("matte", img, "--alpha", al, "--alpha-out", str(tmp_path / "o.png"))
+    assert code == 0
+    assert (np.asarray(Image.open(tmp_path / "o.png")) == a).all()
+
+
+# ---- cancello -----------------------------------------------------------
+
+def _project(tmp, delivered_versions):
+    root = tmp / "prj"
+    (root / "data/generations/1").mkdir(parents=True)
+    con = sqlite3.connect(root / "photos.db")
+    con.execute("CREATE TABLE versions (id INTEGER PRIMARY KEY, photo_id TEXT, version_number INTEGER)")
+    con.execute("CREATE TABLE version_deliveries (version_id INTEGER PRIMARY KEY, review_id INTEGER, delivered_at INTEGER)")
+    for i, n in enumerate([1155, 1156, 1157], 1):
+        con.execute("INSERT INTO versions VALUES (?, '1', ?)", (i, n))
+        if n in delivered_versions:
+            con.execute("INSERT INTO version_deliveries VALUES (?, 1, 0)", (i,))
+    con.commit()
+    con.close()
+    reg = tmp / "projects.json"
+    reg.write_text(json.dumps([{"id": "profilo", "root": str(root)}]))
+    return root, reg
+
+
+def _guard(text, reg):
+    p = subprocess.run([sys.executable, str(REPO / "scripts/lab/deliver_guard.py")], input=text,
+                       capture_output=True, text=True, env={"DARKROOM_REGISTRY": str(reg), "PATH": "/usr/bin"})
+    return p.returncode, p.stderr
+
+
+def test_guard_blocks_undelivered_path_and_url(tmp_path):
+    root, reg = _project(tmp_path, {1157})
+    code, err = _guard(f"Ecco la nuova: {root}/data/generations/1/v1156.png", reg)
+    assert code == 2 and "v1156" in err
+    code, _ = _guard(f"![prova]({root}/data/generations/1/v1156.png)", reg)
+    assert code == 2
+    code, err = _guard("guarda http://localhost:3535/p/profilo/photo/1?v=1156", reg)
+    assert code == 2 and "v1156" in err
+
+
+def test_guard_lets_through_delivered_and_plain_text(tmp_path):
+    root, reg = _project(tmp_path, {1157})
+    assert _guard(f"Consegnata: {root}/data/generations/1/v1157.png", reg)[0] == 0
+    assert _guard("http://localhost:3535/p/profilo/photo/1?v=1157", reg)[0] == 0
+    assert _guard("v1156 bocciata dal revisore, rifaccio il collo", reg)[0] == 0
+    assert deliver_guard.check("niente versioni qui") == []

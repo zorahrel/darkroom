@@ -1,0 +1,18 @@
+"""python3 -m scripts.lab <comando>: i comandi in Python (gli altri li serve scripts/lab/cli.ts)."""
+import argparse
+import sys
+
+from . import board, check, composite, matte
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="lab", description="Strumenti condivisi del laboratorio di ritocco")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    for mod in (board, check, matte, composite):
+        mod.add_parser(sub)
+    a = p.parse_args(argv)
+    return a.func(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

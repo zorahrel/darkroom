@@ -1,0 +1,125 @@
+#!/usr/bin/env bun
+/**
+ * `bun run lab <comando>`: porta unica degli strumenti del laboratorio di ritocco.
+ * I comandi d'immagine sono in Python (python3 -m scripts.lab); quelli che toccano il database
+ * (import-version, review, deliver) sono qui, sopra server/lab.ts.
+ */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { parseArgs } from "node:util";
+import { LabError, deliver, importVersion, recordReview } from "../../server/lab.ts";
+
+const REPO = resolve(import.meta.dir, "../..");
+// `bun run` parte dalla radice del repo: i percorsi relativi valgono da dove l'agente l'ha lanciato
+const CWD = process.env.INIT_CWD ?? process.cwd();
+const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop"];
+
+const HELP = `bun run lab <comando> [--help]
+
+Immagini (Python, scripts/lab/):
+  board       tavola di revisione di una zona: 1x/2x/3x, schiarita, passa-alto, accanto alle reference
+  check       barra di un ritocco locale: fuori zona, giuntura, grana, linee sottili. JSON, exit 1 se salta una soglia
+  measure     come check, solo misura
+  matte       alpha BiRefNet (HF Space) + primo piano decontaminato (pymatting)
+  lightwrap   light wrap 2D dal fondo nuovo + composito
+  backdrop    composito soggetto su fondo
+
+Database (versioni e cancello):
+  import-version <project> <photo> <file.png> [--parent N] [--note T] [--recipe R]
+  review <project> <photo> <version> --reviewer X --author Y --verdict pass|fail --checklist file.json
+         checklist: [{"item": 1, "feedback": "...", "status": "ok", "evidence": "..."}], una voce per feedback numerato
+  deliver <project> <photo> <version>   exit 1 se l'ultima revisione non e' pass; altrimenti segna consegnata e stampa il link
+
+Ad Attilio si mostra solo una versione uscita da deliver (scripts/lab/deliver_guard.py lo controlla).`;
+
+function fail(msg: string): never {
+  console.error(msg);
+  process.exit(1);
+}
+
+function num(v: string | undefined, what: string): number {
+  const n = Number(String(v ?? "").replace(/^v/, ""));
+  if (!Number.isInteger(n) || n <= 0) fail(`${what} non valido: ${v}`);
+  return n;
+}
+
+export function main(argv: string[]): number {
+  const [cmd, ...rest] = argv;
+  if (!cmd || cmd === "--help" || cmd === "-h" || cmd === "help") {
+    console.log(HELP);
+    return 0;
+  }
+  if (PY_CMDS.includes(cmd)) {
+    const r = spawnSync("python3", ["-m", "scripts.lab", cmd, ...rest], {
+      cwd: CWD,
+      stdio: "inherit",
+      env: { ...process.env, PYTHONPATH: [REPO, process.env.PYTHONPATH].filter(Boolean).join(":") },
+    });
+    return r.status ?? 1;
+  }
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      help: { type: "boolean", short: "h" },
+      parent: { type: "string" },
+      note: { type: "string" },
+      recipe: { type: "string" },
+      reviewer: { type: "string" },
+      author: { type: "string" },
+      verdict: { type: "string" },
+      checklist: { type: "string" },
+    },
+  });
+  if (values.help) {
+    console.log(HELP);
+    return 0;
+  }
+  try {
+    if (cmd === "import-version") {
+      const [project, photo, file] = positionals;
+      if (!project || !photo || !file) fail("uso: import-version <project> <photo> <file.png> [--parent N] [--note T]");
+      const r = importVersion(project, photo, resolve(CWD, file), {
+        parent: values.parent ? num(values.parent, "--parent") : undefined,
+        note: values.note,
+        recipe: values.recipe,
+      });
+      console.log(JSON.stringify(r));
+      return 0;
+    }
+    if (cmd === "review") {
+      const [project, photo, v] = positionals;
+      if (!project || !photo || !v || !values.checklist) {
+        fail("uso: review <project> <photo> <version> --reviewer X --author Y --verdict pass|fail --checklist file.json");
+      }
+      let checklist: unknown;
+      try {
+        checklist = JSON.parse(readFileSync(resolve(CWD, values.checklist), "utf8"));
+      } catch (e) {
+        fail(`checklist illeggibile: ${(e as Error).message}`);
+      }
+      const r = recordReview(project, photo, num(v, "versione"), {
+        reviewer: values.reviewer ?? "",
+        author: values.author ?? "",
+        verdict: values.verdict ?? "",
+        checklist,
+      });
+      console.log(JSON.stringify({ review: r.id, verdict: values.verdict }));
+      return 0;
+    }
+    if (cmd === "deliver") {
+      const [project, photo, v] = positionals;
+      if (!project || !photo || !v) fail("uso: deliver <project> <photo> <version>");
+      const r = deliver(project, photo, num(v, "versione"));
+      console.log(r.link);
+      return 0;
+    }
+  } catch (e) {
+    if (e instanceof LabError) fail(`rifiutato: ${e.message}`);
+    throw e;
+  }
+  fail(`comando sconosciuto: ${cmd}\n\n${HELP}`);
+}
+
+if (import.meta.main) process.exit(main(process.argv.slice(2)));
