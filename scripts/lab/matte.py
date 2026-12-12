@@ -20,7 +20,17 @@ def birefnet_alpha(image_path, weights="BiRefNet_HR-matting", res="2048x2048"):
         raise SystemExit("gradio_client non si importa: pip install -U 'typer>=0.12'") from e
     c = Client(SPACE, verbose=False)
     gallery, _zip = c.predict([handle_file(image_path)], res, weights, api_name="/batch")
-    return load_alpha(gallery[0]["image"]["path"])
+    return load_alpha(_gallery_path(gallery[0]))
+
+
+def _gallery_path(item):
+    """Il formato della galleria cambia fra versioni di gradio: dict, (path, caption) o path."""
+    if isinstance(item, dict):
+        img = item.get("image", item)
+        return img["path"] if isinstance(img, dict) else img
+    if isinstance(item, (list, tuple)):
+        return _gallery_path(item[0])
+    return item
 
 
 def decontaminate(img, alpha):

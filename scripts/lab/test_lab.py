@@ -167,3 +167,12 @@ def test_matte_gradio_client_imports():
     except ImportError:
         pytest.skip("gradio_client non installato")
     from gradio_client import Client, handle_file  # noqa: F401
+
+
+def test_matte_gallery_formats():
+    """La risposta dello Space cambia forma fra versioni di gradio (12/12: dict -> tupla)."""
+    from .matte import _gallery_path
+    assert _gallery_path({"image": {"path": "a.png"}}) == "a.png"
+    assert _gallery_path({"image": "a.png"}) == "a.png"
+    assert _gallery_path(("a.png", None)) == "a.png"
+    assert _gallery_path("a.png") == "a.png"
