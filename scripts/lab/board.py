@@ -40,7 +40,7 @@ def build_board(images, labels, boxes, scales, gain=None, sigma=None):
                         im = im.resize((im.width * s, im.height * s), Image.NEAREST)
                     t = Image.new("RGB", (im.width, im.height + HEAD), BG)
                     t.paste(im, (0, HEAD))
-                    tag = {"normale": "", "schiarita": f" x{gain:g}", "passa-alto": f" hp s{sigma:g}"}[mode]
+                    tag = "" if mode == "normale" else (f" x{gain:g}" if mode == "schiarita" else f" hp s{sigma:g}")
                     ImageDraw.Draw(t).text((6, 5), f"{lab} {s}x{tag}  {x0},{y0}-{x1},{y1}", fill=(235, 235, 235))
                     tiles.append(t)
                 row = Image.new("RGB", (sum(t.width for t in tiles) + 8 * (len(tiles) - 1), tiles[0].height), BG)
