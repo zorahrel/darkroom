@@ -158,6 +158,20 @@ becomes what the next render is told to avoid. Add your own with
 `POST /api/verify/modes` (or the `add_failure_mode` MCP tool) — a recurring
 complaint becomes a check and a prompt clause instead of a note nobody reads.
 
+## Lab tools
+
+Strumenti condivisi per il ritocco locale (ex script usa-e-getta di `tmp-lab/`). `bun run lab --help` li elenca, ogni comando ha `--help`. Python: numpy, scipy, Pillow (`matte` vuole anche `gradio_client` e `pymatting`).
+
+- `bun run lab board CAND REF... --box x0,y0,x1,y1 [--scales 1,2,3] [--gain K] [--highpass S] --out t.png`: tavola di revisione di una zona.
+- `bun run lab check BASE CAND --zone BOX|mask.png [--max-outside N --max-seam-ratio R --min-grain-ratio G --max-thin-lines L] [--diff-out d.png]`: barra numerica in JSON, exit 1 se salta una soglia (`measure` = solo misura).
+- `bun run lab matte IMG [--alpha a.png] --alpha-out a.png --fg-out f.png`: alpha BiRefNet (HF Space) e primo piano decontaminato.
+- `bun run lab lightwrap|backdrop --fg F --alpha A --bg B --out O`: light wrap 2D dal fondo nuovo, composito.
+- `bun run lab import-version <project> <photo> <file.png> --parent N --note "..."`: registra una versione fatta a mano.
+- `bun run lab review <project> <photo> <v> --reviewer X --author Y --verdict pass|fail --checklist c.json`: revisione di un agente diverso dall'autore, una voce per feedback numerato.
+- `bun run lab deliver <project> <photo> <v>`: consegna solo se l'ultima revisione e' pass; `scripts/lab/deliver_guard.py` (stdin, exit 2) blocca i messaggi che mostrano versioni non consegnate.
+
+MCP: `lab_board`, `lab_check`, `lab_import_version`, `lab_deliver`.
+
 ## Storyboard
 
 A storyboard is an ordinary project whose photos are panels: same versioning, same queue,
