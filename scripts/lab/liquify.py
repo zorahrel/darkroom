@@ -7,6 +7,13 @@ Dentro il soggetto lo spostamento svanisce su --inner-radius px (compressione do
 |spostamento| + --outer-pad px, e si ferma prima del cielo: i pixel chiari dietro (cielo) non si muovono.
 Dove lo sfondo scuro viene stirato perde grana: quella che manca si rimette, misurata, solo li'.
 
+--outer-mode carry: lo sfondo (es. la maglia) non si stira, viaggia rigido col bordo fino a una cucitura per
+riga, scelta (programmazione dinamica) fra --carry-band e --carry-band + --outer-pad px fuori dal bordo nuovo,
+dove l'immagine spostata somiglia di piu' all'originale e sempre oltre il bordo vecchio. Di la' dalla cucitura
+resta l'originale. La trama (sopra sigma --split-sigma) cambia di netto sulla cucitura, le sfumature si
+dissolvono su pochi px: nessun pixel stirato, nessun fantasma di un bordo forte (il cielo) spostato a meta'. --inner-band tiene rigida anche la luce di bordo dentro la pelle, cosi' la
+compressione cade nella pelle piu' interna invece di assottigliare il bordo.
+
 Generalizza tmp-lab/profile-rim/liquify/liquify.py.
 """
 import json
@@ -37,7 +44,7 @@ def _inward(side):
     return 1.0 if side == "left" else -1.0
 
 
-def measure_edge(L, ys, guide_x, side, window=8, rows=2, sigma=1.2, frac=0.3, min_grad=1.5, dark=110.0):
+def measure_edge(L, ys, guide_x, side, window=8, rows=2, sigma=1.2, frac=0.3, min_grad=1.5, dark=110.0, sky=False):
     """Bordo vero per riga: il salto scuro-fuori / chiaro-dentro PIU' ESTERNO entro +-window dalla guida.
 
     Si prende il picco di gradiente piu' esterno che vale almeno `frac` del piu' forte: una luce di bordo
@@ -58,6 +65,14 @@ def measure_edge(L, ys, guide_x, side, window=8, rows=2, sigma=1.2, frac=0.3, mi
         gx = g[xs]
         peaks = [i for i in range(1, len(xs) - 1) if gx[i] >= gx[i - 1] and gx[i] >= gx[i + 1]]
         peaks = [i for i in peaks if gx[i] >= min_grad and p[xs[i] - int(s * 4)] < dark]
+        if not peaks and sky:
+            # cielo dietro (sky=True): il bordo e' il salto pelle scura / cielo chiaro, polarita' opposta
+            gn = -gx
+            cand = [i for i in range(1, len(xs) - 1) if gn[i] >= gn[i - 1] and gn[i] >= gn[i + 1]
+                    and gn[i] >= min_grad and p[xs[i] - int(s * 4)] >= dark]
+            if cand:
+                out[k] = float(xs[max(cand, key=lambda j: gn[j])])
+            continue
         if not peaks:
             continue
         top = max(gx[i] for i in peaks)
@@ -93,19 +108,20 @@ def _despike(raw, tol=3.0):
     return med, clean
 
 
-def plan_stroke(L, side, current, target, max_shift=None, window=8):
+def plan_stroke(L, side, current, target, max_shift=None, window=8, fill_gaps=False):
     """Righe toccate, bordo misurato (liscio), bordo d'arrivo e spostamento per riga."""
     y0, y1 = int(round(max(current[0, 1], target[0, 1]))), int(round(min(current[-1, 1], target[-1, 1])))
     ys = np.arange(y0, y1 + 1)
     guide = np.interp(ys, current[:, 1], current[:, 0])
     tgt = np.interp(ys, target[:, 1], target[:, 0])
-    raw = measure_edge(L, ys, guide, side, window)
+    raw = measure_edge(L, ys, guide, side, window, sky=fill_gaps)
     med, clean = _despike(raw)
     edge = gaussian_filter1d(_fill_nan(np.where(np.isnan(raw), med, clean)), 1.5, mode="nearest")
     s = _inward(side)
     d = tgt - edge
     d = np.where(s * d > 0, d, 0.0)  # solo verso dentro: un bordo gia' oltre il target non si tocca
-    d[np.isnan(raw)] = 0.0  # riga senza bordo su fondo scuro (es. cielo dietro): non si sposta
+    if not fill_gaps:
+        d[np.isnan(raw)] = 0.0  # riga senza bordo su fondo scuro (es. cielo dietro): non si sposta
     if max_shift is not None:
         d = np.clip(d, -max_shift, max_shift)
     d[0] = d[-1] = 0.0  # le estremita' della guida restano ferme
@@ -113,7 +129,85 @@ def plan_stroke(L, side, current, target, max_shift=None, window=8):
     return {"ys": ys, "guide": guide, "raw": raw, "edge": edge, "target": tgt, "d": d}
 
 
-def displacement(L, plan, side, inner_radius=70.0, outer_pad=25.0, sky_lum=120.0, sky_margin=4.0):
+def _inner_kernel(u, inner_radius, inner_band):
+    return np.clip(1 - np.maximum(u - inner_band, 0) / inner_radius, 0, 1)
+
+
+def displacement_carry(L, plan, side, inner_radius=70.0, outer_pad=40.0, carry_band=6.0, inner_band=0.0,
+                       split_sigma=5.0, ramp=5, sky_lum=120.0):
+    """Modo carry. Ritorna (Dc, S, W): Dc spostamento (dentro: compressione nella pelle; fuori: rigido), S = 1 dove
+    la trama e' quella spostata (lato del soggetto rispetto alla cucitura), W = peso delle sfumature spostate
+    (1 -> 0 su +-ramp px intorno alla cucitura). Oltre la cucitura l'immagine resta quella originale.
+    La cucitura per riga (programmazione dinamica) passa dove trama e sfumature spostate somigliano alle
+    originali, e sempre oltre il bordo vecchio: il vecchio contorno non puo' restare come riga."""
+    s = _inward(side)
+    h, w = L.shape
+    ys, d, edge = plan["ys"], plan["d"], plan["edge"]
+    tt = edge + d
+    x = np.arange(w, dtype=float)
+    Dc, S, W = np.zeros((h, w)), np.zeros((h, w)), np.zeros((h, w))
+    low = gaussian_filter(L, split_sigma)
+    H = L - low
+    rows = [k for k in range(len(ys)) if abs(d[k]) >= 0.05]
+    if not rows:
+        return Dc, S, W
+    # finestra della cucitura: da carry_band oltre il bordo nuovo a carry_band + outer_pad
+    near = tt[rows] - s * carry_band
+    lo = np.floor(near - outer_pad if s > 0 else near).astype(int)
+    span = int(np.ceil(outer_pad)) + 1
+    INF = 1e9
+    cost = np.full((len(rows), span), INF)
+    for i, k in enumerate(rows):
+        y = int(ys[k])
+        xs = lo[i] + np.arange(span)
+        ok = (xs >= ramp + 2) & (xs < w - ramp - 2) & (s * (xs - edge[k]) <= -(3 + ramp))
+        hs = np.interp(xs - d[k], x, H[y]); hs_m = np.interp(xs - 1 - d[k], x, H[y])
+        c = np.abs(H[y, np.clip(xs, 0, w - 1)] - hs) + np.abs(H[y, np.clip(xs - 1, 0, w - 1)] - hs_m)
+        # sfumature: la dissolvenza copre +-ramp px, li' spostata e originale devono coincidere
+        lw = np.abs(low[y] - np.interp(x - d[k], x, low[y]))
+        cl = np.convolve(lw, np.ones(2 * ramp + 1), "same")
+        c = c + 0.5 * cl[np.clip(xs, 0, w - 1)]
+        # il tratto di sorgente che viene spostato non deve contenere cielo: un contorno chiaro/scuro diagonale
+        # (la spalla contro il cielo) spostato in orizzontale farebbe un gradino dove incontra l'originale
+        src_far = xs - d[k]
+        ex = int(round(edge[k]))
+        cs = np.maximum.accumulate(L[y, ex::-1]) if s > 0 else np.maximum.accumulate(L[y, ex:])
+        reach = np.clip(np.abs(src_far - ex).astype(int), 0, len(cs) - 1)
+        c = c + np.where(cs[reach] > sky_lum, 1e5, 0.0)
+        cost[i, ok] = c[ok]
+    acc = cost.copy()
+    back = np.zeros_like(cost, dtype=int)
+    for i in range(1, len(rows)):
+        off = lo[i] - lo[i - 1]
+        for j in range(span):
+            best, arg = INF, 0
+            for dj in range(-2, 3):  # la cucitura si sposta di al piu' 2 px fra righe vicine
+                jp = j + off + dj
+                if 0 <= jp < span and acc[i - 1, jp] < best:
+                    best, arg = acc[i - 1, jp], jp
+            acc[i, j] = cost[i, j] + best
+            back[i, j] = arg
+    if not np.isfinite(acc[-1]).any() or acc[-1].min() >= INF:
+        raise ValueError("nessuna cucitura possibile: allarga --outer-pad")
+    seam = np.zeros(len(rows), int)
+    seam[-1] = int(np.argmin(acc[-1]))
+    for i in range(len(rows) - 1, 0, -1):
+        seam[i - 1] = back[i, seam[i]]
+    for i, k in enumerate(rows):
+        y = int(ys[k])
+        u = s * (x - tt[k])  # >0 dentro il soggetto
+        xs = lo[i] + seam[i]
+        v = s * (x - xs)     # >=0 dal lato del soggetto rispetto alla cucitura
+        Dc[y] = d[k] * np.where(u >= 0, _inner_kernel(u, inner_radius, inner_band), np.where(v >= -ramp, 1.0, 0.0))
+        # trama: dissolvenza corta (+-2 px) invece del taglio netto, che lungo la cucitura lascerebbe un filo
+        th = np.clip((v + 2) / 4, 0, 1)
+        S[y] = np.where(u >= 0, 1.0, th * th * (3 - 2 * th)) * (np.abs(Dc[y]) > 1e-6)
+        t = np.clip((v + ramp) / (2 * ramp), 0, 1)
+        W[y] = np.where(u >= 0, 1.0, t * t * (3 - 2 * t)) * (np.abs(Dc[y]) > 1e-6)
+    return Dc, S, W
+
+
+def displacement(L, plan, side, inner_radius=70.0, outer_pad=25.0, sky_lum=120.0, sky_margin=4.0, inner_band=0.0):
     """Campo D (spostamento orizzontale, mappa all'indietro: out(x) = src(x - D))."""
     s = _inward(side)
     h, w = L.shape
@@ -138,9 +232,31 @@ def displacement(L, plan, side, inner_radius=70.0, outer_pad=25.0, sky_lum=120.0
         if abs(d[k]) < 0.05:
             continue
         u = s * (x - tt[k])  # >0 dentro il soggetto
-        kern = np.where(u >= 0, np.clip(1 - u / inner_radius, 0, 1), np.clip(1 + u / Ls[k], 0, 1))
+        kern = np.where(u >= 0, _inner_kernel(u, inner_radius, inner_band), np.clip(1 + u / Ls[k], 0, 1))
         D[int(y)] = d[k] * kern
     return D
+
+
+def _remap(img, D, moved):
+    h, w = D.shape
+    yy, xx = np.mgrid[0:h, 0:w].astype(float)
+    out = img.copy()
+    coords = [yy[moved], xx[moved] - D[moved]]
+    for ch in range(img.shape[2]):
+        out[..., ch][moved] = map_coordinates(img[..., ch], coords, order=3, mode="nearest")
+    return out
+
+
+def warp_carry(src, Dc, S, W, split_sigma=5.0):
+    """Trama: spostata dove S, originale altrove (taglio netto sulla cucitura). Sfumature: dissolvenza W."""
+    moved = (S > 0) | (W > 0)
+    low = np.stack([gaussian_filter(src[..., c], split_sigma) for c in range(src.shape[2])], -1)
+    high = src - low
+    lo_m, hi_m = _remap(low, Dc, moved), _remap(high, Dc, moved)
+    out = src.copy()
+    o = W[..., None] * lo_m + (1 - W[..., None]) * low + S[..., None] * hi_m + (1 - S[..., None]) * high
+    out[moved] = o[moved]
+    return out
 
 
 def warp(src, D, grain="auto", grain_max_lum=40.0, grain_cap=2.0, seed=1132):
@@ -178,19 +294,31 @@ def warp(src, D, grain="auto", grain_max_lum=40.0, grain_cap=2.0, seed=1132):
     return out, int((amp > 0).sum()), kept
 
 
-def liquify(src, strokes, inner_radius=70.0, outer_pad=25.0, max_shift=None, grain="auto", window=8):
+def liquify(src, strokes, inner_radius=70.0, outer_pad=25.0, max_shift=None, grain="auto", window=8,
+            outer_mode="stretch", carry_band=6.0, inner_band=0.0, split_sigma=5.0):
     """strokes: [(side, current Nx2, target Nx2)]. Ritorna (immagine float, report per lato)."""
     L = lum(src)
     D = np.zeros(L.shape)
+    Sm, Wm = np.zeros(L.shape), np.zeros(L.shape)
     plans = []
+    carry = outer_mode == "carry"
     for side, cur, tgt in strokes:
-        plan = plan_stroke(L, side, cur, tgt, max_shift, window)
-        Dk = displacement(L, plan, side, inner_radius, outer_pad)
+        plan = plan_stroke(L, side, cur, tgt, max_shift, window, fill_gaps=carry)
+        if carry:
+            Dk, Sk, Wk = displacement_carry(L, plan, side, inner_radius, outer_pad, carry_band, inner_band, split_sigma)
+            Sm += Sk
+            Wm += Wk
+        else:
+            Dk = displacement(L, plan, side, inner_radius, outer_pad, inner_band=inner_band)
         if np.any((np.abs(D) > 1e-3) & (np.abs(Dk) > 1e-3)):
             raise ValueError("due tratti si sovrappongono: riduci --inner-radius")
         D += Dk
         plans.append((side, plan))
-    out, grain_px, kept = warp(src, D, grain)
+    if carry:
+        out, grain_px, kept = warp_carry(src, D, Sm, Wm, split_sigma), 0, None
+        D = D * Wm  # per il report: lo spostamento che si vede davvero
+    else:
+        out, grain_px, kept = warp(src, D, grain)
     out = np.clip(np.round(out), 0, 255)
     Lo = lum(out)
     report = {"grain_px": grain_px, "grain_kept": None if kept is None else round(kept, 3),
@@ -234,6 +362,12 @@ def add_parser(sub):
     p.add_argument("--outer-pad", type=float, default=25.0, help="px oltre lo spostamento su cui svanisce fuori (25)")
     p.add_argument("--max-shift", type=float, help="tetto allo spostamento per riga, px")
     p.add_argument("--window", type=int, default=8, help="px intorno alla guida in cui cercare il bordo vero (8)")
+    p.add_argument("--outer-mode", choices=["stretch", "carry"], default="stretch",
+                   help="stretch: lo sfondo accanto al bordo si stira; carry: viaggia col bordo, trama mai stirata")
+    p.add_argument("--carry-band", type=float, default=6.0, help="carry: px fuori dal bordo spostati rigidi (6)")
+    p.add_argument("--inner-band", type=float, default=0.0,
+                   help="px dentro il bordo spostati rigidi (luce di bordo intatta), poi --inner-radius (0)")
+    p.add_argument("--split-sigma", type=float, default=5.0, help="carry: sigma fra sfumature e trama (5)")
     p.add_argument("--grain", default="auto", help="grana sullo sfondo stirato: auto (misurata), 0, o ampiezza")
     p.add_argument("--report", help="JSON con il contorno per riga: attuale, target, spostamento, ottenuto")
     p.add_argument("--out", required=True)
@@ -245,7 +379,8 @@ def run(a):
         raise SystemExit("servono tanti --current e --target quanti --side")
     strokes = [(s, parse_points(c), parse_points(t)) for s, c, t in zip(a.side, a.current, a.target)]
     src = load_rgb(a.image)
-    out, rep = liquify(src, strokes, a.inner_radius, a.outer_pad, a.max_shift, a.grain, a.window)
+    out, rep = liquify(src, strokes, a.inner_radius, a.outer_pad, a.max_shift, a.grain, a.window,
+                       a.outer_mode, a.carry_band, a.inner_band, a.split_sigma)
     save_rgb(out, a.out)
     if a.report:
         json.dump(rep, open(a.report, "w"), indent=1)

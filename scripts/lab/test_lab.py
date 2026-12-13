@@ -205,3 +205,32 @@ def test_liquify_moves_edge_onto_target(tmp_path):
     want = np.interp(rows, [30, 50, 60, 70, 90], [50, 49, 48, 49, 50])
     got = measure_edge(b.mean(2), rows, want, "left")
     assert np.abs(got - want).max() < 2.0
+
+
+def test_liquify_carry_keeps_texture_unstretched(tmp_path):
+    # maglia a trama verticale fine a sinistra del bordo: in modo carry la trama viaggia col bordo, non si stira
+    from scipy.ndimage import gaussian_filter
+    rng = np.random.default_rng(5)
+    h, w = 120, 200
+    tex = gaussian_filter(rng.normal(0, 1, (h, w)), (2.0, 0.6))
+    img = np.repeat((20 + 12 * tex / tex.std())[..., None], 3, -1)
+    ys = np.arange(h)
+    edge = 110 - 14 * np.clip(1 - np.abs(ys - 60) / 30, 0, 1)
+    for y in range(h):
+        img[y, int(round(edge[y])):] = 120 + rng.normal(0, 2, (w - int(round(edge[y])), 3))
+    src = _img(tmp_path, "src.png", img)
+    cur, tgt = "110,20 96,60 110,100", "110,20 108,60 110,100"
+
+    def aniso(path):
+        L = np.asarray(Image.open(path)).astype(float).mean(2)
+        r = (L - gaussian_filter(L, 1.0))[50:71, 80:100]
+        return np.abs(np.diff(r, axis=1)).mean() / np.abs(np.diff(r, axis=0)).mean()
+
+    outs = {}
+    for mode in ("stretch", "carry"):
+        outs[mode] = str(tmp_path / f"{mode}.png")
+        code, _ = run_cli("liquify", src, "--side", "left", "--current", cur, "--target", tgt, "--outer-mode", mode,
+                          "--outer-pad", "30", "--grain", "0", "--out", outs[mode])
+        assert code == 0
+    base = aniso(src)
+    assert aniso(outs["carry"]) > 0.9 * base > aniso(outs["stretch"])
