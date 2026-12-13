@@ -176,3 +176,32 @@ def test_matte_gallery_formats():
     assert _gallery_path({"image": "a.png"}) == "a.png"
     assert _gallery_path(("a.png", None)) == "a.png"
     assert _gallery_path("a.png") == "a.png"
+
+
+def test_liquify_moves_edge_onto_target(tmp_path):
+    # soggetto chiaro a destra di x=50 con un rigonfiamento fino a x=38 fra le righe 40 e 80, cielo chiaro in alto
+    from .liquify import measure_edge
+    rng = np.random.default_rng(3)
+    h, w = 120, 160
+    img = np.full((h, w, 3), 8.0) + rng.normal(0, 2, (h, w, 3))
+    ys = np.arange(h)
+    edge = 50 - 12 * np.clip(1 - np.abs(ys - 60) / 20, 0, 1)
+    for y in range(h):
+        x0 = int(round(edge[y]))
+        img[y, x0:] = 120 + rng.normal(0, 2, (w - x0, 3))
+    img[:20, :] = 200
+    src = _img(tmp_path, "src.png", img)
+    out = str(tmp_path / "liq.png")
+    cur = "50,30 44,50 38,60 44,70 50,90"
+    tgt = "50,30 49,50 48,60 49,70 50,90"
+    code, _ = run_cli("liquify", src, "--side", "left", "--current", cur, "--target", tgt, "--out", out)
+    assert code == 0
+    a, b = np.asarray(Image.open(src)).astype(float), np.asarray(Image.open(out)).astype(float)
+    chg = np.abs(a - b).max(-1) > 0
+    yx = np.argwhere(chg)
+    assert yx[:, 0].min() >= 30 and yx[:, 0].max() <= 90  # righe fuori dalla guida intatte
+    assert not chg[:20].any()  # il cielo non si muove
+    rows = np.arange(45, 76)
+    want = np.interp(rows, [30, 50, 60, 70, 90], [50, 49, 48, 49, 50])
+    got = measure_edge(b.mean(2), rows, want, "left")
+    assert np.abs(got - want).max() < 2.0

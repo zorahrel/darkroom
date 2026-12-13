@@ -13,7 +13,7 @@ import { LabError, deliver, importVersion, recordReview } from "../../server/lab
 const REPO = resolve(import.meta.dir, "../..");
 // `bun run` parte dalla radice del repo: i percorsi relativi valgono da dove l'agente l'ha lanciato
 const CWD = process.env.INIT_CWD ?? process.cwd();
-const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region"];
+const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify"];
 
 const HELP = `bun run lab <comando> [--help]
 
@@ -25,6 +25,7 @@ Immagini (Python, scripts/lab/):
   lightwrap   light wrap 2D dal fondo nuovo + composito
   backdrop    composito soggetto su fondo
   edit-region rifà una zona con Qwen-Image-Edit su ComfyUI (PC di casa): box, maschera, prompt, reference
+  liquify     fluidifica un bordo dal contorno attuale al target: warp orizzontale puro, cielo fermo, grana rimessa
 
 Database (versioni e cancello):
   import-version <project> <photo> <file.png> [--parent N] [--note T] [--recipe R]
