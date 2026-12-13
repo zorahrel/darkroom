@@ -200,11 +200,13 @@ def _light_map(row, e, k, wn, d, s, omin=0.3, sigma=3.0, sub=4):
     rigido, nessun tratto sotto omin della sua larghezza). La luce si legge sfocata a `sigma` px: con la luce
     a piena risoluzione cederebbero i fianchi di una cresta e la cresta diventerebbe un filo (misurato sulla
     base del collo della foto profilo: prominenza massima della cresta 53 con sigma 1, 40 con sigma 3).
+    La sfocatura resta dentro la striscia (bordi ripetuti): presa sulla riga intera mescolerebbe il fondo scuro
+    nel filo chiaro sul bordo esterno, che allora cederebbe come un tratto scuro e diventerebbe un filo sottile.
     Ritorna (u d'uscita, spostamento) campionati."""
     w0 = s * (k - e)
     n = max(int(np.ceil(w0)), 2) * sub
     us = np.linspace(0, w0, n + 1)
-    lv = np.interp(e + s * us, np.arange(len(row)), gaussian_filter1d(row, sigma))
+    lv = gaussian_filter1d(np.interp(e + s * us, np.arange(len(row)), row), sigma * n / w0, mode="nearest")
     st = (lv - lv.min()) / max(lv.max() - lv.min(), 1e-6)
     soft = 1 - (st[1:] + st[:-1]) / 2
     seg = np.diff(us)
