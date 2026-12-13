@@ -21,9 +21,11 @@ def backdrop(fg, alpha, bg):
 def lightwrap(fg, alpha, bg, sigma=13.0, width=10.0, gain=0.6):
     """Il fondo sfocato dietro la sagoma entra nel bordo del soggetto (screen), entro `width` px."""
     inside = alpha > 0.5
-    depth = edt(inside)  # distanza dal bordo, dentro
+    depth = edt(inside)  # distanza dal bordo, dentro (0 fuori)
     wrap = np.stack([gaussian_filter(bg[..., c] * (1 - alpha), sigma) for c in range(3)], -1)
-    win = (1 - _smoothstep(depth, 0, width)) * inside
+    # anche i pixel semitrasparenti del bordo (alpha <= 0.5) prendono luce piena: lasciati spenti, fra il fondo
+    # chiaro e l'interno illuminato restavano un filo scuro di 1 px lungo il contorno (revisione 21 profilo)
+    win = (1 - _smoothstep(depth, 0, width)) * (alpha > 0)
     k = np.clip(gain * wrap / 255 * win[..., None], 0, 1)
     lit = 255 * (1 - (1 - fg / 255) * (1 - k))
     return backdrop(lit, alpha, bg)

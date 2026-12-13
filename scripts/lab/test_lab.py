@@ -82,6 +82,17 @@ def test_backdrop_and_lightwrap():
     assert lw[25, 25, 0] == 40  # il centro no
 
 
+def test_lightwrap_no_dark_rim_on_soft_edge():
+    # bordo sfumato e wrap forte su fondo chiaro: il pixel semitrasparente non deve restare piu' scuro dei vicini
+    fg = np.full((40, 40, 3), 80.0)
+    bg = np.full((40, 40, 3), 200.0)
+    a = np.zeros((40, 40))
+    a[:, 20:] = 1
+    a[:, 19] = 0.4
+    lw = lightwrap(fg, a, bg, sigma=6, width=6, gain=2)[20, :, 0]
+    assert lw[19] >= min(lw[18], lw[20])
+
+
 def test_matte_with_given_alpha(tmp_path):
     pytest.importorskip("pymatting")
     img = _img(tmp_path, "i.png", np.full((32, 32, 3), 90.0))
