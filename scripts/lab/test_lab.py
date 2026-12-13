@@ -272,3 +272,33 @@ def test_liquify_inner_target_places_skin_side(tmp_path):
     with pytest.raises(SystemExit):  # lato pelle per un lato che non ha --side
         run_cli("liquify", src, "--side", "left", "--current", cur, "--target", tgt,
                 "--inner-target", "right:120,35 120,85", "--out", str(tmp_path / "bad.png"))
+
+
+def test_heal_vertical_restores_band_with_real_grain(tmp_path):
+    # pelle a 60 con grana; una fascia orizzontale chiara (+30) su tre righe: il modo ~ la riporta ai valori delle
+    # righe vicine, e con @dx,dy la grana dentro e' quella vera presa accanto (stessi pixel, non rumore nuovo)
+    from scipy.ndimage import gaussian_filter
+    rng = np.random.default_rng(11)
+    h, w = 40, 60
+    grain = gaussian_filter(rng.normal(0, 1, (h, w)), 0.7)
+    grain *= 3 / grain.std()
+    img = np.repeat((60 + grain)[..., None], 3, -1)
+    img[19:22, 20:30] += 30
+    src = _img(tmp_path, "src.png", img)
+    out = str(tmp_path / "healed.png")
+    code, _ = run_cli("heal", src, "box:20,19,29,21@15,0,1~1", "--out", out)
+    assert code == 0
+    a = np.asarray(Image.open(out)).astype(float).mean(2)
+    assert abs(a[19:22, 21:29].mean() - 60) < 4  # fascia sparita: da +30 a pochi livelli
+    assert np.abs(a[:15] - np.asarray(Image.open(src)).astype(float).mean(2)[:15]).max() == 0  # fuori zona intatto
+    hp = a - gaussian_filter(a, 1.5)
+    src_hp = (60 + grain) - gaussian_filter(60 + grain, 1.5)
+    inside = hp[19:22, 22:28].ravel()
+    donor = src_hp[19:22, 37:43].ravel()
+    assert np.corrcoef(inside, donor)[0, 1] > 0.6  # la grana e' quella presa accanto
+
+
+def test_heal_soften_needs_grain_source():
+    from .heal import parse_zone
+    with pytest.raises(ValueError):
+        parse_zone("ellipse:10,10,2,2#2", (30, 30))
