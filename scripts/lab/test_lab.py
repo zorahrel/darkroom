@@ -234,3 +234,41 @@ def test_liquify_carry_keeps_texture_unstretched(tmp_path):
         assert code == 0
     base = aniso(src)
     assert aniso(outs["carry"]) > 0.9 * base > aniso(outs["stretch"])
+
+
+def test_liquify_inner_target_places_skin_side(tmp_path):
+    # luce di bordo larga 16 px (sale da 90 a 150, poi la pelle a 30) su un rigonfiamento: il bordo esterno va a
+    # 108, e con --inner-target il lato pelle della luce cade sul suo target invece di viaggiare rigido col bordo
+    from .liquify import measure_edge, measure_light_inner
+    rng = np.random.default_rng(7)
+    h, w = 120, 200
+    img = np.full((h, w, 3), 20.0) + rng.normal(0, 2, (h, w, 3))
+    ys = np.arange(h)
+    edge = 110 - 14 * np.clip(1 - np.abs(ys - 60) / 30, 0, 1)
+    for y in range(h):
+        e = int(round(edge[y]))
+        img[y, e:e + 13] = np.linspace(90, 150, 13)[:, None]
+        img[y, e + 13:e + 16] = 90
+        img[y, e + 16:] = 30 + rng.normal(0, 2, (w - e - 16, 3))
+    src = _img(tmp_path, "src.png", img)
+    cur, tgt, inner = "110,20 96,60 110,100", "110,20 108,60 110,100", "120,35 118,60 120,85"
+    outs = {}
+    for name, extra in (("rigid", ["--inner-band", "8"]), ("inner", ["--inner-target", f"left:{inner}"]),
+                        ("light", ["--inner-target", f"left:{inner}", "--inner-compress", "light"])):
+        outs[name] = str(tmp_path / f"{name}.png")
+        code, _ = run_cli("liquify", src, "--side", "left", "--current", cur, "--target", tgt, "--outer-mode", "carry",
+                          "--outer-pad", "30", *extra, "--out", outs[name])
+        assert code == 0
+    rows = np.arange(52, 69)
+    want_edge = np.interp(rows, [20, 60, 100], [110, 108, 110])
+    want_skin = np.interp(rows, [35, 60, 85], [120, 118, 120])
+    for name in ("inner", "light"):
+        L = np.asarray(Image.open(outs[name])).astype(float).mean(2)
+        got_edge = measure_edge(L, rows, want_edge, "left")
+        assert np.abs(got_edge - want_edge).max() < 2.0
+        assert np.abs(measure_light_inner(L, rows, got_edge, "left") - want_skin).max() < 1.5
+    L = np.asarray(Image.open(outs["rigid"])).astype(float).mean(2)
+    assert measure_light_inner(L, rows, want_edge, "left").min() > want_skin.max() + 2  # senza: luce rigida, piu' dentro
+    with pytest.raises(SystemExit):  # lato pelle per un lato che non ha --side
+        run_cli("liquify", src, "--side", "left", "--current", cur, "--target", tgt,
+                "--inner-target", "right:120,35 120,85", "--out", str(tmp_path / "bad.png"))

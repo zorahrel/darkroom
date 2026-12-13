@@ -14,6 +14,11 @@ resta l'originale. La trama (sopra sigma --split-sigma) cambia di netto sulla cu
 dissolvono su pochi px: nessun pixel stirato, nessun fantasma di un bordo forte (il cielo) spostato a meta'. --inner-band tiene rigida anche la luce di bordo dentro la pelle, cosi' la
 compressione cade nella pelle piu' interna invece di assottigliare il bordo.
 
+--inner-target: secondo contorno, dove deve cadere il lato pelle della luce di bordo. Serve quando il bordo esterno
+si sposta piu' del lato pelle (es. una base che si stringe senza che il collo rientri): la luce fra i due si
+comprime linearmente, la cresta (--inner-band px verso la pelle) resta rigida, poi lo spostamento del lato pelle
+svanisce su --inner-radius.
+
 Generalizza tmp-lab/profile-rim/liquify/liquify.py.
 """
 import json
@@ -88,6 +93,40 @@ def measure_edge(L, ys, guide_x, side, window=8, rows=2, sigma=1.2, frac=0.3, mi
     return out
 
 
+def measure_light_inner(L, ys, edge, side, search=30, rows=1, sigma=1.0, skin=(10, 28), min_contrast=4.0):
+    """Lato pelle della luce di bordo per riga: dal bordo verso dentro il picco della luce entro `search` px;
+    il lato pelle e' dove la luminanza, scendendo dal picco verso dentro, passa la meta' fra il picco e la pelle
+    (mediana fra skin[0] e skin[1] px oltre il picco). Sub-pixel (interpolazione lineare). NaN dove non c'e'
+    una luce piu' chiara della pelle di almeno `min_contrast`."""
+    s = int(_inward(side))
+    h, w = L.shape
+    out = np.full(len(ys), np.nan)
+    for k, y in enumerate(ys):
+        if not np.isfinite(edge[k]):
+            continue
+        y = int(y)
+        p = gaussian_filter1d(L[max(y - rows, 0):min(y + rows + 1, h)].mean(0), sigma)
+        xs = int(round(edge[k])) + s * np.arange(search + 1)
+        xs = xs[(xs >= 1) & (xs < w - 1)]
+        if not xs.size:
+            continue
+        xp = int(xs[int(np.argmax(p[xs]))])
+        a, b = sorted((xp + s * skin[0], xp + s * skin[1]))
+        seg = p[max(a, 0):min(b + 1, w)]
+        if not seg.size:
+            continue
+        sk = float(np.median(seg))
+        if p[xp] - sk < min_contrast:
+            continue
+        thr = sk + 0.5 * (p[xp] - sk)
+        x = xp
+        while 0 < x + s < w - 1 and p[x + s] > thr:
+            x += s
+        v0, v1 = p[x], p[x + s]
+        out[k] = x + s * float(np.clip((v0 - thr) / max(v0 - v1, 1e-6), 0, 1))
+    return out
+
+
 def _fill_nan(v):
     v = v.copy()
     bad = np.isnan(v)
@@ -108,8 +147,14 @@ def _despike(raw, tol=3.0):
     return med, clean
 
 
-def plan_stroke(L, side, current, target, max_shift=None, window=8, fill_gaps=False):
-    """Righe toccate, bordo misurato (liscio), bordo d'arrivo e spostamento per riga."""
+def plan_stroke(L, side, current, target, max_shift=None, window=8, fill_gaps=False, inner_target=None,
+                inner_blend=6, inner_compress="crest"):
+    """Righe toccate, bordo misurato (liscio), bordo d'arrivo e spostamento per riga.
+
+    inner_target (Nx2, opzionale): dove deve cadere il lato pelle della luce di bordo. Si misura il lato pelle
+    attuale (measure_light_inner) e se ne ricava lo spostamento d_in per riga; agli estremi dell'intervallo del
+    target il peso inner_w sfuma a 0 su `inner_blend` righe, cosi' il passaggio al modo senza lato pelle non fa
+    gradini fra righe vicine."""
     y0, y1 = int(round(max(current[0, 1], target[0, 1]))), int(round(min(current[-1, 1], target[-1, 1])))
     ys = np.arange(y0, y1 + 1)
     guide = np.interp(ys, current[:, 1], current[:, 0])
@@ -126,11 +171,98 @@ def plan_stroke(L, side, current, target, max_shift=None, window=8, fill_gaps=Fa
         d = np.clip(d, -max_shift, max_shift)
     d[0] = d[-1] = 0.0  # le estremita' della guida restano ferme
     d = gaussian_filter1d(d, 1.5, mode="constant")
-    return {"ys": ys, "guide": guide, "raw": raw, "edge": edge, "target": tgt, "d": d}
+    plan = {"ys": ys, "guide": guide, "raw": raw, "edge": edge, "target": tgt, "d": d}
+    if inner_target is not None:
+        kraw = measure_light_inner(L, ys, edge, side)
+        if np.isnan(kraw).all():
+            raise ValueError("--inner-target: nessuna luce di bordo trovata dentro il bordo")
+        kmed, kclean = _despike(kraw)
+        inner = gaussian_filter1d(_fill_nan(np.where(np.isnan(kraw), kmed, kclean)), 1.5, mode="nearest")
+        iy0, iy1 = inner_target[0, 1], inner_target[-1, 1]
+        kt = np.interp(ys, inner_target[:, 1], inner_target[:, 0])
+        t = np.clip(np.minimum(ys - iy0, iy1 - ys) / max(inner_blend, 1), 0, 1)
+        wgt = np.where((ys >= iy0) & (ys <= iy1), t * t * (3 - 2 * t), 0.0) * (np.abs(d) >= 0.05)
+        d_in = gaussian_filter1d(kt - inner, 1.5, mode="nearest")
+        wn = s * (inner + d_in - (edge + d))  # larghezza della luce dopo, dal bordo nuovo al lato pelle nuovo
+        bad = (wgt > 0) & (wn < 2)
+        if bad.any():
+            raise ValueError(f"--inner-target a meno di 2 px dal bordo nuovo alle righe {ys[bad].tolist()[:8]}")
+        plan.update(inner_raw=kraw, inner=inner, inner_target=kt, d_in=d_in, inner_w=wgt, inner_wn=wn)
+        if inner_compress == "light":
+            plan["inner_map"] = {int(k): _light_map(L[int(ys[k])], edge[k], inner[k], wn[k], d[k], s)
+                                 for k in np.nonzero(wgt > 0)[0]}
+    return plan
+
+
+def _light_map(row, e, k, wn, d, s, omin=0.3, sigma=3.0, sub=4):
+    """Compressione pesata dalla luce: la striscia sorgente [e, k] (largh. w0) va in wn px d'uscita, e ogni tratto
+    cede spazio in proporzione a quanto e' scuro rispetto al resto della striscia (il piu' chiaro resta quasi
+    rigido, nessun tratto sotto omin della sua larghezza). La luce si legge sfocata a `sigma` px: con la luce
+    a piena risoluzione cederebbero i fianchi di una cresta e la cresta diventerebbe un filo (misurato sulla
+    base del collo della foto profilo: prominenza massima della cresta 53 con sigma 1, 40 con sigma 3).
+    Ritorna (u d'uscita, spostamento) campionati."""
+    w0 = s * (k - e)
+    n = max(int(np.ceil(w0)), 2) * sub
+    us = np.linspace(0, w0, n + 1)
+    lv = np.interp(e + s * us, np.arange(len(row)), gaussian_filter1d(row, sigma))
+    st = (lv - lv.min()) / max(lv.max() - lv.min(), 1e-6)
+    soft = 1 - (st[1:] + st[:-1]) / 2
+    seg = np.diff(us)
+
+    def total(lam):
+        return np.maximum(seg * (1 - lam * soft), seg * omin).sum()
+
+    lo, hi = -5.0, 50.0
+    if total(hi) > wn:  # nemmeno al massimo basta: compressione uniforme
+        o = seg * wn / w0
+    else:
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            lo, hi = (mid, hi) if total(mid) > wn else (lo, mid)
+        o = np.maximum(seg * (1 - hi * soft), seg * omin)
+        o *= wn / o.sum()
+    uo = np.concatenate([[0.0], np.cumsum(o)])
+    return uo, d + s * (uo - us)
 
 
 def _inner_kernel(u, inner_radius, inner_band):
     return np.clip(1 - np.maximum(u - inner_band, 0) / inner_radius, 0, 1)
+
+
+def _inner_disp(u, d, inner_radius, inner_band, d_in=None, wn=None, wgt=0.0, band_map=None):
+    """Spostamento dentro il soggetto, u >= 0 px dal bordo nuovo. Senza lato pelle: rigido per inner_band px,
+    poi svanisce su inner_radius. Con lato pelle (d_in = suo spostamento, wn = sua distanza dal bordo nuovo):
+    la luce fra bordo e lato pelle si comprime linearmente, gli ultimi inner_band px verso la pelle (la cresta)
+    restano rigidi e non si assottigliano (oppure, con band_map, come dice _light_map), poi d_in svanisce su
+    inner_radius. wgt sfuma fra i due modi (la media di due mappe monotone resta monotona)."""
+    base = d * _inner_kernel(u, inner_radius, inner_band)
+    if d_in is None or wgt <= 0:
+        return base
+    if band_map is not None:
+        band = np.interp(u, *band_map)
+    else:
+        b = min(inner_band, 0.5 * wn)
+        band = d + (d_in - d) * np.clip(u / (wn - b), 0, 1)
+    fade = d_in * np.clip(1 - np.maximum(u - wn, 0) / inner_radius, 0, 1)
+    return wgt * np.where(u <= wn, band, fade) + (1 - wgt) * base
+
+
+def _inner_args(plan, k):
+    if "d_in" not in plan or plan["inner_w"][k] <= 0:
+        return {}
+    return {"d_in": plan["d_in"][k], "wn": plan["inner_wn"][k], "wgt": plan["inner_w"][k],
+            "band_map": plan.get("inner_map", {}).get(int(k))}
+
+
+def _check_monotone(D, plan, side):
+    # dentro il soggetto la mappa all'indietro x -> x - D deve restare crescente, o la luce si ripiega su se stessa
+    s = _inward(side)
+    x = np.arange(D.shape[1], dtype=float)
+    for k, y in enumerate(plan["ys"]):
+        inside = s * (x - (plan["edge"][k] + plan["d"][k])) >= 0
+        r = (x - D[int(y)])[inside]
+        if np.any(np.diff(r) <= 0):
+            raise ValueError(f"lato {side}, riga {int(y)}: la luce si ripiega, --inner-target troppo lontano dal bordo")
 
 
 def displacement_carry(L, plan, side, inner_radius=70.0, outer_pad=40.0, carry_band=6.0, inner_band=0.0,
@@ -198,7 +330,8 @@ def displacement_carry(L, plan, side, inner_radius=70.0, outer_pad=40.0, carry_b
         u = s * (x - tt[k])  # >0 dentro il soggetto
         xs = lo[i] + seam[i]
         v = s * (x - xs)     # >=0 dal lato del soggetto rispetto alla cucitura
-        Dc[y] = d[k] * np.where(u >= 0, _inner_kernel(u, inner_radius, inner_band), np.where(v >= -ramp, 1.0, 0.0))
+        Dc[y] = np.where(u >= 0, _inner_disp(u, d[k], inner_radius, inner_band, **_inner_args(plan, k)),
+                         d[k] * np.where(v >= -ramp, 1.0, 0.0))
         # trama: dissolvenza corta (+-2 px) invece del taglio netto, che lungo la cucitura lascerebbe un filo
         th = np.clip((v + 2) / 4, 0, 1)
         S[y] = np.where(u >= 0, 1.0, th * th * (3 - 2 * th)) * (np.abs(Dc[y]) > 1e-6)
@@ -232,8 +365,8 @@ def displacement(L, plan, side, inner_radius=70.0, outer_pad=25.0, sky_lum=120.0
         if abs(d[k]) < 0.05:
             continue
         u = s * (x - tt[k])  # >0 dentro il soggetto
-        kern = np.where(u >= 0, _inner_kernel(u, inner_radius, inner_band), np.clip(1 + u / Ls[k], 0, 1))
-        D[int(y)] = d[k] * kern
+        D[int(y)] = np.where(u >= 0, _inner_disp(u, d[k], inner_radius, inner_band, **_inner_args(plan, k)),
+                             d[k] * np.clip(1 + u / Ls[k], 0, 1))
     return D
 
 
@@ -295,21 +428,26 @@ def warp(src, D, grain="auto", grain_max_lum=40.0, grain_cap=2.0, seed=1132):
 
 
 def liquify(src, strokes, inner_radius=70.0, outer_pad=25.0, max_shift=None, grain="auto", window=8,
-            outer_mode="stretch", carry_band=6.0, inner_band=0.0, split_sigma=5.0):
-    """strokes: [(side, current Nx2, target Nx2)]. Ritorna (immagine float, report per lato)."""
+            outer_mode="stretch", carry_band=6.0, inner_band=0.0, split_sigma=5.0, inner_blend=6, inner_compress="crest"):
+    """strokes: [(side, current Nx2, target Nx2[, inner_target Nx2 o None])]. Ritorna (immagine float, report)."""
     L = lum(src)
     D = np.zeros(L.shape)
     Sm, Wm = np.zeros(L.shape), np.zeros(L.shape)
     plans = []
     carry = outer_mode == "carry"
-    for side, cur, tgt in strokes:
-        plan = plan_stroke(L, side, cur, tgt, max_shift, window, fill_gaps=carry)
+    for stroke in strokes:
+        side, cur, tgt = stroke[:3]
+        inner_tgt = stroke[3] if len(stroke) > 3 else None
+        plan = plan_stroke(L, side, cur, tgt, max_shift, window, fill_gaps=carry, inner_target=inner_tgt,
+                           inner_blend=inner_blend, inner_compress=inner_compress)
         if carry:
             Dk, Sk, Wk = displacement_carry(L, plan, side, inner_radius, outer_pad, carry_band, inner_band, split_sigma)
             Sm += Sk
             Wm += Wk
         else:
             Dk = displacement(L, plan, side, inner_radius, outer_pad, inner_band=inner_band)
+        if "d_in" in plan:
+            _check_monotone(Dk, plan, side)
         if np.any((np.abs(D) > 1e-3) & (np.abs(Dk) > 1e-3)):
             raise ValueError("due tratti si sovrappongono: riduci --inner-radius")
         D += Dk
@@ -332,8 +470,21 @@ def liquify(src, strokes, inner_radius=70.0, outer_pad=25.0, max_shift=None, gra
         steps_c = np.abs(np.diff(got_c))  # solo fra righe vicine entrambe misurate
         steps_c = steps_c[np.isfinite(steps_c)]
         steps = np.abs(np.diff(got[~np.isnan(got)]))
+        extra = {}
+        if "d_in" in p:
+            on = p["inner_w"] > 0
+            got_in = measure_light_inner(Lo, p["ys"], np.where(np.isfinite(got_c), got_c, p["edge"] + p["d"]), side)
+            want = p["inner"] + p["d_in"] * p["inner_w"]
+            err = np.abs(got_in - want)[on & np.isfinite(got_in)]
+            extra = {"inner_rows": [int(p["ys"][on][0]), int(p["ys"][on][-1])],
+                     "max_err_inner": round(float(err.max()), 2) if err.size else None,
+                     "inner_table": [{"y": int(y), "inner": round(float(i), 1), "inner_target": round(float(t), 1),
+                                      "d_in": round(float(di), 1), "w": round(float(ww), 2), "got": round(float(g), 1)}
+                                     for y, i, t, di, ww, g in zip(p["ys"], p["inner"], p["inner_target"], p["d_in"],
+                                                                   p["inner_w"], got_in) if ww > 0]}
         report["sides"].append({
             "side": side,
+            **extra,
             "rows": [int(p["ys"][0]), int(p["ys"][-1])],
             "max_shift": round(float(np.abs(p["d"]).max()), 2),
             "max_err_vs_target": round(float(np.nanmax(np.abs(got - p["target"]))), 2),
@@ -367,6 +518,14 @@ def add_parser(sub):
     p.add_argument("--carry-band", type=float, default=6.0, help="carry: px fuori dal bordo spostati rigidi (6)")
     p.add_argument("--inner-band", type=float, default=0.0,
                    help="px dentro il bordo spostati rigidi (luce di bordo intatta), poi --inner-radius (0)")
+    p.add_argument("--inner-target", action="append", default=[], metavar="SIDE:POINTS",
+                   help="dove deve cadere il lato pelle della luce di bordo, es. left:inner.json: la luce fra bordo "
+                        "e lato pelle si comprime, gli ultimi --inner-band px (la cresta) restano rigidi. Ripetibile")
+    p.add_argument("--inner-blend", type=int, default=6,
+                   help="righe su cui, ai capi di --inner-target, si torna al modo senza lato pelle (6)")
+    p.add_argument("--inner-compress", choices=["crest", "light"], default="crest",
+                   help="con --inner-target: crest = compressione lineare, cresta di --inner-band px rigida; "
+                        "light = ogni tratto della luce cede spazio quanto e' scuro (il chiaro resta rigido)")
     p.add_argument("--split-sigma", type=float, default=5.0, help="carry: sigma fra sfumature e trama (5)")
     p.add_argument("--grain", default="auto", help="grana sullo sfondo stirato: auto (misurata), 0, o ampiezza")
     p.add_argument("--report", help="JSON con il contorno per riga: attuale, target, spostamento, ottenuto")
@@ -377,15 +536,21 @@ def add_parser(sub):
 def run(a):
     if not (len(a.side) == len(a.current) == len(a.target)):
         raise SystemExit("servono tanti --current e --target quanti --side")
-    strokes = [(s, parse_points(c), parse_points(t)) for s, c, t in zip(a.side, a.current, a.target)]
+    inner = {}
+    for spec in a.inner_target:
+        side, _, pts = spec.partition(":")
+        if side not in a.side or not pts:
+            raise SystemExit(f"--inner-target vuole SIDE:POINTS con SIDE fra i --side dati, non {spec!r}")
+        inner[side] = parse_points(pts)
+    strokes = [(s, parse_points(c), parse_points(t), inner.get(s)) for s, c, t in zip(a.side, a.current, a.target)]
     src = load_rgb(a.image)
     out, rep = liquify(src, strokes, a.inner_radius, a.outer_pad, a.max_shift, a.grain, a.window,
-                       a.outer_mode, a.carry_band, a.inner_band, a.split_sigma)
+                       a.outer_mode, a.carry_band, a.inner_band, a.split_sigma, a.inner_blend, a.inner_compress)
     save_rgb(out, a.out)
     if a.report:
         json.dump(rep, open(a.report, "w"), indent=1)
     summary = {"out": a.out, "grain_px": rep["grain_px"], "grain_kept": rep["grain_kept"],
                "max_row_step_of_shift": rep["max_row_step_of_shift"],
-               "sides": [{k: v for k, v in s.items() if k != "table"} for s in rep["sides"]]}
+               "sides": [{k: v for k, v in s.items() if k not in ("table", "inner_table")} for s in rep["sides"]]}
     print(json.dumps(summary))
     return 0

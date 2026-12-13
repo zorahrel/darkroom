@@ -25,7 +25,7 @@ Immagini (Python, scripts/lab/):
   lightwrap   light wrap 2D dal fondo nuovo + composito
   backdrop    composito soggetto su fondo
   edit-region rifà una zona con Qwen-Image-Edit su ComfyUI (PC di casa): box, maschera, prompt, reference
-  liquify     fluidifica un bordo dal contorno attuale al target: warp orizzontale puro; --outer-mode carry: la maglia viaggia col bordo, mai stirata
+  liquify     fluidifica un bordo dal contorno attuale al target: warp orizzontale puro; --outer-mode carry: la maglia viaggia col bordo, mai stirata; --inner-target: anche il lato pelle della luce va dove deve
 
 Database (versioni e cancello):
   import-version <project> <photo> <file.png> [--parent N] [--note T] [--recipe R]
