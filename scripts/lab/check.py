@@ -7,7 +7,7 @@ diff amplificata. Le soglie arrivano da CLI: senza soglie e' una misura (exit 0)
 import argparse
 import json
 import numpy as np
-from scipy.ndimage import binary_dilation, gaussian_filter
+from scipy.ndimage import binary_dilation, gaussian_filter, uniform_filter
 
 from .common import load_rgb, lum, save_rgb, zone_mask
 
@@ -47,6 +47,32 @@ def _thin_lines(L, mask, min_prom=8.0, max_width=3):
         if r - l - 1 <= max_width:
             out.append((int(y), int(x), round(float(prom), 1), int(r - l - 1)))
     return out
+
+
+def _grain_anisotropy(L, chg, allowed, win=(25, 20), sigma=2.0, min_cover=0.8):
+    """Direzione della grana: max su finestre di max(Ey/Ex, Ex/Ey), energia del gradiente
+    del passa-alto (verticale contro orizzontale), solo su pixel cambiati dentro la zona.
+    Ferma la grana strisciata da uno spostamento frazionario per riga. (None, None) se non c'e' abbastanza."""
+    hp = L - gaussian_filter(L, sigma)
+    # solo zone lisce (come grain_ratio): bordi e contenuto nuovo non sono grana
+    smooth = np.hypot(*np.gradient(gaussian_filter(L, 2.5))) < 1.5
+    m = chg & allowed & smooth
+    wy = (m[:-1] & m[1:]).astype(float)[:, :-1]
+    wx = (m[:, :-1] & m[:, 1:]).astype(float)[:-1]
+    dy = (np.diff(hp, axis=0) ** 2)[:, :-1] * wy
+    dx = (np.diff(hp, axis=1) ** 2)[:-1] * wx
+    if dy.shape[0] < win[0] or dy.shape[1] < win[1]:
+        return None, None
+    f = lambda a: uniform_filter(a, win, mode="constant")
+    cov = f(wy)
+    sy, sx = f(dy), f(dx)
+    ok = (cov >= min_cover) & (f(wx) >= min_cover) & (sx > 1e-9) & (sy > 1e-9)
+    if not ok.any():
+        return None, None
+    ratio = np.where(ok, np.maximum(sy / np.maximum(sx, 1e-12), sx / np.maximum(sy, 1e-12)), 0)
+    i = np.unravel_index(int(ratio.argmax()), ratio.shape)
+    y0, x0 = i[0] - win[0] // 2, i[1] - win[1] // 2
+    return round(float(ratio[i]), 3), [int(x0), int(y0), int(x0 + win[1]), int(y0 + win[0])]
 
 
 def measure(base, cand, zone=None, grain_sigma=1.0, ring_px=12):
@@ -89,6 +115,8 @@ def measure(base, cand, zone=None, grain_sigma=1.0, ring_px=12):
     R["thin_lines_base"] = len(tb)
     R["thin_lines_added"] = max(0, len(tc) - len(tb))
     R["thin_examples"] = tc[:12]
+    ga, gat = _grain_anisotropy(Lc, chg, allowed)
+    R["grain_anisotropy"], R["grain_anisotropy_at"] = ga, gat
     return R
 
 
@@ -105,6 +133,9 @@ def failures(R, a):
         out.append(f"grain_ratio {g} > {a.max_grain_ratio}")
     if a.max_thin_lines is not None and R.get("thin_lines_added", 0) > a.max_thin_lines:
         out.append(f"thin_lines_added {R['thin_lines_added']} > {a.max_thin_lines}")
+    ga = R.get("grain_anisotropy")
+    if a.max_grain_anisotropy is not None and ga is not None and ga > a.max_grain_anisotropy:
+        out.append(f"grain_anisotropy {ga} > {a.max_grain_anisotropy} a {R['grain_anisotropy_at']}")
     return out
 
 
@@ -121,6 +152,8 @@ def add_parser(sub):
         p.add_argument("--min-grain-ratio", type=float, help="grana dentro / fuori minima (chiazze lisce)")
         p.add_argument("--max-grain-ratio", type=float, help="grana dentro / fuori massima")
         p.add_argument("--max-thin-lines", type=int, help="linee chiare sottili aggiunte ammesse")
+        p.add_argument("--max-grain-anisotropy", type=float, default=1.3,
+                       help="anisotropia massima della grana nel cambiato, max(Ey/Ex,Ex/Ey) a finestre (default 1.3)")
         p.add_argument("--diff-out", help="PNG della differenza amplificata")
         p.add_argument("--diff-gain", type=float, default=8.0, help="amplificazione della diff (default 8)")
         p.set_defaults(func=run)

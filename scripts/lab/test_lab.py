@@ -313,3 +313,26 @@ def test_heal_soften_needs_grain_source():
     from .heal import parse_zone
     with pytest.raises(ValueError):
         parse_zone("ellipse:10,10,2,2#2", (30, 30))
+
+
+def test_check_flags_grain_smeared_by_fractional_row_shift(tmp_path):
+    # grana isotropa; il ritocco sposta ogni riga di una frazione di px, interpolando: la grana striscia in orizzontale
+    rng = np.random.default_rng(3)
+    base = np.clip(100 + rng.normal(0, 6, (120, 120, 3)), 0, 255)
+    iso = base.copy()
+    iso[30:90, 30:90] = np.clip(100 + rng.normal(0, 6, (60, 60, 3)), 0, 255)  # grana nuova ma isotropa
+    smear = base.copy()
+    xs = np.arange(30, 90)
+    for y in range(30, 90):
+        s = 0.5 + 0.1 * (y % 5)
+        for ch in range(3):
+            row = np.convolve(base[y, :, ch], np.ones(7) / 7, "same")
+            smear[y, 30:90, ch] = np.interp(xs - s, np.arange(120), row)
+    b = _img(tmp_path, "b.png", base)
+    code, out = run_cli("check", b, _img(tmp_path, "i.png", iso), "--zone", "20,20,100,100")
+    R = json.loads(out)
+    assert code == 0 and R["grain_anisotropy"] < 1.3 and R["failures"] == []
+    code, out = run_cli("check", b, _img(tmp_path, "s.png", smear), "--zone", "20,20,100,100")
+    R = json.loads(out)
+    assert code == 1 and R["grain_anisotropy"] > 1.3
+    assert [f.split()[0] for f in R["failures"]] == ["grain_anisotropy"]
