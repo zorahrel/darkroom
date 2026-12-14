@@ -81,6 +81,35 @@ def _grain_anisotropy(L, chg, allowed, Lb=None, win=(25, 20), sigma=2.0, min_cov
     return round(float(ratio[i]), 3), [int(x0), int(y0), int(x0 + win[1]), int(y0 + win[0])]
 
 
+def _slope_grain(Lb, Lc, chg, allowed, ref, sigma=1.0, gmin=1.5, gmax=9.0, win=(14, 10),
+                 min_cover=0.8, base_floor=0.75):
+    """Grana sulle zone in PENDENZA (bordi morbidi, luci che salgono), che grain_ratio e anisotropia
+    escludono perche' non sono piatte. Finestre di 14x10 px dove >= 80% dei pixel sono cambiati, in zona
+    e in pendenza moderata (gradiente a sigma 2,5 fra gmin e gmax, sia in base sia nel candidato: i bordi
+    duri hanno troppa curvatura per dire qualcosa). Il passa-alto a sigma 1 toglie da se' il gradiente
+    locale (una rampa lineare gli passa senza residuo); l'energia residua della finestra, in rms, si
+    divide per la grana delle zone piatte del candidato (`ref`, la stessa di grain_around): 1 = grana come
+    il resto, 0,5 = fascia mezza liscia. Le finestre dove gia' la base era piu' liscia di base_floor*ref
+    non contano (una rampa che era liscia puo' restarlo). Ritorna (peggior rapporto, finestra bbox) o (None, None)."""
+    if not ref or ref <= 0:
+        return None, None
+    grad = lambda L: np.hypot(*np.gradient(gaussian_filter(L, 2.5)))
+    gb, gc = grad(Lb), grad(Lc)
+    band = lambda g: (g >= gmin) & (g < gmax)
+    m = (chg & allowed & band(gb) & band(gc)).astype(float)
+    f = lambda a: uniform_filter(a, win, mode="constant")
+    cov = f(m)
+    ec = f((Lc - gaussian_filter(Lc, sigma)) ** 2 * m)
+    eb = f((Lb - gaussian_filter(Lb, sigma)) ** 2 * m)
+    ok = (cov >= min_cover) & (np.sqrt(np.maximum(eb, 0) / np.maximum(cov, 1e-9)) >= base_floor * ref)
+    if not ok.any():
+        return None, None
+    r = np.where(ok, np.sqrt(np.maximum(ec, 0) / np.maximum(cov, 1e-9)) / ref, np.inf)
+    i = np.unravel_index(int(r.argmin()), r.shape)
+    y0, x0 = i[0] - win[0] // 2, i[1] - win[1] // 2
+    return round(float(r[i]), 3), [int(x0), int(y0), int(x0 + win[1]), int(y0 + win[0])]
+
+
 def measure(base, cand, zone=None, grain_sigma=1.0, ring_px=12):
     if base.shape != cand.shape:
         raise ValueError(f"base {base.shape} e candidato {cand.shape} hanno dimensioni diverse")
@@ -93,6 +122,7 @@ def measure(base, cand, zone=None, grain_sigma=1.0, ring_px=12):
         R["changed_bbox"] = [int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())]
     else:
         R["changed_bbox"] = None
+        R["slope_grain_ratio"] = R["slope_grain_ratio_at"] = None
         return R
     Lb, Lc = lum(base), lum(cand)
     # giuntura: pixel cambiati che toccano un non cambiato, contro l'anello intorno
@@ -123,6 +153,11 @@ def measure(base, cand, zone=None, grain_sigma=1.0, ring_px=12):
     R["thin_examples"] = tc[:12]
     ga, gat = _grain_anisotropy(Lc, chg, allowed, Lb)
     R["grain_anisotropy"], R["grain_anisotropy_at"] = ga, gat
+    ref = R.get("grain_around")
+    if ref is None:  # nessun anello piatto: la grana di riferimento e' quella piatta del candidato in zona
+        flat = allowed & (np.hypot(*np.gradient(gaussian_filter(Lc, 2.5))) < 1.5)
+        ref = float(hp[flat].std()) if flat.sum() > 30 else None
+    R["slope_grain_ratio"], R["slope_grain_ratio_at"] = _slope_grain(Lb, Lc, chg, allowed, ref)
     return R
 
 
@@ -142,6 +177,9 @@ def failures(R, a):
     ga = R.get("grain_anisotropy")
     if a.max_grain_anisotropy is not None and ga is not None and ga > a.max_grain_anisotropy:
         out.append(f"grain_anisotropy {ga} > {a.max_grain_anisotropy} a {R['grain_anisotropy_at']}")
+    sg = R.get("slope_grain_ratio")
+    if a.min_slope_grain_ratio is not None and sg is not None and sg < a.min_slope_grain_ratio:
+        out.append(f"slope_grain_ratio {sg} < {a.min_slope_grain_ratio} a {R['slope_grain_ratio_at']}")
     return out
 
 
@@ -160,6 +198,8 @@ def add_parser(sub):
         p.add_argument("--max-thin-lines", type=int, help="linee chiare sottili aggiunte ammesse")
         p.add_argument("--max-grain-anisotropy", type=float, default=1.3,
                        help="anisotropia massima della grana nel cambiato, max(Ey/Ex,Ex/Ey) a finestre (default 1.3)")
+        p.add_argument("--min-slope-grain-ratio", type=float, default=0.6,
+                       help="grana minima nelle zone in pendenza cambiate, contro la grana piatta del candidato (default 0,6)")
         p.add_argument("--diff-out", help="PNG della differenza amplificata")
         p.add_argument("--diff-gain", type=float, default=8.0, help="amplificazione della diff (default 8)")
         p.set_defaults(func=run)

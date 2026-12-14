@@ -342,3 +342,31 @@ def test_grain_anisotropy_ignores_flattened_patch(pair):
     tmp, base, cand = pair
     R = measure(base, cand, zone=None)
     assert R["grain_anisotropy"] is None or R["grain_anisotropy"] <= 1.3
+
+
+def test_check_slope_grain_flags_smoothed_ramp_only(tmp_path):
+    # una rampa di luce con grana (verde) e la stessa rampa sfocata (rossa): la grana piatta qui non li distingue,
+    # perche' la rampa non e' piatta; li distingue solo slope_grain_ratio
+    from scipy.ndimage import gaussian_filter
+    rng = np.random.default_rng(5)
+    h, w = 140, 200
+    ramp = np.clip((np.arange(w) - 70) * 2.5, 0, 140)[None, :] + 40 + np.zeros((h, 1))
+    base = ramp + rng.normal(0, 6, (h, w))
+    fresh = ramp + rng.normal(0, 6, (h, w))
+    grainy, smooth = base.copy(), base.copy()
+    grainy[30:110, 60:140] = fresh[30:110, 60:140]
+    smooth[30:110, 60:140] = gaussian_filter(base, 3)[30:110, 60:140]
+    to3 = lambda a: np.repeat(a[..., None], 3, axis=2)
+    b = _img(tmp_path, "b.png", to3(base))
+    zone = "50,20,150,120"
+    code, out = run_cli("check", b, _img(tmp_path, "g.png", to3(grainy)), "--zone", zone, "--max-outside", "0")
+    R = json.loads(out)
+    assert code == 0 and R["slope_grain_ratio"] >= 0.6 and R["failures"] == []
+    code, out = run_cli("check", b, _img(tmp_path, "s.png", to3(smooth)), "--zone", zone, "--max-outside", "0")
+    R = json.loads(out)
+    assert code == 1 and R["slope_grain_ratio"] < 0.6
+    assert [f.split()[0] for f in R["failures"]] == ["slope_grain_ratio"]
+    assert 60 <= R["slope_grain_ratio_at"][0] and R["slope_grain_ratio_at"][2] <= 140
+    # identica: nessuna misura, nessun fallimento
+    code, out = run_cli("check", b, b, "--zone", zone)
+    assert code == 0 and json.loads(out)["slope_grain_ratio"] is None
