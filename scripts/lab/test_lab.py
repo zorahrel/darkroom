@@ -326,8 +326,7 @@ def test_check_flags_grain_smeared_by_fractional_row_shift(tmp_path):
     for y in range(30, 90):
         s = 0.5 + 0.1 * (y % 5)
         for ch in range(3):
-            row = np.convolve(base[y, :, ch], np.ones(7) / 7, "same")
-            smear[y, 30:90, ch] = np.interp(xs - s, np.arange(120), row)
+            smear[y, 30:90, ch] = np.interp(xs - s, np.arange(120), base[y, :, ch])
     b = _img(tmp_path, "b.png", base)
     code, out = run_cli("check", b, _img(tmp_path, "i.png", iso), "--zone", "20,20,100,100")
     R = json.loads(out)
@@ -336,3 +335,10 @@ def test_check_flags_grain_smeared_by_fractional_row_shift(tmp_path):
     R = json.loads(out)
     assert code == 1 and R["grain_anisotropy"] > 1.3
     assert [f.split()[0] for f in R["failures"]] == ["grain_anisotropy"]
+
+
+def test_grain_anisotropy_ignores_flattened_patch(pair):
+    # una chiazza resa liscia non ha direzione: la ferma grain_ratio, non l'anisotropia (rumore di bordo)
+    tmp, base, cand = pair
+    R = measure(base, cand, zone=None)
+    assert R["grain_anisotropy"] is None or R["grain_anisotropy"] <= 1.3

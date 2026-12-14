@@ -49,10 +49,12 @@ def _thin_lines(L, mask, min_prom=8.0, max_width=3):
     return out
 
 
-def _grain_anisotropy(L, chg, allowed, win=(25, 20), sigma=2.0, min_cover=0.8):
+def _grain_anisotropy(L, chg, allowed, Lb=None, win=(25, 20), sigma=2.0, min_cover=0.8, min_energy=0.3):
     """Direzione della grana: max su finestre di max(Ey/Ex, Ex/Ey), energia del gradiente
     del passa-alto (verticale contro orizzontale), solo su pixel cambiati dentro la zona.
-    Ferma la grana strisciata da uno spostamento frazionario per riga. (None, None) se non c'e' abbastanza."""
+    Ferma la grana strisciata da uno spostamento frazionario per riga. (None, None) se non c'e' abbastanza.
+    Le finestre dove la grana e' quasi sparita (energia < min_energy della base) non contano:
+    li' il rapporto e' rumore di bordo, e la grana persa la ferma gia' grain_ratio."""
     hp = L - gaussian_filter(L, sigma)
     # solo zone lisce (come grain_ratio): bordi e contenuto nuovo non sono grana
     smooth = np.hypot(*np.gradient(gaussian_filter(L, 2.5))) < 1.5
@@ -67,6 +69,10 @@ def _grain_anisotropy(L, chg, allowed, win=(25, 20), sigma=2.0, min_cover=0.8):
     cov = f(wy)
     sy, sx = f(dy), f(dx)
     ok = (cov >= min_cover) & (f(wx) >= min_cover) & (sx > 1e-9) & (sy > 1e-9)
+    if Lb is not None:
+        hb = Lb - gaussian_filter(Lb, sigma)
+        eb = f((np.diff(hb, axis=0) ** 2)[:, :-1] * wy) + f((np.diff(hb, axis=1) ** 2)[:-1] * wx)
+        ok &= (sy + sx) >= min_energy * eb
     if not ok.any():
         return None, None
     ratio = np.where(ok, np.maximum(sy / np.maximum(sx, 1e-12), sx / np.maximum(sy, 1e-12)), 0)
@@ -115,7 +121,7 @@ def measure(base, cand, zone=None, grain_sigma=1.0, ring_px=12):
     R["thin_lines_base"] = len(tb)
     R["thin_lines_added"] = max(0, len(tc) - len(tb))
     R["thin_examples"] = tc[:12]
-    ga, gat = _grain_anisotropy(Lc, chg, allowed)
+    ga, gat = _grain_anisotropy(Lc, chg, allowed, Lb)
     R["grain_anisotropy"], R["grain_anisotropy_at"] = ga, gat
     return R
 
