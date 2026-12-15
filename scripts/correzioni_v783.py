@@ -33,7 +33,8 @@ V783 = os.path.expanduser("~/Darkroom/projects/profilo/data/generations/1/v783.p
 # la cache dei landmark o reference_pick le contengono ancora. Profilo: JPEG chiamato .png, 1440×2560, senza EXIF.
 NOT_REAL = ("muro-dorato",)
 def is_real(fn): return not any(t in fn for t in NOT_REAL)
-WORK = os.path.join(ROOT, "tmp-lab", "correzioni-v783")
+# CORREZIONI_WORK: cartella di un altro giro (es. tmp-lab/profile-rim/earring-928), stessi nomi dei file dentro
+WORK = os.path.expanduser(os.environ.get("CORREZIONI_WORK", os.path.join(ROOT, "tmp-lab", "correzioni-v783")))
 CACHE = td.cache_path(V783)
 SEG_PY = os.path.join(ROOT, "tmp-lab", "venv-seg", "bin", "python")
 FEATHER = 22  # px: la maschera sale da 0 a 1 in questa fascia, tutta DENTRO la zona
@@ -61,6 +62,58 @@ ZONES = {
     "orecchio-dx": dict(n=8, crop=EAR_R_CROP, box=(1.02, 0.55, 0.95), feather=30,
                         poly=[(858, 626), (908, 614), (948, 638), (966, 720), (964, 812), (912, 834), (840, 812),
                               (822, 750), (830, 700), (852, 670)]),
+    # su v928 (CORREZIONI_BASE): cerchietto destro uguale al sinistro (~27x41 px, filo 4-5), intero sotto il lobo
+    # e davanti alla mascella. Dentro: fondo del lobo (foro), vecchio cerchietto, bordo della mascella fino a x 850;
+    # il neo a (843, 753) resta fuori. Sfumatura corta: lobo e pelle attorno restano quelli di v928.
+    "orecchino-dx-928": dict(n=8, crop=EAR_R_CROP, box=(1.02, 0.6, 0.95), feather=5,
+                             poly=[(852, 682), (868, 674), (884, 670), (900, 672), (910, 682), (916, 700), (916, 728),
+                                   (904, 744), (880, 748), (858, 742), (850, 720)]),
+    # passi a zone da v968 verso la finale (annotazione di Attilio v928-1796510824579, tmp-lab/profile-rim/final-968).
+    # Ritagli 384 px (il modello lavora a 2,7x); holes: ellissi (cx, cy, rx, ry) sempre fuori dalla maschera, gli
+    # orecchini di v968. Z1 orecchio sinistro: contorno, cappuccio bianco in cima, macchie chiare sul lobo
+    "orecchio-sx-968": dict(n=1, crop=(170, 400, 554, 784), box=(-1.02, 0.4, 0.95), feather=8,
+                            poly=[(320, 498), (350, 488), (378, 494), (393, 512), (394, 560), (392, 610), (395, 650),
+                                  (394, 676), (372, 682), (366, 700), (348, 700), (336, 670), (326, 620), (318, 560)],
+                            holes=[(390, 708, 20, 29)]),
+    # Z2 fascia di controluce sulla mascella sinistra, fra orecchio e guancia: via i brillantini, luce tenuta
+    "mascella-sx-968": dict(n=2, crop=(240, 470, 624, 854), box=(-0.8, 0.6, 0.95), feather=8,
+                            poly=[(398, 598), (425, 596), (442, 625), (450, 690), (450, 760), (430, 775), (405, 765),
+                                  (398, 720), (396, 650)],
+                            holes=[(390, 708, 20, 29)]),
+    # Z3 orecchio destro: pasta pallida fuori dal bordo, chiazze sul lobo; l'orecchino di v968 resta fuori
+    "orecchio-dx-968": dict(n=3, crop=(740, 430, 1124, 814), box=(1.02, 0.4, 0.95), feather=8,
+                            poly=[(878, 500), (905, 492), (932, 496), (952, 518), (956, 580), (950, 640), (936, 676),
+                                  (912, 692), (896, 686), (884, 650), (880, 600), (876, 540)],
+                            holes=[(885, 706, 19, 28)]),
+    # Z4 contorno della guancia destra all'altezza dell'orecchino (tacca a forbice); neo a (843, 753) fuori. In basso la
+    # maschera si allarga a sinistra: il contorno lì è a x 860, e una sfumatura sopra il bordo lascerebbe due bordi
+    "guancia-dx-968": dict(n=4, crop=(690, 510, 1074, 894), box=(1.0, 0.7, 0.95), feather=6,
+                           poly=[(862, 600), (884, 600), (888, 650), (890, 700), (892, 760), (880, 820), (832, 820),
+                                 (842, 782), (857, 752), (860, 700), (860, 650)],
+                           # qui l'ovale è quello del cerchietto (x 873-898, y 683-726) più 2 px: il bordo della
+                           # mascella sotto l'orecchino (x 873, y 727-770) è proprio la tacca da rifare
+                           holes=[(886, 705, 14, 23)], hole_feather=2),
+    # Z5 attacco del collo a sinistra (bozzo lucido, stacco col colletto) e il fianco basso del collo più esile; il profilo
+    # alto della spalla (x < 400, y < 945) resta fuori: il modello lo sposta di qualche pixel e al bordo restava uno scalino
+    "collo-sx-968": dict(n=5, crop=(200, 790, 584, 1174), box=(-0.9, 1.6, 1.0), feather=10,
+                         poly=[(412, 896), (440, 896), (462, 915), (470, 960), (468, 1030), (440, 1048), (405, 1034),
+                               (388, 990), (396, 952)]),
+    # Z6, Z7 spalle: fascia da 16 px sopra a 50 sotto il contorno della maglia di v968 (scansione per colonne),
+    # fino al bordo del fotogramma
+    "spalla-sx-968": dict(n=6, crop=(0, 742, 512, 1254), box=(-1.8, 2.2, 1.6), feather=10, poly=None,
+                          band=[(-4, 1137), (0, 1134), (20, 1125), (40, 1113), (60, 1104), (80, 1094), (100, 1084),
+                                (120, 1070), (140, 1063), (160, 1056), (180, 1048), (200, 1037), (220, 1030), (240, 1019),
+                                (260, 1008), (280, 1000), (300, 990), (320, 984), (340, 969), (360, 950), (380, 935),
+                                (400, 926), (410, 923)]),
+    "spalla-dx-968": dict(n=7, crop=(742, 742, 1254, 1254), box=(1.8, 2.2, 1.6), feather=10, poly=None,
+                          band=[(872, 919), (880, 923), (900, 937), (920, 949), (940, 959), (960, 967), (980, 975),
+                                (1000, 983), (1020, 992), (1040, 999), (1060, 1007), (1080, 1015), (1100, 1023),
+                                (1120, 1031), (1140, 1040), (1160, 1049), (1180, 1057), (1200, 1067), (1220, 1076),
+                                (1240, 1087), (1258, 1097)]),
+    # fianco basso destro del collo più esile (8-15 px), sotto la mandibola invariato
+    "collo-dx-968": dict(n=8, crop=(680, 760, 1064, 1144), box=(0.9, 1.6, 1.0), feather=10,
+                         poly=[(842, 902), (872, 904), (890, 935), (894, 1000), (882, 1042), (850, 1044), (834, 990),
+                               (836, 930)]),
     # giro 1, scartato da Attilio: aveva abbassato lo scollo
     "collo": dict(n=7, crop=(250, 654, 1050, 1254), box=(0.0, 1.69, 2.2), poly=None),
     # giro 2: solo i fianchi del collo, sopra la linea del colletto di v783
@@ -163,7 +216,7 @@ def face_polys(z):
         out.append([(int(x), int(y)) for x, y in zip(xs, top)] + [(int(x), int(y)) for x, y in zip(xs[::-1], bot[::-1])])
     return out
 
-def hard_mask(z, shape=(1254, 1254)):
+def hard_mask(z, shape=(1254, 1254), no_holes=False):
     """255 dove la zona può cambiare, 0 altrove (esatto: fuori da qui i pixel restano quelli di v783)."""
     hard = np.zeros(shape, np.uint8)
     if z == "iridi":
@@ -180,7 +233,14 @@ def hard_mask(z, shape=(1254, 1254)):
         # il fondo dell'orecchino destro scende fino a y 727 a x 874-890, a ridosso del neo: resta fuori
         if z == "nei": hard[:736, 860:910] = 0
         return hard
-    if ZONES[z]["poly"]: cv2.fillPoly(hard, [np.array(ZONES[z]["poly"], np.int32)], 255); return hard
+    if ZONES[z].get("band"):
+        # fascia attorno a un contorno (x, y): da 16 px sopra a 50 sotto
+        b = ZONES[z]["band"]
+        cv2.fillPoly(hard, [np.array([(x, y - 16) for x, y in b] + [(x, y + 50) for x, y in b[::-1]], np.int32)], 255)
+    if ZONES[z]["poly"]: cv2.fillPoly(hard, [np.array(ZONES[z]["poly"], np.int32)], 255)
+    if not no_holes:
+        for cx, cy, rx, ry in ZONES[z].get("holes", []): cv2.ellipse(hard, (cx, cy), (rx, ry), 0, 0, 360, 0, -1)
+    if ZONES[z]["poly"] or ZONES[z].get("band"): return hard
     cv2.fillPoly(hard, [np.array(neck_poly(6 if z == "collo-fianchi" else 14), np.int32)], 255)
     if z in ("collo-lati", "collo-fianchi", "collo-apertura"):
         bands, extra = {"collo-lati": (NECK_BANDS, 8), "collo-fianchi": (NECK_BANDS_WIDE, 20),
@@ -211,8 +271,22 @@ def alpha(z, shape=(1254, 1254)):
     er = cv2.erode(pad, k).astype(np.float32) / 255
     a = cv2.GaussianBlur(er, (0, 0), FEATHER / 3.2)[FEATHER:-FEATHER, FEATHER:-FEATHER]
     a = np.clip((a - 0.02) / 0.96, 0, 1)
+    hf = ZONES[z].get("hole_feather")
+    if hf:
+        # attorno ai buchi (gli orecchini) la sfumatura è corta: con quella del poligono resterebbe accanto al
+        # cerchietto una striscia del bordo vecchio, proprio dove il modello lo ha spostato
+        a = alpha_outer(z, shape) * np.clip(cv2.distanceTransform(hard, cv2.DIST_L2, 5) / hf, 0, 1)
     a[hard == 0] = 0
     return a
+
+def alpha_outer(z, shape):
+    """La sfumatura del solo contorno esterno (buchi esclusi), come in alpha."""
+    FEATHER = ZONES[z].get("feather", globals()["FEATHER"])
+    hard = hard_mask(z, shape, no_holes=True)
+    pad = cv2.copyMakeBorder(hard, FEATHER, FEATHER, FEATHER, FEATHER, cv2.BORDER_REPLICATE)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (FEATHER + 1, FEATHER + 1))
+    a = cv2.GaussianBlur(cv2.erode(pad, k).astype(np.float32) / 255, (0, 0), FEATHER / 3.2)[FEATHER:-FEATHER, FEATHER:-FEATHER]
+    return np.clip((a - 0.02) / 0.96, 0, 1)
 
 def load_ctx(gen=None, cache_file=None):
     """Ctx di tavole_differenza senza le foto che non sono di Attilio (NOT_REAL): RA, R e le statistiche

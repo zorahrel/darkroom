@@ -30,7 +30,7 @@ PICK_DB = f"{P}/photos.db"
 
 # Generate con AI anche se stavano fra le evidenziate: tutte le muro-dorato, per nome (Attilio, 2026-12-03).
 # Il filtro sta qui e non nella tabella perché ogni cache, elenco a mano e scheda passa da is_own().
-NOT_OWN = re.compile(r"^io-muro-dorato-")
+NOT_OWN = re.compile(r"^io-(?:muro-dorato-|libreria-5\.jpg$)")
 # Stesso profilo delle muro-dorato (PNG senza EXIF della fotocamera): fuori finché Attilio non conferma.
 # felpa-mano-0, stessa seduta, ha l'EXIF dell'iPhone 14; la -1 no.
 SUSPECT = {"io-felpa-mano-1.png"}

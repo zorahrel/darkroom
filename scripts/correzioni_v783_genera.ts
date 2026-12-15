@@ -19,13 +19,16 @@ const arg = (k: string) => {
   const i = process.argv.indexOf(k);
   return i > 0 ? process.argv[i + 1] : undefined;
 };
-const WORK = join(import.meta.dir, "..", "tmp-lab", "correzioni-v783");
+// CORREZIONI_WORK: la cartella di un altro giro, come in correzioni_v783.py
+const WORK = process.env.CORREZIONI_WORK ?? join(import.meta.dir, "..", "tmp-lab", "correzioni-v783");
 const ZONE = arg("--zone");
 const TAG = arg("--tag") ?? "a";
 const MODEL = arg("--model") ?? "nano_banana_2";
 const ASPECT: Record<string, string> = {
-  "orecchino-sx": "1:1", "lobo-dx": "1:1", "orecchino-dx": "1:1", "orecchio-dx": "1:1", collo: "4:3", "collo-lati": "4:3",
+  "orecchino-sx": "1:1", "lobo-dx": "1:1", "orecchino-dx-928": "1:1", "orecchino-dx": "1:1", "orecchio-dx": "1:1", collo: "4:3", "collo-lati": "4:3",
   "huggie-dx": "1:1", "huggie-sx": "1:1", "collo-fianchi": "4:3", "collo-apertura": "4:3",
+  "orecchio-sx-968": "1:1", "mascella-sx-968": "1:1", "orecchio-dx-968": "1:1", "guancia-dx-968": "1:1",
+  "collo-sx-968": "1:1", "spalla-sx-968": "1:1", "spalla-dx-968": "1:1", "collo-dx-968": "1:1",
   "collo-scollo": "4:3", sopracciglia: "3:2", occhi: "3:2", iridi: "3:2", nei: "4:3",
 };
 if (!ZONE || !(ZONE in ASPECT)) throw new Error(`--zone fra ${Object.keys(ASPECT).join(", ")}`);

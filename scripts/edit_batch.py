@@ -1086,6 +1086,13 @@ async def generate_only(prompt: str, output: Path, refs=None):
             gen_timeout = int(os.environ.get("GEN_TIMEOUT_S", "540"))
             src_url = await wait_image_generated(cdp, timeout_s=gen_timeout, baseline_srcs=baseline)
             await download_image(cdp, src_url, output)
+            # Stesso controllo di single_shot: il 05/12 (profilo, job 1082) e' stato
+            # salvato come render il foglio allegato io-viso-4in1, correlazione 0,99998
+            # contro 0,04-0,06 dei render veri. Meglio un job fallito che una versione falsa.
+            for allegato in ref_paths:
+                if looks_like_same_scene(allegato, str(output)) > float(os.environ.get("SCENE_ECHO_CORR", "0.985")):
+                    output.unlink(missing_ok=True)
+                    raise RuntimeError("downloaded one of the attached references instead of the render")
             # Come in single_shot: senza questa riga ogni generazione da zero
             # finiva con model=null e non si poteva dire quale modello l'avesse fatta.
             single_shot.ultimo_modello = await modello_effettivo(cdp)
