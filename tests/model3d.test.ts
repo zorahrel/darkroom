@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app } from "../server/app.ts";
 import { db } from "../server/db.ts";
-import { model3dFor, similarity, type FacePoints, type Pt } from "../server/model3d.ts";
+import { findModel, model3dFor, similarity, type FacePoints, type Pt } from "../server/model3d.ts";
 import { currentProjectId, dirs, refsDir } from "../server/project.ts";
 import { importVersion } from "../server/lab.ts";
 
@@ -15,6 +15,7 @@ afterAll(() => {
   rmSync(join(refsDir(), MODEL), { force: true });
   rmSync(join(refsDir(), "3d-prova.splat"), { force: true });
   rmSync(join(refsDir(), "3d-prova-landmarks.json"), { force: true });
+  rmSync(join(refsDir(), "3d-prova-vecchio-frontale.png"), { force: true });
   rmSync(join(dirs().DATA_DIR, "model3d", PHOTO), { recursive: true, force: true });
 });
 
@@ -29,6 +30,22 @@ describe("similarity", () => {
     expect(t.b).toBeCloseTo(b, 9);
     expect(t.tx).toBeCloseTo(tx, 6);
     expect(t.ty).toBeCloseTo(ty, 6);
+  });
+});
+
+describe("findModel", () => {
+  test("predefinito il modello piu' recente, un nome sceglie quello", async () => {
+    mkdirSync(refsDir(), { recursive: true });
+    const old = join(refsDir(), "3d-prova-vecchio-frontale.png");
+    writeFileSync(old, "png finto");
+    writeFileSync(join(refsDir(), MODEL), "png finto");
+    utimesSync(old, new Date(1000), new Date(1000));
+    expect(findModel()).toBe(MODEL);
+    expect(findModel("prova-vecchio")).toBe("3d-prova-vecchio-frontale.png");
+    expect(findModel("manca")).toBeNull();
+    expect((await app.request(`/api/model3d?photo_id=${PHOTO}&version=1&model=../x`)).status).toBe(400);
+    rmSync(old, { force: true });
+    rmSync(join(refsDir(), MODEL), { force: true });
   });
 });
 

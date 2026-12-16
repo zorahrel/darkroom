@@ -13,7 +13,7 @@ import { LabError, annotateVersion, deliver, importVersion, parseMarkArg, record
 const REPO = resolve(import.meta.dir, "../..");
 // `bun run` parte dalla radice del repo: i percorsi relativi valgono da dove l'agente l'ha lanciato
 const CWD = process.env.INIT_CWD ?? process.cwd();
-const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify", "heal"];
+const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify", "heal", "head3d"];
 
 const HELP = `bun run lab <comando> [--help]
 
@@ -26,6 +26,7 @@ Immagini (Python, scripts/lab/):
   backdrop    composito soggetto su fondo
   edit-region rifà una zona con Qwen-Image-Edit su ComfyUI (PC di casa): box, maschera, prompt, reference
   liquify     fluidifica un bordo dal contorno attuale al target: warp orizzontale puro; --outer-mode carry: la maglia viaggia col bordo, mai stirata; --inner-target: anche il lato pelle della luce va dove deve
+  head3d      modello 3D della testa da una scansione refs/scan-* del telefono: maschere, pose dai punti del viso, gaussian splat sul PC, installato nei refs
   heal        pennello correttivo su piccole zone: basse frequenze rifatte (armonica, ~ verticale, # sfoca), grana vera del posto o presa accanto (@dx,dy)
 
 Database (versioni e cancello):
@@ -56,7 +57,8 @@ export function main(argv: string[]): number {
     return 0;
   }
   if (PY_CMDS.includes(cmd)) {
-    const r = spawnSync("python3", ["-m", "scripts.lab", cmd, ...rest], {
+    // DARKROOM_LAB_PY: il python con numpy/scipy, se non e' il python3 del PATH
+    const r = spawnSync(process.env.DARKROOM_LAB_PY ?? "python3", ["-m", "scripts.lab", cmd, ...rest], {
       cwd: CWD,
       stdio: "inherit",
       env: { ...process.env, PYTHONPATH: [REPO, process.env.PYTHONPATH].filter(Boolean).join(":") },

@@ -44,11 +44,15 @@ export function similarity(src: Pt[], dst: Pt[]): Similarity {
 
 const facePts = (f: FacePoints): Pt[] => [f.eye_l, f.eye_r, f.chin];
 
-/** Il render del modello nei refs del progetto corrente, se c'e'. */
-export function findModel(): string | null {
+/** Il render del modello nei refs del progetto corrente, se c'e'. Con `name` quello
+ *  (`3d-<name>-frontale.png`), altrimenti il piu' recente: un modello nuovo (`bun run lab head3d`)
+ *  diventa il predefinito appena installato, senza togliere i vecchi. */
+export function findModel(name?: string): string | null {
   const dir = refsDir();
   if (!existsSync(dir)) return null;
-  return readdirSync(dir).filter((n) => MODEL_RE.test(n)).sort()[0] ?? null;
+  const all = readdirSync(dir).filter((n) => MODEL_RE.test(n));
+  if (name) return all.find((n) => n === `3d-${name}-frontale.png`) ?? null;
+  return all.map((n) => [n, statSync(join(dir, n)).mtimeMs] as const).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
 }
 
 /** Posa e focale della foto contro i 478 punti 3D del modello (scripts/face_pose.py). */
@@ -98,9 +102,9 @@ export type Model3d =
 export function model3dFor(
   photoId: string,
   version: number,
-  opts: { align: boolean; detect?: typeof detectFaces; pose?: typeof estimatePose },
+  opts: { align: boolean; model?: string; detect?: typeof detectFaces; pose?: typeof estimatePose },
 ): Model3d {
-  const file = findModel();
+  const file = findModel(opts.model);
   if (!file) return { available: false };
   const comp = companions(file);
   const base = {
