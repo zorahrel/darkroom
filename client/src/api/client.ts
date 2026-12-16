@@ -5,6 +5,7 @@ import type {
   Clip,
   Annotation,
   AnnotationTarget,
+  Model3dInfo,
   VideoShot,
   VideoAct,
   VideoHeld,
@@ -588,6 +589,10 @@ export const api = {
       "ref_file" in t
         ? `/api/annotations?ref=${encodeURIComponent(t.ref_file)}`
         : `/api/annotations?photo_id=${encodeURIComponent(t.photo_id)}&version=${t.version_number}`,
+    ),
+  model3d: (photoId: string, version: number, align: boolean) =>
+    jsonFetch<Model3dInfo>(
+      `/api/model3d?photo_id=${encodeURIComponent(photoId)}&version=${version}${align ? "&align=1" : ""}`,
     ),
   saveAnnotation: (t: AnnotationTarget, png: string, note: string) =>
     jsonFetch<{ annotation: Annotation }>("/api/annotations", {

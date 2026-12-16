@@ -828,3 +828,16 @@ export type ClipJob = {
 };
 
 export type Branches = { nodes: BranchNode[]; finals: string[] };
+
+/** Il modello 3D posato su una versione (GET /api/model3d). transform: pixel del render -> pixel della versione. */
+export type Model3dInfo =
+  | { available: false; file?: undefined; url?: undefined; transform?: undefined; version?: undefined; model?: undefined; error?: undefined }
+  | {
+      available: true;
+      file: string;
+      url: string;
+      transform?: { a: number; b: number; tx: number; ty: number };
+      version?: { w: number; h: number };
+      model?: { w: number; h: number };
+      error?: string;
+    };

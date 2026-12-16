@@ -4,6 +4,7 @@ import { AnnotationLayer } from "../AnnotationLayer";
 import { FullscreenView } from "./FullscreenView";
 import { ZoomStage } from "./ZoomStage";
 import { DefectList, DefectOverlay, useAgentMarks } from "./DefectMarks";
+import { Model3dControls, Model3dOverlay, NO_ADJUST, useModel3d, type Model3dAdjust } from "./Model3dOverlay";
 import { DESTINATIONS, IgAvatarPreview, IgProfilePreview, type Destination } from "./DestinationPreview";
 import type { Ingresso } from "../../api/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -474,6 +475,25 @@ export function PhotoPipeline({
   const [activeDefect, setActiveDefect] = useState<number | null>(null);
   const defectsOn = !!agentMarks && showDefects && !dest && !annotating && !fullscreen;
 
+  // Modello 3D di Attilio in trasparenza sopra la versione (`?modello=1` lo apre gia' acceso).
+  const [model3dOn, setModel3dOn] = useState(
+    () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("modello") === "1",
+  );
+  const [modelOpacity, setModelOpacity] = useState(0.5);
+  const [modelAdjust, setModelAdjust] = useState<Model3dAdjust>(NO_ADJUST);
+  const [modelEditing, setModelEditing] = useState(false);
+  const model3d = useModel3d(photoId, versionNumber ?? null, model3dOn);
+  useEffect(() => {
+    setModelAdjust(NO_ADJUST);
+    setModelEditing(false);
+  }, [photoId, versionNumber]);
+  const modelInfo = model3d.info;
+  const modelReady =
+    model3dOn && !dest && !annotating && !fullscreen && modelInfo?.available && modelInfo.transform && modelInfo.version && modelInfo.model
+      ? { ...modelInfo, transform: modelInfo.transform, version: modelInfo.version, model: modelInfo.model }
+      : null;
+  const modelStatus = model3d.loading ? "allineo il modello sul viso…" : modelInfo?.error ?? null;
+
   if (!hasVersion) {
     return (
       <div className="text-sm text-neutral-400">
@@ -497,8 +517,24 @@ export function PhotoPipeline({
         onHold={setCompare}
         title="Tieni premuto per l'originale (senza grade) · doppio clic, Ctrl+rotella o pizzico per zoomare"
         overlay={
-          defectsOn && agentMarks.size
-            ? (box) => <DefectOverlay marks={agentMarks.marks} size={agentMarks.size!} box={box} active={activeDefect} />
+          modelReady || (defectsOn && agentMarks.size)
+            ? (box) => (
+                <>
+                  {modelReady && (
+                    <Model3dOverlay
+                      info={modelReady}
+                      box={box}
+                      opacity={modelOpacity}
+                      adjust={modelAdjust}
+                      editing={modelEditing}
+                      onAdjust={setModelAdjust}
+                    />
+                  )}
+                  {defectsOn && agentMarks.size && (
+                    <DefectOverlay marks={agentMarks.marks} size={agentMarks.size} box={box} active={activeDefect} />
+                  )}
+                </>
+              )
             : undefined
         }
       >
@@ -540,6 +576,23 @@ export function PhotoPipeline({
                 {dest === d.id ? `✓ ${d.label}` : d.label}
               </button>
             ))}
+            {modelInfo?.available && (
+              <button
+                type="button"
+                aria-pressed={model3dOn}
+                data-testid="model3d-toggle"
+                title="Il tuo modello 3D scannerizzato sopra la versione, in trasparenza"
+                onClick={() => setModel3dOn((v) => !v)}
+                className={
+                  "h-8 px-2.5 sm:px-3 rounded border text-xs whitespace-nowrap " +
+                  (model3dOn
+                    ? "border-sky-400 bg-sky-500/20 text-sky-100"
+                    : "border-neutral-500 bg-neutral-950/85 text-neutral-100 hover:border-neutral-200")
+                }
+              >
+                {model3dOn ? "✓ " : ""}Modello 3D
+              </button>
+            )}
             {agentMarks && (
               <button
                 type="button"
@@ -572,6 +625,17 @@ export function PhotoPipeline({
               annota{annotationCount > 0 ? ` · ${annotationCount}` : ""}
             </button>
           </div>
+        )}
+        {model3dOn && modelInfo?.available && !dest && !annotating && !fullscreen && (
+          <Model3dControls
+            opacity={modelOpacity}
+            onOpacity={setModelOpacity}
+            editing={modelEditing}
+            onEditing={setModelEditing}
+            adjust={modelAdjust}
+            onAdjust={setModelAdjust}
+            status={modelStatus}
+          />
         )}
         {fullscreen && versionNumber != null && (
           <FullscreenView
