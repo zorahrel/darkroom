@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { api } from "../../api/client";
 import type { Model3dInfo } from "../../api/types";
 import type { OverlayBox } from "./ZoomStage";
@@ -11,7 +11,12 @@ import { pq } from "../../api/http";
  * ritocco a mano (sposta, scala) che «ripristina» azzera.
  */
 
+// three + viewer (~600 KB) solo quando si accende il modello.
+const Model3dSplat = lazy(() => import("./Model3dSplat"));
+
 export type Model3dAdjust = { dx: number; dy: number; s: number };
+/** Cosa fa il trascinamento sulla foto: niente (sposta la foto), ruota il modello, sposta il modello. */
+export type Model3dMode = "none" | "rotate" | "move";
 export const NO_ADJUST: Model3dAdjust = { dx: 0, dy: 0, s: 1 };
 
 /** Sapere se il modello c'e' costa una lettura di cartella; la posa solo quando lo si accende. */
@@ -41,17 +46,25 @@ export function Model3dOverlay({
   box,
   opacity,
   adjust,
-  editing,
+  mode,
+  resetKey,
   onAdjust,
+  onSplatFail,
+  splatFailed,
 }: {
   info: Model3dInfo & { transform: NonNullable<Model3dInfo["transform"]>; version: { w: number; h: number }; model: { w: number; h: number } };
   box: OverlayBox;
   opacity: number;
   adjust: Model3dAdjust;
-  /** Allineamento a mano: trascinare sposta il modello invece della foto. */
-  editing: boolean;
+  mode: Model3dMode;
+  /** Cambia a ogni «Posizione corretta»: il modello torna nella posa stimata. */
+  resetKey: number;
   onAdjust: (a: Model3dAdjust) => void;
+  /** Lo splat non si puo' disegnare (WebGL assente, file illeggibile): si ripiega sul PNG. */
+  onSplatFail: (why: string) => void;
+  splatFailed: boolean;
 }) {
+  const editing = mode === "move";
   const { a, b, tx, ty } = info.transform;
   const k = box.w / info.version.w;
   // Centro della scala a mano: il centro della versione, cosi' «scala» non fa scappare il viso.
@@ -59,6 +72,9 @@ export function Model3dOverlay({
   const s = adjust.s;
   const m = [s * a, s * b, -s * b, s * a, s * (tx - cx) + cx + adjust.dx, s * (ty - cy) + cy + adjust.dy].map((v) => v * k);
 
+  // Con l'ottica stimata il modello si disegna in 3D con la camera della foto; altrimenti il PNG
+  // posato con la similarita' 2D (occhi e mento), che resta anche il ripiego senza WebGL.
+  const useSplat = !!(info.splatUrl && info.center && info.optics?.ok && !splatFailed);
   const layer = useRef<HTMLDivElement>(null);
   const live = useRef({ adjust, k, onAdjust });
   live.current = { adjust, k, onAdjust };
@@ -81,22 +97,47 @@ export function Model3dOverlay({
   const drag = useRef<{ x: number; y: number; start: Model3dAdjust } | null>(null);
   return (
     <>
-      <img
-        // Il progetto nella query: /refs/ senza progetto risponde 404 e WebKit disegna l'icona rotta.
-        src={pq(info.url)}
-        alt="modello 3D"
-        data-testid="model3d-img"
-        draggable={false}
-        className="absolute left-0 top-0 max-w-none pointer-events-none select-none"
-        style={{
-          width: info.model.w,
-          height: info.model.h,
-          // Dimensione naturale del render: la matrice porta i suoi pixel sui pixel di schermo.
-          transformOrigin: "0 0",
-          transform: `matrix(${m.join(",")})`,
-          opacity,
-        }}
-      />
+      {useSplat ? (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            opacity,
+            transformOrigin: "50% 50%",
+            transform: `translate(${adjust.dx * k}px, ${adjust.dy * k}px) scale(${s})`,
+          }}
+        >
+          <div className={mode === "rotate" ? "pointer-events-auto" : undefined}>
+            <Suspense fallback={null}>
+              <Model3dSplat
+                splatUrl={pq(info.splatUrl!)}
+                optics={info.optics!}
+                center={info.center!}
+                rotating={mode === "rotate"}
+                resetKey={resetKey}
+                onReady={() => {}}
+                onFail={onSplatFail}
+              />
+            </Suspense>
+          </div>
+        </div>
+      ) : (
+        <img
+          // Il progetto nella query: /refs/ senza progetto risponde 404 e WebKit disegna l'icona rotta.
+          src={pq(info.url)}
+          alt="modello 3D"
+          data-testid="model3d-img"
+          draggable={false}
+          className="absolute left-0 top-0 max-w-none pointer-events-none select-none"
+          style={{
+            width: info.model.w,
+            height: info.model.h,
+            // Dimensione naturale del render: la matrice porta i suoi pixel sui pixel di schermo.
+            transformOrigin: "0 0",
+            transform: `matrix(${m.join(",")})`,
+            opacity,
+          }}
+        />
+      )}
       {editing && (
         <div
           ref={layer}
@@ -122,32 +163,41 @@ export function Model3dOverlay({
   );
 }
 
-/** Opacita', allineamento a mano e ripristina: sopra la fila dei bottoni, in basso a destra. */
+/** Opacita', ottica, ruota/sposta/scala e «Posizione corretta»: sopra la fila dei bottoni. */
 export function Model3dControls({
   opacity,
   onOpacity,
-  editing,
-  onEditing,
+  mode,
+  onMode,
+  canRotate,
   adjust,
   onAdjust,
+  onReset,
   status,
+  optics,
 }: {
   opacity: number;
   onOpacity: (v: number) => void;
-  editing: boolean;
-  onEditing: (v: boolean) => void;
+  mode: Model3dMode;
+  onMode: (m: Model3dMode) => void;
+  /** Ruotare ha senso solo col modello in 3D (ottica stimata e WebGL). */
+  canRotate: boolean;
   adjust: Model3dAdjust;
   onAdjust: (a: Model3dAdjust) => void;
+  onReset: () => void;
   status: string | null;
+  /** Focale equivalente ed errore, o il motivo per cui l'ottica non c'e'. */
+  optics: { text: string; title?: string } | null;
 }) {
   const btn = "h-7 px-2 rounded border text-xs whitespace-nowrap ";
   const quiet = "border-neutral-600 bg-neutral-900 text-neutral-100 hover:border-neutral-300";
-  const moved = adjust.dx !== 0 || adjust.dy !== 0 || adjust.s !== 1;
+  const on = "border-sky-400 bg-sky-500/20 text-sky-100";
+  const toggle = (m: Model3dMode) => onMode(mode === m ? "none" : m);
   return (
     <div
       data-testid="model3d-controls"
       data-no-zoom
-      className="absolute bottom-12 right-2 z-20 w-[min(300px,calc(100%-1rem))] space-y-2 rounded border border-neutral-700 bg-neutral-950/90 p-2 text-xs text-neutral-200"
+      className="absolute bottom-12 right-2 z-20 w-[min(320px,calc(100%-1rem))] space-y-2 rounded border border-neutral-700 bg-neutral-950/90 p-2 text-xs text-neutral-200"
       onMouseDown={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
     >
@@ -164,18 +214,35 @@ export function Model3dControls({
         />
         <span className="w-9 shrink-0 text-right tabular-nums">{Math.round(opacity * 100)}%</span>
       </label>
+      {optics && (
+        <p data-testid="model3d-optics" className="text-[11px] tabular-nums text-neutral-400" title={optics.title}>
+          {optics.text}
+        </p>
+      )}
       {status ? (
         <p className="text-neutral-400">{status}</p>
       ) : (
         <div className="flex flex-wrap items-center gap-1.5">
+          {canRotate && (
+            <button
+              type="button"
+              aria-pressed={mode === "rotate"}
+              data-testid="model3d-rotate"
+              onClick={() => toggle("rotate")}
+              title="Trascina per ruotare il modello attorno alla testa"
+              className={btn + (mode === "rotate" ? on : quiet)}
+            >
+              {mode === "rotate" ? "✓ ruota" : "ruota"}
+            </button>
+          )}
           <button
             type="button"
-            aria-pressed={editing}
-            onClick={() => onEditing(!editing)}
+            aria-pressed={mode === "move"}
+            onClick={() => toggle("move")}
             title="Trascina per spostare il modello, Alt o Shift + rotella per scalarlo"
-            className={btn + (editing ? "border-sky-400 bg-sky-500/20 text-sky-100" : quiet)}
+            className={btn + (mode === "move" ? on : quiet)}
           >
-            {editing ? "✓ sposta" : "sposta"}
+            {mode === "move" ? "✓ sposta" : "sposta"}
           </button>
           <button type="button" className={btn + quiet} aria-label="rimpicciolisci il modello" onClick={() => onAdjust({ ...adjust, s: adjust.s / 1.02 })}>
             −
@@ -183,10 +250,9 @@ export function Model3dControls({
           <button type="button" className={btn + quiet} aria-label="ingrandisci il modello" onClick={() => onAdjust({ ...adjust, s: adjust.s * 1.02 })}>
             +
           </button>
-          <button type="button" disabled={!moved} className={btn + quiet + " disabled:opacity-40"} onClick={() => onAdjust(NO_ADJUST)}>
-            ripristina
+          <button type="button" data-testid="model3d-reset" className={btn + quiet} onClick={onReset} title="Torna a posa e focale stimate">
+            Posizione corretta
           </button>
-          {editing && <span className="text-[10px] text-neutral-500">Alt/Shift + rotella = scala</span>}
         </div>
       )}
     </div>

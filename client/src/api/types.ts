@@ -829,6 +829,9 @@ export type ClipJob = {
 
 export type Branches = { nodes: BranchNode[]; finals: string[] };
 
+/** Ottica stimata della versione rispetto al modello: camera OpenCV e focale. */
+export type Model3dOptics = { ok: boolean; reason: string | null; f35: number; f_px: number; R: number[]; t: number[]; rms_px: number; w: number; h: number };
+
 /** Il modello 3D posato su una versione (GET /api/model3d). transform: pixel del render -> pixel della versione. */
 export type Model3dInfo =
   | { available: false; file?: undefined; url?: undefined; transform?: undefined; version?: undefined; model?: undefined; error?: undefined }
@@ -836,7 +839,10 @@ export type Model3dInfo =
       available: true;
       file: string;
       url: string;
+      splatUrl?: string;
+      center?: number[];
       transform?: { a: number; b: number; tx: number; ty: number };
+      optics?: Model3dOptics | null;
       version?: { w: number; h: number };
       model?: { w: number; h: number };
       error?: string;

@@ -26,7 +26,8 @@ def detector():
     return vision.FaceLandmarker.create_from_options(opts)
 
 
-def points(det, path):
+def landmarks(det, path):
+    """Tutti i 478 punti in pixel, o None."""
     import mediapipe as mp
     im = Image.open(path)
     if im.mode in ("RGBA", "LA", "P"):
@@ -39,7 +40,15 @@ def points(det, path):
         return None
     lm = r.face_landmarks[0]
     w, h = im.size
-    p = lambda i: [lm[i].x * w, lm[i].y * h]
+    return w, h, [[q.x * w, q.y * h] for q in lm]
+
+
+def points(det, path):
+    found = landmarks(det, path)
+    if found is None:
+        return None
+    w, h, lm = found
+    p = lambda i: lm[i]
     # eye_l = occhio a sinistra nell'immagine: le due immagini si accoppiano senza ambiguita'
     a, b = p(IRIS_A), p(IRIS_B)
     eye_l, eye_r = (a, b) if a[0] < b[0] else (b, a)

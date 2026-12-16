@@ -4,7 +4,7 @@ import { AnnotationLayer } from "../AnnotationLayer";
 import { FullscreenView } from "./FullscreenView";
 import { ZoomStage } from "./ZoomStage";
 import { DefectList, DefectOverlay, useAgentMarks } from "./DefectMarks";
-import { Model3dControls, Model3dOverlay, NO_ADJUST, useModel3d, type Model3dAdjust } from "./Model3dOverlay";
+import { Model3dControls, Model3dOverlay, NO_ADJUST, useModel3d, type Model3dAdjust, type Model3dMode } from "./Model3dOverlay";
 import { DESTINATIONS, IgAvatarPreview, IgProfilePreview, type Destination } from "./DestinationPreview";
 import type { Ingresso } from "../../api/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -481,18 +481,30 @@ export function PhotoPipeline({
   );
   const [modelOpacity, setModelOpacity] = useState(0.5);
   const [modelAdjust, setModelAdjust] = useState<Model3dAdjust>(NO_ADJUST);
-  const [modelEditing, setModelEditing] = useState(false);
+  const [modelMode, setModelMode] = useState<Model3dMode>("none");
+  const [modelReset, setModelReset] = useState(0);
+  const [splatFailed, setSplatFailed] = useState<string | null>(null);
   const model3d = useModel3d(photoId, versionNumber ?? null, model3dOn);
   useEffect(() => {
     setModelAdjust(NO_ADJUST);
-    setModelEditing(false);
+    setModelMode("none");
   }, [photoId, versionNumber]);
   const modelInfo = model3d.info;
   const modelReady =
     model3dOn && !dest && !annotating && !fullscreen && modelInfo?.available && modelInfo.transform && modelInfo.version && modelInfo.model
       ? { ...modelInfo, transform: modelInfo.transform, version: modelInfo.version, model: modelInfo.model }
       : null;
-  const modelStatus = model3d.loading ? "allineo il modello sul viso…" : modelInfo?.error ?? null;
+  const modelStatus = model3d.loading ? "stimo l'ottica e allineo il modello…" : modelInfo?.error ?? null;
+  const optics = modelInfo?.available ? modelInfo.optics : undefined;
+  const splatOn = !!(modelInfo?.available && modelInfo.splatUrl && optics?.ok && !splatFailed);
+  const opticsLabel = !modelInfo?.available || model3d.loading
+    ? null
+    : optics?.ok
+      ? {
+          text: `${optics.f35.toFixed(1).replace(".", ",")} mm eq. · errore ${optics.rms_px.toFixed(1).replace(".", ",")} px${splatOn ? "" : " · disegno piatto"}`,
+          title: splatFailed ? `modello 3D non disegnabile: ${splatFailed}` : "Focale equivalente 35 mm stimata dalla foto, errore medio di riproiezione dei 478 punti",
+        }
+      : { text: "ottica non stimata · allineato su occhi e mento", title: optics?.reason ?? "manca il modello 3D con i punti" };
 
   if (!hasVersion) {
     return (
@@ -526,8 +538,11 @@ export function PhotoPipeline({
                       box={box}
                       opacity={modelOpacity}
                       adjust={modelAdjust}
-                      editing={modelEditing}
+                      mode={modelMode}
+                      resetKey={modelReset}
                       onAdjust={setModelAdjust}
+                      onSplatFail={setSplatFailed}
+                      splatFailed={!!splatFailed}
                     />
                   )}
                   {defectsOn && agentMarks.size && (
@@ -630,11 +645,17 @@ export function PhotoPipeline({
           <Model3dControls
             opacity={modelOpacity}
             onOpacity={setModelOpacity}
-            editing={modelEditing}
-            onEditing={setModelEditing}
+            mode={modelMode}
+            onMode={setModelMode}
+            canRotate={splatOn}
             adjust={modelAdjust}
             onAdjust={setModelAdjust}
+            onReset={() => {
+              setModelAdjust(NO_ADJUST);
+              setModelReset((n) => n + 1);
+            }}
             status={modelStatus}
+            optics={opticsLabel}
           />
         )}
         {fullscreen && versionNumber != null && (

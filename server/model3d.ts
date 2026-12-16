@@ -15,10 +15,13 @@ export type Pt = [number, number];
 export type FacePoints = { w: number; h: number; eye_l: Pt; eye_r: Pt; chin: Pt };
 /** x' = a·x − b·y + tx, y' = b·x + a·y + ty: dai pixel del modello a quelli della versione. */
 export type Similarity = { a: number; b: number; tx: number; ty: number };
+/** Ottica della versione rispetto al modello: camera OpenCV (R riga per riga, t) e focale. */
+export type Optics = { ok: boolean; reason: string | null; f35: number; f_px: number; R: number[]; t: number[]; rms_px: number; w: number; h: number };
 
 const REPO = resolve(import.meta.dir, "..");
 const PY = () => process.env.DARKROOM_MEDIAPIPE_PY ?? join(REPO, "tmp-lab", "venv-seg", "bin", "python");
 const SCRIPT = join(REPO, "scripts", "face_landmarks.py");
+const POSE_SCRIPT = join(REPO, "scripts", "face_pose.py");
 const MODEL_RE = /^3d-.+-frontale\.png$/;
 
 /** Similarita' ai minimi quadrati (Umeyama 2D) che porta `src` su `dst`. */
@@ -48,26 +51,64 @@ export function findModel(): string | null {
   return readdirSync(dir).filter((n) => MODEL_RE.test(n)).sort()[0] ?? null;
 }
 
+/** Posa e focale della foto contro i 478 punti 3D del modello (scripts/face_pose.py). */
+export function estimatePose(image: string, landmarks3d: string): Optics | null {
+  const r = spawnSync(PY(), [POSE_SCRIPT, image, landmarks3d], { encoding: "utf8", timeout: 120_000 });
+  if (r.status !== 0) throw new Error(`face_pose.py: ${(r.stderr || r.error?.message || "").slice(-400)}`);
+  const o = JSON.parse(r.stdout.trim().split("\n").pop()!);
+  return o.R ? (o as Optics) : null;
+}
+
 export function detectFaces(paths: string[]): Record<string, FacePoints | null> {
   const r = spawnSync(PY(), [SCRIPT, ...paths], { encoding: "utf8", timeout: 120_000 });
   if (r.status !== 0) throw new Error(`face_landmarks.py: ${(r.stderr || r.error?.message || "").slice(-400)}`);
   return JSON.parse(r.stdout.trim().split("\n").pop()!);
 }
 
-type Cached = { model: string; model_mtime: number; version_mtime: number; version: FacePoints; render: FacePoints; transform: Similarity };
+type Cached = { model: string; model_mtime: number; version_mtime: number; version: FacePoints; render: FacePoints; transform: Similarity; optics?: Optics | null };
+
+/** Accanto al PNG: lo splat per il viewer e i punti 3D per l'ottica (scripts/model3d_prepare.py). */
+function companions(file: string) {
+  const stem = file.replace(/-frontale\.png$/, "");
+  const splat = `${stem}.splat`, lm = `${stem}-landmarks.json`;
+  const has = (f: string) => existsSync(join(refsDir(), f));
+  const center = has(lm) ? (JSON.parse(readFileSync(join(refsDir(), lm), "utf8")).center as number[]) : undefined;
+  return { splat: has(splat) ? splat : null, landmarks: has(lm) ? join(refsDir(), lm) : null, center };
+}
 
 export type Model3d =
   | { available: false }
-  | { available: true; file: string; url: string; transform?: Similarity; version?: { w: number; h: number }; model?: { w: number; h: number }; error?: string };
+  | {
+      available: true;
+      file: string;
+      url: string;
+      splatUrl?: string;
+      center?: number[];
+      transform?: Similarity;
+      optics?: Optics | null;
+      version?: { w: number; h: number };
+      model?: { w: number; h: number };
+      error?: string;
+    };
 
 /**
  * Allineamento per versione, in cache su disco (data/model3d/<foto>/v<N>.json): MediaPipe costa
  * un secondo o due, e il risultato cambia solo se cambia il file della versione o il modello.
  */
-export function model3dFor(photoId: string, version: number, opts: { align: boolean; detect?: typeof detectFaces }): Model3d {
+export function model3dFor(
+  photoId: string,
+  version: number,
+  opts: { align: boolean; detect?: typeof detectFaces; pose?: typeof estimatePose },
+): Model3d {
   const file = findModel();
   if (!file) return { available: false };
-  const base = { available: true as const, file, url: `/refs/${encodeURIComponent(file)}` };
+  const comp = companions(file);
+  const base = {
+    available: true as const,
+    file,
+    url: `/refs/${encodeURIComponent(file)}`,
+    ...(comp.splat ? { splatUrl: `/refs/${encodeURIComponent(comp.splat)}`, center: comp.center } : {}),
+  };
   if (!opts.align) return base;
   const row = db()
     .query<{ image_path: string }, [string, number]>("SELECT image_path FROM versions WHERE photo_id = ? AND version_number = ?")
@@ -79,8 +120,8 @@ export function model3dFor(photoId: string, version: number, opts: { align: bool
   const cachePath = join(cacheDir, `v${version}.json`);
   if (existsSync(cachePath)) {
     const c = JSON.parse(readFileSync(cachePath, "utf8")) as Cached;
-    if (c.model === file && c.model_mtime === mm && c.version_mtime === vm) {
-      return { ...base, transform: c.transform, version: { w: c.version.w, h: c.version.h }, model: { w: c.render.w, h: c.render.h } };
+    if (c.model === file && c.model_mtime === mm && c.version_mtime === vm && c.optics !== undefined) {
+      return { ...base, transform: c.transform, optics: c.optics, version: { w: c.version.w, h: c.version.h }, model: { w: c.render.w, h: c.render.h } };
     }
   }
   const found = (opts.detect ?? detectFaces)([modelPath, row.image_path]);
@@ -88,8 +129,17 @@ export function model3dFor(photoId: string, version: number, opts: { align: bool
   if (!render) return { ...base, error: "viso non trovato nel render del modello" };
   if (!ver) return { ...base, error: "viso non trovato nella versione" };
   const transform = similarity(facePts(render), facePts(ver));
+  // Ottica: se manca o fallisce si resta sulla similarita', e la UI dice «ottica non stimata».
+  let optics: Optics | null = null;
+  if (comp.landmarks) {
+    try {
+      optics = (opts.pose ?? estimatePose)(row.image_path, comp.landmarks);
+    } catch {
+      optics = null;
+    }
+  }
   mkdirSync(cacheDir, { recursive: true });
-  const c: Cached = { model: file, model_mtime: mm, version_mtime: vm, version: ver, render, transform };
+  const c: Cached = { model: file, model_mtime: mm, version_mtime: vm, version: ver, render, transform, optics };
   writeFileSync(cachePath, JSON.stringify(c));
-  return { ...base, transform, version: { w: ver.w, h: ver.h }, model: { w: render.w, h: render.h } };
+  return { ...base, transform, optics, version: { w: ver.w, h: ver.h }, model: { w: render.w, h: render.h } };
 }

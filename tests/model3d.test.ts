@@ -13,6 +13,8 @@ const MODEL = "3d-prova-frontale.png";
 
 afterAll(() => {
   rmSync(join(refsDir(), MODEL), { force: true });
+  rmSync(join(refsDir(), "3d-prova.splat"), { force: true });
+  rmSync(join(refsDir(), "3d-prova-landmarks.json"), { force: true });
   rmSync(join(dirs().DATA_DIR, "model3d", PHOTO), { recursive: true, force: true });
 });
 
@@ -66,5 +68,34 @@ describe("/api/model3d", () => {
     const r2 = model3dFor(PHOTO, version, { align: true, detect });
     expect(calls).toBe(1);
     expect(r2).toMatchObject({ model: { w: 1000, h: 1000 } });
+  });
+
+  test("con splat e punti 3D restituisce l'ottica, la mette in cache e ripiega se la stima fallisce", () => {
+    writeFileSync(join(refsDir(), "3d-prova.splat"), "splat finto");
+    writeFileSync(join(refsDir(), "3d-prova-landmarks.json"), JSON.stringify({ points: [], center: [0, -0.5, 0] }));
+    const now = Date.now();
+    db().run(
+      "INSERT OR IGNORE INTO photos (id, original_path, original_ext, created_at, updated_at) VALUES (?, '', '.jpg', ?, ?)",
+      [PHOTO, now, now],
+    );
+    const src = join(refsDir(), "versione-finta-2.png");
+    writeFileSync(src, "png finto");
+    const { version } = importVersion(currentProjectId(), PHOTO, src);
+    rmSync(src);
+    const face: FacePoints = { w: 1000, h: 1000, eye_l: [400, 500], eye_r: [600, 500], chin: [500, 800] };
+    const detect = (paths: string[]) => ({ [paths[0]!]: face, [paths[1]!]: face });
+    const optics = { ok: true, reason: null, f35: 29.6, f_px: 1213, R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 2], rms_px: 10, w: 1000, h: 1000 };
+    let poses = 0;
+    const pose = () => (poses++, optics);
+    const r1 = model3dFor(PHOTO, version, { align: true, detect, pose });
+    expect(r1).toMatchObject({ splatUrl: "/refs/3d-prova.splat", center: [0, -0.5, 0], optics: { f35: 29.6, ok: true } });
+    model3dFor(PHOTO, version, { align: true, detect, pose });
+    expect(poses).toBe(1);
+
+    // Una stima che esplode non rompe l'allineamento: optics null, la similarita' resta.
+    rmSync(join(dirs().DATA_DIR, "model3d", PHOTO, `v${version}.json`));
+    const r3 = model3dFor(PHOTO, version, { align: true, detect, pose: () => { throw new Error("cv2"); } });
+    expect(r3).toMatchObject({ optics: null });
+    expect((r3 as { transform?: unknown }).transform).toBeDefined();
   });
 });
