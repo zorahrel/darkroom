@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../../api/client";
 import type { AnnotationMark } from "../../api/types";
+import type { OverlayBox } from "./ZoomStage";
 
 /**
  * I difetti che un agente ha segnato su una versione (annotazione author='agent' con marks),
@@ -10,6 +11,9 @@ import type { AnnotationMark } from "../../api/types";
 
 /** Altezza di un'etichetta sullo schermo, per impilarle senza sovrapporle. */
 const LABEL_H = 20;
+/** Sotto questa larghezza un'etichetta accanto al riquadro non si legge: va sotto il riquadro. */
+const LABEL_MIN_W = 90;
+const LABEL_MAX_W = 200;
 
 export type AgentMarks = { marks: AnnotationMark[]; note: string; size: { w: number; h: number } | null };
 
@@ -57,24 +61,47 @@ export function DefectOverlay({
 }: {
   marks: AnnotationMark[];
   size: { w: number; h: number };
-  /** Dimensione a schermo dell'immagine (gia' moltiplicata per lo zoom). */
-  box: { w: number; h: number };
+  /** Immagine a schermo (zoom compreso), suo spostamento e riquadro visibile. */
+  box: OverlayBox;
   /** Numero del riquadro evidenziato dall'elenco, o null. */
   active: number | null;
 }) {
   const sx = box.w / size.w;
   const sy = box.h / size.h;
   // I cerchi stanno sopra le etichette (z-10): un'etichetta vicina non nasconde mai un numero.
-  // Etichette fuori dal riquadro, verso il bordo piu' vicino della foto; sullo stesso lato
-  // si impilano dall'alto, cosi' due riquadri vicini non scrivono uno sopra l'altro.
+  // Etichette fuori dal riquadro, verso il bordo piu' vicino della foto. Se li' lo schermo non
+  // ha posto (layout stretto: a 390 px l'etichetta partiva da x=-37), l'etichetta va sotto il
+  // riquadro, larga quanto resta fino al bordo. Su ogni lato si impilano dall'alto.
+  type Place = { side: boolean; top: number; style: React.CSSProperties };
+  const places = new Map<number, Place>();
+  for (const m of marks) {
+    const side = (m.x0 + m.x1) / 2 < size.w / 2;
+    // A sinistra piu' stacco: il cerchio del numero sporge 10 px dall'angolo in alto a sinistra.
+    const room = side ? box.x + m.x0 * sx - 14 - 4 : box.stage.w - (box.x + m.x1 * sx + 6) - 4;
+    if (room >= LABEL_MIN_W) {
+      const maxWidth = Math.min(LABEL_MAX_W, room);
+      places.set(m.n, {
+        side,
+        top: m.y0 * sy,
+        style: side ? { right: box.w - m.x0 * sx + 14, maxWidth } : { left: m.x1 * sx + 6, maxWidth },
+      });
+    } else {
+      const maxWidth = Math.max(LABEL_MIN_W, Math.min(LABEL_MAX_W, side ? box.stage.w - (box.x + m.x0 * sx) - 4 : box.x + m.x1 * sx - 4));
+      places.set(m.n, {
+        side,
+        top: m.y1 * sy + 4,
+        style: side ? { left: m.x0 * sx, maxWidth } : { right: box.w - m.x1 * sx, maxWidth },
+      });
+    }
+  }
   const tops = new Map<number, number>();
   for (const side of [true, false]) {
     let bottom = -Infinity;
     marks
-      .filter((m) => (m.x0 + m.x1) / 2 < size.w / 2 === side)
-      .sort((a, b) => a.y0 - b.y0)
+      .filter((m) => places.get(m.n)!.side === side)
+      .sort((a, b) => places.get(a.n)!.top - places.get(b.n)!.top)
       .forEach((m) => {
-        const t = Math.max(m.y0 * sy, bottom + 2);
+        const t = Math.max(places.get(m.n)!.top, bottom + 2);
         tops.set(m.n, t);
         bottom = t + LABEL_H;
       });
@@ -82,7 +109,6 @@ export function DefectOverlay({
   return (
     <div className="absolute inset-0 pointer-events-none" data-testid="defect-overlay">
       {marks.map((m) => {
-        const left = (m.x0 + m.x1) / 2 < size.w / 2;
         const on = active === m.n;
         const dim = active != null && !on;
         return (
@@ -101,14 +127,10 @@ export function DefectOverlay({
             </div>
             <span
               className={
-                "absolute max-w-[200px] truncate rounded px-1.5 text-[11px] leading-5 text-neutral-100 " +
+                "absolute truncate rounded px-1.5 text-[11px] leading-5 text-neutral-100 " +
                 (on ? "bg-red-700/90" : "bg-black/75")
               }
-              style={{
-                top: tops.get(m.n),
-                // A sinistra piu' stacco: il cerchio del numero sporge 10 px dall'angolo in alto a sinistra.
-                ...(left ? { right: box.w - m.x0 * sx + 14 } : { left: m.x1 * sx + 6 }),
-              }}
+              style={{ top: tops.get(m.n), ...places.get(m.n)!.style }}
             >
               <b className="mr-1 tabular-nums text-red-300">{m.n}</b>
               {m.label}
@@ -126,13 +148,25 @@ export function DefectList({
   marks,
   note,
   onHover,
+  placement,
 }: {
   marks: AnnotationMark[];
   note: string;
   onHover: (n: number | null) => void;
+  /** «rail»: nel pannello a destra, che c'e' solo da lg in su (nel foglio mobile sarebbe un
+   *  doppione). «below»: sotto la foto, solo sotto lg, dove il pannello e' nascosto. */
+  placement: "rail" | "below";
 }) {
   return (
-    <div data-testid="defect-list" className="border-t border-neutral-800 pb-2" onMouseLeave={() => onHover(null)}>
+    <div
+      data-testid={`defect-list-${placement}`}
+      className={
+        placement === "rail"
+          ? "hidden lg:block border-t border-neutral-800 pb-2"
+          : "lg:hidden shrink-0 max-h-[30dvh] overflow-y-auto border-t border-neutral-800 bg-neutral-950 pb-1"
+      }
+      onMouseLeave={() => onHover(null)}
+    >
       {/* Stessa intestazione di «Pipeline · N passi», sopra. */}
       <div className="px-3 pt-2.5 pb-1 text-[10px] font-medium uppercase tracking-wider text-neutral-500">
         Difetti trovati dall'agente · {marks.length}{note ? ` · ${note}` : ""}
@@ -143,6 +177,8 @@ export function DefectList({
             key={m.n}
             className="flex gap-2 rounded px-1 py-1 hover:bg-red-500/15"
             onMouseEnter={() => onHover(m.n)}
+            // Al tocco non c'e' hover: il tap evidenzia il riquadro.
+            onClick={() => onHover(m.n)}
           >
             <span className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full bg-red-600 text-[10px] font-semibold tabular-nums text-white">
               {m.n}

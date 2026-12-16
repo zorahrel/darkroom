@@ -589,6 +589,9 @@ export function PhotoPipeline({
           />
         )}
       </ZoomStage>
+      {defectsOn && (
+        <DefectList placement="below" marks={agentMarks.marks} note={agentMarks.note} onHover={setActiveDefect} />
+      )}
       {versionStrip}
     </div>
   );
@@ -599,7 +602,7 @@ export function PhotoPipeline({
           openStepId={openStepId}
           preview={previewNode}
           onReorderStep={reorderStepAt}
-          aside={defectsOn ? <DefectList marks={agentMarks.marks} note={agentMarks.note} onHover={setActiveDefect} /> : undefined}
+          aside={defectsOn ? <DefectList placement="rail" marks={agentMarks.marks} note={agentMarks.note} onHover={setActiveDefect} /> : undefined}
           // La VERSIONE nel titolo, non solo la foto. Il titolo diceva
           // "1 · 1/7": id della foto e sua posizione nella cartella — cioe'
           // due numeri che non cambiano mai mentre si sfogliano le versioni.
