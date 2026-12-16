@@ -745,11 +745,17 @@ export type Annotation = {
   photo_id: string | null;
   version_number: number | null;
   ref_file: string | null;
+  /** '' quando l'annotazione e' fatta solo di riquadri (marks). */
   image_path: string;
-  url: string;
+  url: string | null;
   note: string;
+  /** Riquadri numerati di un agente, in pixel della versione; null per i disegni a mano. */
+  marks: AnnotationMark[] | null;
+  author: string;
   created_at: number;
 };
+
+export type AnnotationMark = { n: number; x0: number; y0: number; x1: number; y1: number; label: string };
 
 /** Su cosa si disegna: una versione di una foto, oppure una reference. */
 export type AnnotationTarget =

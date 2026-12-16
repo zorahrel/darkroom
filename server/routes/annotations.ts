@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { db } from "../db.ts";
 import { dirs } from "../project.ts";
 import { serveFile } from "../http.ts";
+import { insertMarksAnnotation, parseMarks, type Mark } from "../annotationMarks.ts";
 
 /**
  * Annotazioni: Attilio disegna sopra una versione o una reference e ci scrive
@@ -21,8 +22,11 @@ type AnnotationRow = {
   photo_id: string | null;
   version_number: number | null;
   ref_file: string | null;
+  /** '' per un'annotazione con soli riquadri (marks), senza PNG. */
   image_path: string;
   note: string;
+  marks: string | null;
+  author: string;
   created_at: number;
 };
 
@@ -30,8 +34,10 @@ const annotationsDir = () => join(dirs().DATA_DIR, "annotazioni");
 const safe = (s: string) => !!s && !s.includes("/") && !s.includes("..");
 
 function withUrl(r: AnnotationRow) {
+  const marks: Mark[] | null = r.marks ? JSON.parse(r.marks) : null;
+  if (!r.image_path) return { ...r, marks, url: null };
   const [dir = "", file = ""] = r.image_path.slice(annotationsDir().length + 1).split("/");
-  return { ...r, url: `/annotazioni/${encodeURIComponent(dir)}/${encodeURIComponent(file)}` };
+  return { ...r, marks, url: `/annotazioni/${encodeURIComponent(dir)}/${encodeURIComponent(file)}` };
 }
 
 annotationRoutes.get("/api/annotations", (c) => {
@@ -66,7 +72,27 @@ annotationRoutes.post("/api/annotations", async (c) => {
     ref_file?: string;
     note?: string;
     png?: string;
+    marks?: unknown;
+    author?: string;
   } | null;
+  // Riquadri di un agente: niente PNG, solo coordinate ed etichette, sempre su una versione.
+  if (body?.marks != null && !body.png) {
+    const marks = parseMarks(body.marks);
+    if (!marks) return c.json({ error: "marks non validi: [{x0,y0,x1,y1,label}] con x1>x0, y1>y0" }, 400);
+    if (body.photo_id == null || body.version_number == null || body.ref_file != null) {
+      return c.json({ error: "i marks vanno su photo_id+version_number" }, 400);
+    }
+    if (!safe(body.photo_id)) return c.json({ error: "photo_id non valido" }, 400);
+    const id = insertMarksAnnotation({
+      photo_id: body.photo_id,
+      version_number: Number(body.version_number),
+      marks,
+      note: body.note,
+      author: body.author,
+    });
+    const row = db().query<AnnotationRow, [number]>("SELECT * FROM annotations WHERE id = ?").get(id)!;
+    return c.json({ annotation: withUrl(row) }, 201);
+  }
   if (!body?.png) return c.json({ error: "png mancante" }, 400);
   const onVersion = body.photo_id != null && body.version_number != null;
   const onRef = body.ref_file != null;

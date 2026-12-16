@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
-import { LabError, deliver, importVersion, recordReview } from "../../server/lab.ts";
+import { LabError, annotateVersion, deliver, importVersion, parseMarkArg, recordReview } from "../../server/lab.ts";
 
 const REPO = resolve(import.meta.dir, "../..");
 // `bun run` parte dalla radice del repo: i percorsi relativi valgono da dove l'agente l'ha lanciato
@@ -32,6 +32,8 @@ Database (versioni e cancello):
   import-version <project> <photo> <file.png> [--parent N] [--note T] [--recipe R]
   review <project> <photo> <version> --reviewer X --author Y --verdict pass|fail --checklist file.json
          checklist: [{"item": 1, "feedback": "...", "status": "ok", "evidence": "..."}], una voce per feedback numerato
+  annotate <project> <photo> <version> --mark "x0,y0,x1,y1:etichetta" [--mark ...] [--note T]
+         difetti come riquadri numerati sopra la versione (pixel della versione), visibili nella pagina della foto
   deliver <project> <photo> <version>   exit 1 se l'ultima revisione non e' pass; altrimenti segna consegnata e stampa il link
 
 Ad Attilio si mostra solo una versione uscita da deliver (scripts/lab/deliver_guard.py lo controlla).`;
@@ -73,6 +75,7 @@ export function main(argv: string[]): number {
       author: { type: "string" },
       verdict: { type: "string" },
       checklist: { type: "string" },
+      mark: { type: "string", multiple: true },
     },
   });
   if (values.help) {
@@ -109,6 +112,16 @@ export function main(argv: string[]): number {
         checklist,
       });
       console.log(JSON.stringify({ review: r.id, verdict: values.verdict }));
+      return 0;
+    }
+    if (cmd === "annotate") {
+      const [project, photo, v] = positionals;
+      const marks = values.mark ?? [];
+      if (!project || !photo || !v || !marks.length) {
+        fail('uso: annotate <project> <photo> <version> --mark "x0,y0,x1,y1:etichetta" [--mark ...] [--note T]');
+      }
+      const r = annotateVersion(project, photo, num(v, "versione"), marks.map((m, i) => parseMarkArg(m, i + 1)), values.note ?? "");
+      console.log(JSON.stringify(r));
       return 0;
     }
     if (cmd === "deliver") {

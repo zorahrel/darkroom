@@ -1,0 +1,6 @@
+- [x] Colonne `marks` e `author` su `annotations`, migrazione idempotente + test su tabella già piena
+- [x] `POST/GET /api/annotations` con marks senza PNG + test
+- [x] Overlay dei difetti nello ZoomStage, bottone «Difetti (N)», elenco con evidenziazione
+- [x] `bun run lab annotate` + test + riga nel README
+- [x] Migrazione dei 14 difetti di profilo-pulito (1044, 1262, 1269 dalle etichette brevi)
+- [x] Screenshot headless della v1262, adattata e a 2x

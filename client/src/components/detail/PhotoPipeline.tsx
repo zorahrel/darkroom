@@ -3,6 +3,7 @@ import { IngressiVersione } from "./IngressiVersione";
 import { AnnotationLayer } from "../AnnotationLayer";
 import { FullscreenView } from "./FullscreenView";
 import { ZoomStage } from "./ZoomStage";
+import { DefectList, DefectOverlay, useAgentMarks } from "./DefectMarks";
 import { DESTINATIONS, IgAvatarPreview, IgProfilePreview, type Destination } from "./DestinationPreview";
 import type { Ingresso } from "../../api/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -460,12 +461,18 @@ export function PhotoPipeline({
     let alive = true;
     api
       .annotations({ photo_id: photoId, version_number: versionNumber })
-      .then((r) => alive && setAnnotationCount(r.annotations.length))
+      .then((r) => alive && setAnnotationCount(r.annotations.filter((a) => a.url).length))
       .catch(() => {});
     return () => {
       alive = false;
     };
   }, [photoId, versionNumber, annotating]);
+
+  // Difetti segnati da un agente sulla versione aperta: accesi di default, si spengono dal bottone.
+  const agentMarks = useAgentMarks(photoId, versionNumber ?? null, versionNumber != null ? genUrl(photoId, versionNumber) : null);
+  const [showDefects, setShowDefects] = useState(true);
+  const [activeDefect, setActiveDefect] = useState<number | null>(null);
+  const defectsOn = !!agentMarks && showDefects && !dest && !annotating && !fullscreen;
 
   if (!hasVersion) {
     return (
@@ -489,7 +496,13 @@ export function PhotoPipeline({
         resetKey={photoId}
         onHold={setCompare}
         title="Tieni premuto per l'originale (senza grade) · doppio clic, Ctrl+rotella o pizzico per zoomare"
+        overlay={
+          defectsOn && agentMarks.size
+            ? (box) => <DefectOverlay marks={agentMarks.marks} size={agentMarks.size!} box={box} active={activeDefect} />
+            : undefined
+        }
       >
+        {defectsOn && <DefectList marks={agentMarks.marks} note={agentMarks.note} onHover={setActiveDefect} />}
         {!dest && <span className="absolute bottom-2 left-2 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-neutral-200 pointer-events-none">
           {busy ? "carico…" : showBase ? "originale ChatGPT (no grade)" : "grade completo"}
         </span>}
@@ -528,6 +541,23 @@ export function PhotoPipeline({
                 {dest === d.id ? `✓ ${d.label}` : d.label}
               </button>
             ))}
+            {agentMarks && (
+              <button
+                type="button"
+                aria-pressed={showDefects}
+                data-testid="defects-toggle"
+                title="Mostra i difetti segnati dall'agente su questa versione"
+                onClick={() => setShowDefects((v) => !v)}
+                className={
+                  "h-8 px-2.5 sm:px-3 rounded border text-xs whitespace-nowrap " +
+                  (showDefects
+                    ? "border-red-400 bg-red-500/20 text-red-100"
+                    : "border-neutral-500 bg-neutral-950/85 text-neutral-100 hover:border-neutral-200")
+                }
+              >
+                {showDefects ? "✓ " : ""}Difetti ({agentMarks.marks.length})
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setFullscreen(true)}
