@@ -465,7 +465,7 @@ def liquify(src, strokes, inner_radius=70.0, outer_pad=25.0, max_shift=None, gra
               "max_row_step_of_shift": round(float(np.abs(np.diff(D, axis=0)).max()), 2), "sides": []}
     for side, p in plans:
         # verifica: bordo cercato a +-5 px dal target, abbastanza per vedere un errore oltre i 3 px
-        got = measure_edge(Lo, p["ys"], p["target"], side, min(window, 5))
+        got = measure_edge(Lo, p["ys"], p["target"], side, min(window, 5), sky=carry)
         _, got_c = _despike(got)
         spikes = [int(y) for y, g, c in zip(p["ys"], got, got_c) if np.isfinite(g) and np.isnan(c)]
         ok = np.isfinite(got_c)
