@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import type { Ingresso } from "../../api/types";
-import { refUrl, thumbGenUrl, thumbRefUrl } from "../../api/urls";
+import { refUrl, thumbGenUrl, thumbRawUrl, thumbRefUrl } from "../../api/urls";
 import { FullscreenView } from "./FullscreenView";
 import { currentProject } from "../../api/http";
 import { Thumb } from "../Thumb";
@@ -46,10 +46,13 @@ export function IngressiVersione({
   const pid = currentProject();
   const riferimenti = voci.filter((v) => v.tipo === "riferimento");
 
+  // L'originale di una foto ha la sua miniatura: chiederla fra le reference dava 404.
   const miniatura = (i: Ingresso) =>
     i.tipo === "generata" && i.versione !== null
       ? thumbGenUrl(i.foto ?? photoId, i.versione, 160)
-      : thumbRefUrl(i.nome, 160);
+      : i.tipo === "originale" && i.foto
+        ? thumbRawUrl(i.foto, 160)
+        : thumbRefUrl(i.nome, 160);
 
   // Una versione generata apre quella versione (la principale, da cui nasce un
   // ritocco). Un riferimento NON naviga: si ingrandisce qui, con zoom 1:1.

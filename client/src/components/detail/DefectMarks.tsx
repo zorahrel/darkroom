@@ -106,6 +106,38 @@ export function DefectOverlay({
         bottom = t + LABEL_H;
       });
   }
+  // Il cerchio del numero va sul primo angolo libero del suo riquadro (o a meta' di un lato): lontano dagli altri
+  // cerchi, fuori dagli altri riquadri e dalle etichette (stima della larghezza del testo).
+  // A 702 px il 3 cadeva dentro l'1 e i due numeri si confondevano.
+  const R = 11;
+  const rects = marks.map((m) => ({ n: m.n, x0: m.x0 * sx, y0: m.y0 * sy, x1: m.x1 * sx, y1: m.y1 * sy }));
+  const labelRects = marks.map((m) => {
+    const st = places.get(m.n)!.style as { left?: number; right?: number; maxWidth?: number };
+    const w = Math.min(st.maxWidth ?? LABEL_MAX_W, m.label.length * 6.2 + 26);
+    const x0 = st.left != null ? st.left : box.w - (st.right ?? 0) - w;
+    const y0 = tops.get(m.n) ?? 0;
+    return { x0, y0, x1: x0 + w, y1: y0 + LABEL_H };
+  });
+  const corners = new Map<number, { x: number; y: number }>();
+  const placed: { x: number; y: number }[] = [];
+  for (const r of rects) {
+    const cands = [
+      { x: r.x0, y: r.y0 },
+      { x: r.x1, y: r.y0 },
+      { x: r.x0, y: r.y1 },
+      { x: r.x1, y: r.y1 },
+      // se tutti gli angoli cadono in altri riquadri (il 3 largo fra l' 1 e il 2), il centro dei lati
+      { x: (r.x0 + r.x1) / 2, y: r.y0 },
+      { x: (r.x0 + r.x1) / 2, y: r.y1 },
+    ];
+    const clash = (c: { x: number; y: number }) =>
+      placed.filter((p) => Math.hypot(p.x - c.x, p.y - c.y) < 2 * R + 2).length * 4 +
+      rects.filter((o) => o.n !== r.n && c.x > o.x0 + 2 && c.x < o.x1 - 2 && c.y > o.y0 + 2 && c.y < o.y1 - 2).length * 2 +
+      labelRects.filter((l) => c.x + R > l.x0 && c.x - R < l.x1 && c.y + R > l.y0 && c.y - R < l.y1).length;
+    const best = cands.reduce((a, b) => (clash(b) < clash(a) ? b : a));
+    corners.set(r.n, best);
+    placed.push(best);
+  }
   return (
     <div className="absolute inset-0 pointer-events-none" data-testid="defect-overlay">
       {marks.map((m) => {
@@ -121,7 +153,9 @@ export function DefectOverlay({
               }
               style={{ left: m.x0 * sx, top: m.y0 * sy, width: (m.x1 - m.x0) * sx, height: (m.y1 - m.y0) * sy }}
             >
-              <span className="absolute -left-2.5 -top-2.5 z-10 grid h-5 w-5 place-items-center rounded-full bg-red-600 text-[11px] font-semibold tabular-nums text-white shadow">
+              <span
+                style={{ left: corners.get(m.n)!.x - m.x0 * sx - 10, top: corners.get(m.n)!.y - m.y0 * sy - 10 }}
+                className="absolute z-10 grid h-5 w-5 place-items-center rounded-full bg-red-600 text-[11px] font-semibold tabular-nums text-white shadow">
                 {m.n}
               </span>
             </div>
