@@ -95,7 +95,8 @@ export function AnnotationLayer({
 
   const key = JSON.stringify(target);
   const reload = useCallback(() => {
-    api.annotations(target).then((r) => setSaved(r.annotations)).catch(() => {});
+    // Solo i disegni (PNG): i riquadri degli agenti si vedono sopra la foto, non qui.
+    api.annotations(target).then((r) => setSaved(r.annotations.filter((a) => a.url))).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   useEffect(reload, [reload]);
@@ -396,7 +397,7 @@ export function AnnotationLayer({
                 title={a.note || new Date(a.created_at).toLocaleString()}
                 className="h-10 w-10 shrink-0 overflow-hidden rounded border border-neutral-700 hover:border-neutral-300"
               >
-                <img src={pq(a.url)} alt="" className="h-full w-full object-contain bg-black" />
+                <img src={pq(a.url ?? "")} alt="" className="h-full w-full object-contain bg-black" />
               </button>
             ))}
           </div>
@@ -408,7 +409,7 @@ export function AnnotationLayer({
           className="fixed inset-0 z-[70] flex flex-col items-center justify-center gap-3 bg-black/95 p-4"
           onClick={() => setViewing(null)}
         >
-          <img src={pq(viewing.url)} alt="" className="max-h-[80dvh] max-w-full object-contain" />
+          <img src={pq(viewing.url ?? "")} alt="" className="max-h-[80dvh] max-w-full object-contain" />
           <p className="max-w-xl text-center text-sm text-neutral-200">
             {viewing.note || "nessuna nota"} · {new Date(viewing.created_at).toLocaleString()}
           </p>

@@ -29,6 +29,7 @@ export function ZoomStage({
   resetKey,
   onHold,
   title,
+  overlay,
   children,
 }: {
   /** L'anteprima leggera, sempre mostrata sotto. */
@@ -43,6 +44,9 @@ export function ZoomStage({
   resetKey: string;
   onHold: (on: boolean) => void;
   title?: string;
+  /** Cio' che sta sopra la foto e SI zooma con lei (riquadri dei difetti): riceve la misura a
+   *  schermo dell'immagine, zoom compreso. */
+  overlay?: (box: Box) => ReactNode;
   /** Cio' che sta sopra la foto e non si zooma (etichette, bottoni). */
   children?: ReactNode;
 }) {
@@ -336,6 +340,7 @@ export function ZoomStage({
             onError={markFailed}
           />
         )}
+        {overlay && aspect > 0 && overlay({ w: fit.w * view.z, h: fit.h * view.z })}
       </div>
       {zoomed && (
         <button

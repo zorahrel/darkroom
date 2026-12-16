@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { db, nextVersionNumber } from "./db.ts";
 import { setParent } from "./branches.ts";
+import { insertMarksAnnotation, parseMarks } from "./annotationMarks.ts";
 import { dirsFor, getProject, withProject } from "./project.ts";
 
 /**
@@ -118,5 +119,34 @@ export function deliver(project: string, photo: string, version: number): { link
       [vid, last.id, Date.now()],
     );
     return { link: versionLink(project, photo, version), review: last.id };
+  });
+}
+
+/** `--mark "x0,y0,x1,y1:etichetta"`: l'etichetta e' tutto cio' che segue i primi due punti. */
+export function parseMarkArg(arg: string, n: number) {
+  const i = arg.indexOf(":");
+  const nums = (i < 0 ? arg : arg.slice(0, i)).split(",").map((v) => Number(v.trim()));
+  if (i < 0 || nums.length !== 4) throw new LabError(`--mark non valido (x0,y0,x1,y1:etichetta): ${arg}`);
+  const [x0, y0, x1, y1] = nums as [number, number, number, number];
+  return { n, x0, y0, x1, y1, label: arg.slice(i + 1).trim() };
+}
+
+/**
+ * Difetti di una versione come riquadri numerati (annotazione author='agent', senza PNG):
+ * la pagina della foto li disegna sopra l'immagine. Scrive nel DB del progetto, come import-version.
+ */
+export function annotateVersion(
+  project: string,
+  photo: string,
+  version: number,
+  marks: unknown[],
+  note = "",
+): { annotation: number; marks: number } {
+  requireProject(project);
+  const parsed = parseMarks(marks);
+  if (!parsed) throw new LabError("marks non validi: servono x1>x0, y1>y0 e un'etichetta");
+  return withProject(project, () => {
+    versionId(photo, version);
+    return { annotation: insertMarksAnnotation({ photo_id: photo, version_number: version, marks: parsed, note, author: "agent" }), marks: parsed.length };
   });
 }

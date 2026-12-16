@@ -821,6 +821,16 @@ export function initSchemaOn(d: Database): void {
   if (!hasColumn(d, "photos", "skip_reason")) {
     d.run("ALTER TABLE photos ADD COLUMN skip_reason TEXT");
   }
+  // Difetti trovati dagli agenti, disegnati come riquadri sopra la versione invece che
+  // composti in un PNG: marks = JSON [{n, x0, y0, x1, y1, label}] in pixel della versione.
+  // Un'annotazione con soli marks non ha file: image_path resta '' (la colonna e' NOT NULL
+  // dal primo schema, e ricreare la tabella per toglierlo non comprerebbe niente).
+  if (!hasColumn(d, "annotations", "marks")) {
+    d.run("ALTER TABLE annotations ADD COLUMN marks TEXT");
+  }
+  if (!hasColumn(d, "annotations", "author")) {
+    d.run("ALTER TABLE annotations ADD COLUMN author TEXT NOT NULL DEFAULT 'attilio'");
+  }
   d.run("CREATE INDEX IF NOT EXISTS idx_photos_skipped ON photos(skipped) WHERE skipped = 1");
   d.run("CREATE INDEX IF NOT EXISTS idx_photos_picked ON photos(picked) WHERE picked = 1");
 
