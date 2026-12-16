@@ -26,6 +26,7 @@ import {
   type Pose,
 } from "../lib/faceScan";
 import { MEASURES, PAIRS } from "../../../server/faceMeasures";
+import OrbitScan from "./OrbitScan";
 
 // Stessa versione del pacchetto npm: JS e WASM di versioni diverse non si
 // parlano (lo controlla tests/faceScan.test.ts).
@@ -220,6 +221,9 @@ export default function FaceScanPage() {
   const [uploadPct, setUploadPct] = useState(0);
   const [result, setResult] = useState<UploadResult | null>(null);
   const [expires, setExpires] = useState<number | null>(null);
+  // «Mi riprende un amico»: un'altra pagina con la fotocamera posteriore.
+  // `?mode=orbit` ci apre direttamente; `?demo=<video>` la prova senza fotocamera.
+  const [orbit, setOrbit] = useState(params.get("mode") === "orbit");
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const run = useRef({
@@ -657,6 +661,10 @@ export default function FaceScanPage() {
   const showCamera = phase === "center" || phase === "rotate" || phase === "loading";
   const total = TARGETS.length;
 
+  if (orbit && phase === "intro") {
+    return <OrbitScan token={token} pid={pid} expires={expires} demo={params.get("demo")} onBack={() => setOrbit(false)} />;
+  }
+
   return (
     <div className="fixed inset-0 bg-black text-white flex flex-col select-none" data-phase={phase}>
       <div className="relative flex-1 overflow-hidden">
@@ -750,6 +758,16 @@ export default function FaceScanPage() {
               data-testid="scan-start"
             >
               Inizia
+            </button>
+            <button
+              onClick={() => setOrbit(true)}
+              className="w-full py-4 px-4 rounded-2xl bg-white/10 text-left"
+              data-testid="scan-orbit"
+            >
+              <span className="block font-semibold text-lg">Mi riprende un amico</span>
+              <span className="block text-sm text-neutral-400">
+                Fotocamera posteriore: tu stai fermo, lui ti gira intorno. Meglio per il 3D.
+              </span>
             </button>
             {expires && (
               <p className="text-xs text-neutral-500">
