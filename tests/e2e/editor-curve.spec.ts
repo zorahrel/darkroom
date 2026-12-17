@@ -13,21 +13,13 @@
  *   E2E_CURVE_SOURCE   the video to cut (default: the drago clip)
  *   E2E_CURVE_PORT     backend port (default 3547), E2E_CURVE_WEB client port (default 4527)
  */
-import { spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { expect, test, type BrowserContext, type Page } from "playwright/test";
+import { expect, test, type Page } from "playwright/test";
+import { startIsolated, type Isolated } from "./isolated";
 
-const REPO = fileURLToPath(new URL("../..", import.meta.url));
-const BUN = process.env.BUN_BIN ?? "bun";
-const SOURCE = process.env.E2E_CURVE_SOURCE
-  ?? join(homedir(), "Darkroom/projects/drago/data/video/drago-partenza/clip_higgsfield_1072p_17s_20261217190230.mp4");
 const API_PORT = Number(process.env.E2E_CURVE_PORT ?? 3547);
 const WEB_PORT = Number(process.env.E2E_CURVE_WEB ?? 4527);
-const API = `http://127.0.0.1:${API_PORT}`;
-const BASE = `http://127.0.0.1:${WEB_PORT}`;
 const PROJECT = "curva-e2e";
 const OUT = join(homedir(), ".topics/media/drago-editor/curva.webm");
 
@@ -47,86 +39,22 @@ const plan = {
   markers: [],
 };
 
-async function readPlan(): Promise<Plan> {
-  const res = await fetch(`${API}/api/edit?project=${PROJECT}`);
-  expect(res.ok).toBe(true);
-  return (await res.json()).plan as Plan;
-}
-const volo = async () => (await readPlan()).tracks[0]!.items.find((i) => i.id === "volo")!;
-
-async function waitUp(url: string, proc: ChildProcess, name: string) {
-  const deadline = Date.now() + 60_000;
-  for (;;) {
-    if (proc.exitCode !== null) throw new Error(`${name} uscito con ${proc.exitCode}`);
-    try { if ((await fetch(url)).status < 500) return; } catch { /* not yet */ }
-    if (Date.now() > deadline) throw new Error(`${name} non risponde su ${url}`);
-    await new Promise((r) => setTimeout(r, 300));
-  }
-}
-
-let root: string;
-let server: ChildProcess;
-let web: ChildProcess;
-let context: BrowserContext;
+let app: Isolated;
 let page: Page;
+const readPlan = () => app.plan<Plan>();
+const volo = async () => (await readPlan()).tracks[0]!.items.find((i) => i.id === "volo")!;
 
 test.describe.serial("curva di velocità sulla timeline", () => {
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(120_000);
-    expect(existsSync(SOURCE), `sorgente mancante: ${SOURCE}`).toBe(true);
-    expect(existsSync(join(REPO, "dist/index.html")), "manca dist/: bun run build:client").toBe(true);
-    root = mkdtempSync(join(tmpdir(), "darkroom-curve-e2e-"));
-    const proj = join(root, PROJECT);
-    mkdirSync(join(proj, "media"), { recursive: true });
-    symlinkSync(SOURCE, join(proj, "media/drago.mp4"));
-    writeFileSync(join(proj, "edit.json"), JSON.stringify(plan, null, 2));
-    writeFileSync(join(root, "projects.json"), JSON.stringify([
-      { id: PROJECT, name: "Curva e2e", root: proj, kind: "video", views: ["video"], active: true, created_at: Date.now() },
-    ]));
-    const env = {
-      ...process.env,
-      PORT: String(API_PORT),
-      DARKROOM_REGISTRY: join(root, "projects.json"),
-      DARKROOM_PROJECTS_DIR: root,
-      GALLERY_ROOT: join(root, "default"),
-      DARKROOM_DB: join(root, "default.db"),
-      DARKROOM_WORKER_LOCK: join(root, "worker.lock"),
-      DARKROOM_RUNNER_LOCK: join(root, "runner.lock"),
-      CHATGPT_CDP_PORT: "19299",
-      DARKROOM_NO_AUTOBUILD: "1",
-    };
-    server = spawn(BUN, ["run", "server/index.ts"], { cwd: REPO, env, stdio: ["ignore", "pipe", "pipe"] });
-    server.stderr?.on("data", (d) => process.stderr.write(`[server] ${d}`));
-    web = spawn(BUN, ["run", "tests/e2e/serve.ts", "--port", String(WEB_PORT), "--backend", API], { cwd: REPO, stdio: "ignore" });
-    await waitUp(`${API}/api/edit?project=${PROJECT}`, server, "backend");
-    await waitUp(BASE, web, "serve.ts");
-
-    context = await browser.newContext({
-      baseURL: BASE,
-      viewport: { width: 1440, height: 900 },
-      recordVideo: { dir: join(root, "video"), size: { width: 1440, height: 900 } },
-    });
     // This spec pins the stretching behaviour (the piece gets shorter): durata fissa off.
-    await context.addInitScript(() => localStorage.setItem("darkroom.edit.curveFixedLength", "0"));
-    page = await context.newPage();
-    page.on("pageerror", (e) => console.log("[pageerror]", e.message));
+    app = await startIsolated(browser, {
+      project: PROJECT, name: "Curva e2e", plan, apiPort: API_PORT, webPort: WEB_PORT, video: OUT,
+      storage: { "darkroom.edit.curveFixedLength": "0" },
+    });
+    page = app.page;
   });
-
-  test.afterAll(async () => {
-    const video = page?.video();
-    await page?.close();
-    await context?.close();
-    if (video) {
-      mkdirSync(join(homedir(), ".topics/media/drago-editor"), { recursive: true });
-      const p = await video.path().catch(() => null);
-      if (p && existsSync(p)) copyFileSync(p, OUT);
-      else await video.saveAs(OUT);
-      console.log("VIDEO", OUT);
-    }
-    server?.kill();
-    web?.kill();
-    if (root) rmSync(root, { recursive: true, force: true });
-  });
+  test.afterAll(async () => { await app?.stop(); });
 
   test("trascina un punto in su, il piano salvato lo segue, ⌘Z lo riporta indietro", async () => {
     test.setTimeout(60_000);
