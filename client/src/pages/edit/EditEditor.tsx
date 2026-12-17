@@ -177,10 +177,13 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   };
 
   // ---- edits ----------------------------------------------------------------------------
-  const apply = useCallback((next: EditPlan, what: string) => {
-    history.set(next);
+  /** Discrete gestures (keys, drags, drops) are one undo step each; typing in the
+   *  inspector merges, so a number typed digit by digit is undone in one go. */
+  const apply = useCallback((next: EditPlan, what: string, merge = false) => {
+    history.set(next, { merge });
     say(what);
   }, [history]);
+  const applyMerged = useCallback((next: EditPlan, what: string) => apply(next, what, true), [apply]);
 
   const onDropPayload = (payload: DragPayload, t: number, trackId: string | null) => {
     if (payload.kind === "audio" && trackId === "__music") {
@@ -343,7 +346,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   );
   const inspectorPanel = (
     <aside className={`${side || narrow ? "flex-1" : "shrink-0"} min-w-0 overflow-y-auto`} style={side || narrow ? undefined : { width: wRight }}>
-      <EditInspector plan={plan} item={selected} sources={sources} apply={apply} onError={(m) => say(m, true)}
+      <EditInspector plan={plan} item={selected} sources={sources} apply={applyMerged} onError={(m) => say(m, true)}
                      onDelete={() => { if (selected) { apply(rippleDelete(plan, selected.id), "eliminato, buco chiuso"); setSelectedId(null); } }} />
     </aside>
   );
@@ -379,7 +382,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   );
 
   const monitorPanel = (
-    <main className={`${side ? "shrink-0" : "flex-1 min-w-0"} flex flex-col items-center justify-center px-2 py-1.5 min-h-0`}
+    <main className={`${side || narrow ? "shrink-0" : "flex-1 min-w-0"} flex flex-col items-center justify-center px-2 py-1.5 min-h-0`}
           style={side ? { width: monitorW } : narrow ? { height: Math.min(560, shellW / aspect + 110) } : undefined}
           data-testid="edit-monitor" data-monitor={monitor}>
       {monitorSwitch}
@@ -447,13 +450,14 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   if (narrow) {
     return (
-      <div ref={shell} className="flex flex-col text-neutral-200 overflow-y-auto" style={{ height: shellH }}>
+      <div ref={shell} className="flex flex-col text-neutral-200 overflow-y-auto *:shrink-0" style={{ height: shellH }} data-testid="edit-editor">
         <header ref={header} className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-2 border-b border-neutral-800">
           <Title>Montaggio</Title>
           {saveBadge}
           <div className="ml-auto flex items-center gap-1.5">
             <Bott size="s" weight="quiet" disabled={!history.canUndo} onClick={history.undo} aria-label="annulla"><Undo2 aria-hidden /></Bott>
-            <Bott size="s" weight="primary" onClick={() => void exportPlan()} disabled={!!job && (job.status === "queued" || job.status === "running")}>
+            <Bott size="s" weight="primary" onClick={() => void exportPlan()} data-testid="export"
+                  disabled={!!job && (job.status === "queued" || job.status === "running")}>
               <Download aria-hidden />esporta
             </Bott>
           </div>
@@ -461,7 +465,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         </header>
         {monitorPanel}
         {timelinePanel}
-        {status && <div className={`px-3 py-1 text-[11px] ${status.error ? "text-rose-300" : "text-neutral-400"}`}>{status.text}</div>}
+        {status && <div className={`px-3 py-1 text-[11px] ${status.error ? "text-rose-300" : "text-neutral-400"}`} data-testid="edit-status">{status.text}</div>}
         <div className="border-t border-neutral-900">{inspectorPanel}</div>
         {libraryPanel}
       </div>

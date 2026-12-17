@@ -6,7 +6,9 @@ import { useCallback, useRef, useState } from "react";
 // instead of one-per-pixel. Structural edits spaced further apart stay distinct.
 export type History<T> = {
   state: T;
-  set: (next: T | ((prev: T) => T)) => void;
+  /** `merge: false` makes the edit its own undo step even inside the coalesce window
+   *  (a keyboard command right after another one is a separate gesture). */
+  set: (next: T | ((prev: T) => T), opts?: { merge?: boolean }) => void;
   undo: () => void;
   redo: () => void;
   reset: (value: T) => void;
@@ -21,9 +23,9 @@ export function useHistory<T>(initial: T, coalesceMs = 450): History<T> {
   const lastAt = useRef(0);
 
   const set = useCallback(
-    (next: T | ((prev: T) => T)) => {
+    (next: T | ((prev: T) => T), opts?: { merge?: boolean }) => {
       const now = Date.now();
-      const coalesce = now - lastAt.current < coalesceMs;
+      const coalesce = (opts?.merge ?? true) && now - lastAt.current < coalesceMs;
       lastAt.current = now;
       setH((cur) => {
         const value =
