@@ -151,3 +151,51 @@ def test_cli_training_options():
     assert (a.strategy, a.sh_degree, a.scale_reg, a.no_media) == ("default", 1, 0.0, False)
     a = ap.parse_args(["head3d", "p", "scan-x", "--strategy", "mcmc", "--scale-reg", "0.01", "--cap-max", "150000"])
     assert (a.strategy, a.scale_reg, a.cap_max) == ("mcmc", 0.01, 150000)
+
+
+def test_align_poses_undoes_similarity_and_reports_drift():
+    rng = np.random.default_rng(3)
+    Rs = [cv2.Rodrigues(np.radians([rng.normal(0, 5), y, 0]))[0] for y in np.linspace(-45, 45, 9)]
+    ts = [np.array([0.0, 0.0, 0.4]) + rng.normal(0, 0.01, 3) for _ in Rs]
+    # stesse camere in un altro riferimento: ruotato, scalato x7, spostato
+    Q = cv2.Rodrigues(np.array([0.3, -1.1, 0.4]))[0]
+    s, c = 7.0, np.array([1.0, -2.0, 3.0])
+    Rsrc = [R @ Q.T for R in Rs]
+    tsrc = [-(Ri @ (s * Q @ (-R.T @ t) + c)) for Ri, R, t in zip(Rsrc, Rs, ts)]
+    Rsrc[4] = cv2.Rodrigues(np.radians([0, 6, 0]))[0] @ Rsrc[4]  # una posa che VGGT vede diversa di 6 gradi
+    R, t, diff = G.align_poses(Rsrc, tsrc, Rs, ts)
+    assert np.allclose(np.delete(diff, 4), 0, atol=1.5) and 4.5 < diff[4] < 7.5
+    assert np.allclose(np.delete(t, 4, 0), np.delete(np.array(ts), 4, 0), atol=0.01)
+
+
+def test_vggt_chunks_keep_photos_as_anchors():
+    from . import head3d_prior as VG
+    kinds = ["photo"] * 5 + ["video"] * 200 + ["extra"] * 3
+    groups = VG.chunks(kinds, size=90)
+    anchors = list(range(5)) + [205, 206, 207]
+    assert all(g[:8] == anchors and len(g) <= 90 for g in groups)
+    assert sorted({k for g in groups for k in g}) == list(range(208))
+
+
+def test_cli_vggt_options():
+    import argparse
+    ap = argparse.ArgumentParser()
+    head3d.add_parser(ap.add_subparsers(dest="cmd"))
+    a = ap.parse_args(["head3d", "p", "scan-x"])
+    assert (a.poses, a.depth_reg, a.depth_from) == ("mediapipe", 0.0, "sapiens")
+    a = ap.parse_args(["head3d", "p", "scan-x", "--poses", "vggt", "--depth-reg", "0.1"])
+    assert (a.poses, a.depth_reg) == ("vggt", 0.1)
+
+
+def test_landmark_fit_flips_inverted_depth():
+    from . import head3d_prior as VG
+    X, obs, w, h, f = _synthetic(n=3)
+    R, t, K = np.eye(3), np.array([0.0, 0.0, 0.35]), G.K_of(f, w, h)
+    c = X @ R.T + t
+    u, v = (f * c[:, 0] / c[:, 2] + w / 2).astype(int), (f * c[:, 1] / c[:, 2] + h / 2).astype(int)
+    keep = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+    X, c, u, v = X[keep], c[keep], u[keep], v[keep]
+    d = np.zeros((h, w), np.float32)
+    d[v, u] = -c[:, 2] * 3 + 9  # prior col segno rovesciato e scala diversa
+    out, r = VG.landmark_fit([d], X, [K], [R], [t])
+    assert r[0] > 0.95 and np.corrcoef(out[0][v, u], c[:, 2])[0, 1] > 0.95

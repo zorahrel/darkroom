@@ -16,7 +16,7 @@ import glob, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 REMOTE = r"C:\Users\zorah\head3d"
-CODE = [os.path.join(HERE, "head3d_worker.py"), os.path.join(HERE, "head3d_geom.py"),
+CODE = [os.path.join(HERE, "head3d_worker.py"), os.path.join(HERE, "head3d_geom.py"), os.path.join(HERE, "head3d_prior.py"),
         os.path.join(REPO, "scripts", "face_pose.py"), os.path.join(REPO, "scripts", "face_landmarks.py")]
 TASK_CANDIDATES = [os.path.join(REPO, "tmp-lab", "seg", "face_landmarker.task"), os.path.join(REPO, "tmp-lab", "profile-3d", "face_landmarker.task")]
 SSH = ["-o", "ControlPath=none", "-o", "ConnectTimeout=10"]
@@ -135,7 +135,8 @@ def cmd_head3d(a):
     extra, shape = expand(a.extra, refs), expand(a.shape_only, refs)
     opts = {"mode": mode, "keep": a.keep, "cut": a.cut, "iters": a.iters, "scale": a.scale, "pose_opt": not a.no_pose_opt,
             "neck_ratio": a.neck_ratio, "extra": len(extra), "shape": len(shape), "opacity_reg": a.opacity_reg, "max_scale": a.max_scale,
-            "strategy": a.strategy, "sh_degree": a.sh_degree, "scale_reg": a.scale_reg, "cap_max": a.cap_max}
+            "strategy": a.strategy, "sh_degree": a.sh_degree, "scale_reg": a.scale_reg, "cap_max": a.cap_max,
+            "poses": a.poses, "depth_reg": a.depth_reg, "depth_from": a.depth_from}
     tmp = tempfile.mkdtemp(prefix="head3d-")
     try:
         job = stage(scan, frames, video, a.frames_from_video, holdout, old, opts, os.path.join(tmp, name), extra, shape)
@@ -206,6 +207,10 @@ def add_parser(sub):
     p.add_argument("--sh-degree", type=int, default=1, help="colore che cambia con la vista (il .splat ne tiene solo la base: col grado 1 i riflessi della fronte finiscono li' e si buttano)")
     p.add_argument("--scale-reg", type=float, default=0.0, help="spinta verso splat piccoli (in voxel); con mcmc tipico 0,01")
     p.add_argument("--cap-max", type=int, default=0, help="tetto di splat per mcmc (0 = 3 volte l'inizio, almeno 200 mila)")
+    p.add_argument("--poses", choices=["mediapipe", "vggt"], default="mediapipe",
+                   help="pose delle viste: bundle adjustment sui punti del viso, o VGGT sui fotogrammi con la sola testa (riportato nel riferimento dei punti)")
+    p.add_argument("--depth-reg", type=float, default=0.0, help="peso della profondita' come prior (correlazione di Pearson sulla testa); 0 = spento")
+    p.add_argument("--depth-from", choices=["sapiens", "vggt"], default="sapiens", help="da dove viene la profondita' del prior")
     p.add_argument("--no-media", action="store_true", help="niente video del giro e tavola delle pose")
     p.add_argument("--no-pose-opt", action="store_true")
     p.add_argument("--boards-dir", default="~/.topics/media/head3d")

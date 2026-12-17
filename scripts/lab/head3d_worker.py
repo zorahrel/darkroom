@@ -175,7 +175,7 @@ def skew_exp(w):
 
 
 def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters, ref, pose_opt, keep_fn=None, opacity_reg=0.0,
-          strategy="default", sh_degree=1, scale_reg=0.0, cap_max=0):
+          strategy="default", sh_degree=1, scale_reg=0.0, cap_max=0, depths=None, depth_reg=0.0):
     import torch
     from gsplat import rasterization
     from gsplat.strategy import DefaultStrategy
@@ -224,6 +224,10 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
     L = [torch.from_numpy(l).to(dev) for l in labs]
     V = [torch.tensor(np.r_[np.c_[R, t], [[0, 0, 0, 1]]], dtype=torch.float32, device=dev) for R, t in zip(Rs, ts)]
     KK = [torch.tensor(K, dtype=torch.float32, device=dev) for K in Ks]
+    # profondita' monoculare/multivista come prior (FSGS, DNGaussian): correlazione di Pearson sulla testa,
+    # indifferente alla scala del prior. Spinge via i veli davanti alla pelle anche nelle viste dove si vedono poco
+    D = [torch.from_numpy(d).to(dev) for d in depths] if depth_reg and depths is not None else None
+    mode = "RGB+ED" if D is not None else "RGB"
     rng = np.random.default_rng(0)
     for step in range(iters):
         i = int(rng.integers(N))
@@ -234,10 +238,13 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
         sd = 0 if step < 1000 else sh_degree
         col = torch.cat([params["sh0"], params["shN"]], 1) if "shN" in params else params["sh0"]
         out, alpha, info = rasterization(params["means"], params["quats"], torch.exp(params["scales"]), torch.sigmoid(params["opacities"]),
-                                         col, (E @ V[i])[None], KK[i][None], w, h, sh_degree=sd, packed=False)
+                                         col, (E @ V[i])[None], KK[i][None], w, h, sh_degree=sd, packed=False,
+                                         render_mode=mode)
         if strategy != "mcmc":
             strat.step_pre_backward(params, opts, state, step, info)
         a = alpha[0]
+        rd = out[0][..., 3] if D is not None else None
+        out = out[..., :3]
         pred_fg = out[0] * (1 + (ca[i] - 1) * frozen[i]) + a * cb[i] * frozen[i]
         bgc = torch.rand(3, device=dev)
         pred = pred_fg + (1 - a) * bgc
@@ -249,6 +256,12 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
         # spinge giu' l'opacita' di cio' che non serve: i veli semitrasparenti davanti alla pelle,
         # invisibili dalle viste di costruzione, diventano macchie scure da un angolo nuovo
         loss = loss + opacity_reg * torch.sigmoid(params["opacities"]).mean()
+        if D is not None:
+            sel = (L[i] == 1) & (D[i] > 0)
+            if int(sel.sum()) > 100:
+                x, y = rd[sel], D[i][sel]
+                x, y = x - x.mean(), y - y.mean()
+                loss = loss + depth_reg * (1 - (x * y).sum() / (x.norm() * y.norm() + 1e-8))
         if scale_reg:  # scala in voxel, non in metri: stesso peso su una testa piccola o grande
             loss = loss + scale_reg * (torch.exp(params["scales"]) / voxel).mean()
         loss.backward()
@@ -517,6 +530,27 @@ def run(job):
         Rt.append(Rs[k])
         tt.append(ts[k])
     rt = tr.index(ref)
+    depths, vinfo = None, {}
+    pose_src, depth_reg = J.get("poses", "mediapipe"), float(J.get("depth_reg", 0.0))
+    if pose_src == "vggt" or (depth_reg > 0 and J.get("depth_from", "sapiens") == "vggt"):
+        import head3d_prior as VG
+        Rv, tv, diff, depths = VG.poses_and_depth(imgs, labs, [kinds[k] for k in tr], Rt, tt, log, int(J.get("vggt_chunk", 90)))
+        vinfo = {"vggt_vs_mediapipe_deg": {"median": float(np.median(diff)), "p90": float(np.percentile(diff, 90)), "max": float(diff.max())}}
+        if pose_src == "vggt":
+            # dove VGGT si discosta di oltre 10 gradi dai punti del viso e' lui a sbagliare (maschera povera, nuca): resta la posa del bundle adjustment
+            far = diff > float(J.get("vggt_max_deg", 10.0))
+            Rt = [Rt[k] if far[k] else Rv[k] for k in range(len(Rt))]
+            tt = [tt[k] if far[k] else tv[k] for k in range(len(tt))]
+            vinfo["vggt_kept_mediapipe"] = [names[tr[k]] for k in np.flatnonzero(far)]
+        log("VGGT:", json.dumps(vinfo)[:600])
+    if depth_reg > 0:
+        src = J.get("depth_from", "sapiens")
+        if src == "sapiens":
+            import head3d_prior as VG
+            depths = VG.sapiens_depth(imgs, labs, log)
+        depths, corr = VG.landmark_fit(depths, X, Kt, Rt, tt)
+        vinfo.update(depth_from=src, depth_landmark_corr={"median": float(np.median(corr)), "p10": float(np.percentile(corr, 10))})
+        log("prior di profondita':", json.dumps(vinfo.get("depth_landmark_corr")))
     center, half = ([0, -0.02, 0.07], 0.2) if keep == "head" else ([0, 0.1, 0.07], 0.36)
     res = int(J.get("hull_res", 160))
     # nel giro attorno le viste sono tante e da tutti i lati: un errore di posa di qualche pixel
@@ -552,7 +586,7 @@ def run(job):
         params, (dr, dt, ca, cb) = train(imgs, labs, Kt, Rt, tt, pts, init_rgb, voxel, half, int(J.get("iters", 7000)), rt,
                                          bool(J.get("pose_opt", True)), keep_fn, float(J.get("opacity_reg", 0.01)),
                                          J.get("strategy", "default"), int(J.get("sh_degree", 1)), float(J.get("scale_reg", 0.0)),
-                                         int(J.get("cap_max", 0)))
+                                         int(J.get("cap_max", 0)), depths, depth_reg)
         with torch.no_grad():
             kf = keep_fn(params["means"], torch.exp(params["scales"])).cpu().numpy()
         rgb = np.clip(0.5 + G.C0 * params["sh0"][:, 0].cpu().numpy(), 0, 1)
@@ -575,7 +609,7 @@ def run(job):
     hh = min(p.shape[0] for p in prev)
     cv2.imwrite(os.path.join(out, "train_preview.jpg"), cv2.cvtColor(np.hstack([cv2.resize(p, (int(p.shape[1] * hh / p.shape[0]), hh)) for p in prev]), cv2.COLOR_RGB2BGR))
     rep = {"mode": mode, "frames": names, "kinds": {k: kinds.count(k) for k in set(kinds)}, "ref": names[ref], **info, "keep": keep, "torso_iou": iou,
-           "segmentation": segmodel, "splats": n, "yaw_range": [min(yaws), max(yaws)], "pose_fix_deg_max": float(np.degrees(np.abs(dr).max())),
+           "segmentation": segmodel, "poses": pose_src, "depth_reg": depth_reg, **vinfo, "splats": n, "yaw_range": [min(yaws), max(yaws)], "pose_fix_deg_max": float(np.degrees(np.abs(dr).max())),
            "seconds": time.time() - T0}
     json.dump(rep, open(os.path.join(out, "report.json"), "w"), indent=1)
     log("fatto", json.dumps({k: rep[k] for k in ("mode", "ba_rms_px", "keep", "splats", "yaw_range", "kinds")}))

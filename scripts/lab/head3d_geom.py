@@ -130,3 +130,23 @@ def read_splat(path):
     q = (rec["r"].astype(np.float64) - 128) / 128
     q /= np.linalg.norm(q, axis=1, keepdims=True) + 1e-12
     return rec["p"].astype(np.float64), rec["s"].astype(np.float64), q, rec["c"][:, :3] / 255.0, rec["c"][:, 3] / 255.0
+
+
+def align_poses(Rs_src, ts_src, Rs_dst, ts_dst):
+    """Porta pose stimate in un altro riferimento (VGGT: scala e origine arbitrarie) nel riferimento
+    di altre pose (bundle adjustment sui punti del viso, in metri). Solo il riferimento globale viene
+    dalle pose di arrivo: ogni posa resta quella della sorgente. Ritorna (Rs, ts, gradi di scarto per fotogramma)."""
+    Rs_src, Rs_dst = np.asarray(Rs_src, np.float64), np.asarray(Rs_dst, np.float64)
+    ts_src, ts_dst = np.asarray(ts_src, np.float64), np.asarray(ts_dst, np.float64)
+    # R_dst ~= R_src Q: Q e' la media corda delle R_src^T R_dst
+    U, _, Vt = np.linalg.svd(np.einsum("kji,kjl->il", Rs_src, Rs_dst))
+    Q = U @ np.diag([1, 1, np.sign(np.linalg.det(U @ Vt))]) @ Vt
+    C_src = -np.einsum("kji,kj->ki", Rs_src, ts_src) @ Q  # centri ruotati nel riferimento d'arrivo
+    C_dst = -np.einsum("kji,kj->ki", Rs_dst, ts_dst)
+    a, b = C_src - C_src.mean(0), C_dst - C_dst.mean(0)
+    s = float((a * b).sum() / max((a * a).sum(), 1e-12))
+    C = s * a + C_dst.mean(0)
+    R = Rs_src @ Q
+    t = -np.einsum("kij,kj->ki", R, C)
+    diff = np.degrees(np.arccos(np.clip((np.einsum("kij,kij->k", R, Rs_dst) - 1) / 2, -1, 1)))
+    return R, t, diff
