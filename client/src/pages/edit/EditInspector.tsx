@@ -6,6 +6,7 @@ import {
 } from "../../../../shared/editPlan";
 import { setSourceWindow, srcFrame } from "./logic";
 import SpeedSection from "./SpeedSection";
+import type { CurvePanelCtx } from "./curve/CurvePanel";
 import { timecode } from "../video/time";
 
 /**
@@ -39,13 +40,14 @@ function Fx({ on, label, hint, toggle, children }: {
   );
 }
 
-export default function EditInspector({ plan, item, sources, apply, onError, onDelete }: {
+export default function EditInspector({ plan, item, sources, apply, onError, onDelete, curve }: {
   plan: EditPlan;
   item: EditItem | null;
   sources: Record<string, SourceInfo | null>;
   apply: Apply;
   onError: (msg: string) => void;
   onDelete: () => void;
+  curve?: CurvePanelCtx;
 }) {
   const fps = plan.fps;
   const [label, setLabel] = useState(item?.label ?? "");
@@ -126,7 +128,7 @@ export default function EditInspector({ plan, item, sources, apply, onError, onD
                onEnter={() => run("rinominato", () => updateItem(plan, item.id, { label: label.trim() || undefined }))} />
       </Row>
 
-      <SpeedSection plan={plan} item={item} isVideo={isVideo} run={run} />
+      <SpeedSection plan={plan} item={item} isVideo={isVideo} run={run} srcDur={srcDur} curve={curve} />
 
       <Row label="ingresso" hint="fotogramma della sorgente da cui parte il pezzo">
         <NumberField value={srcFrame(item.in, fps)} min={0} max={100000} step={1} width={66}

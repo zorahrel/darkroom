@@ -5,13 +5,14 @@ import type { OutletCtx } from "../../App";
 import { Bott, Title } from "../../ui";
 import { useHistory } from "../../lib/useHistory";
 import {
-  findItem, planDuration, removeCurvePoint, rippleDelete, sourceKey,
+  findItem, planDuration, rippleDelete, sourceKey,
   type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import { clipFileUrl, editApi, type Beats, type EditState, type LibraryClip, type RenderJob } from "./api";
 import EditTimeline, { type CurvePoint } from "./EditTimeline";
 import EditLibrary, { clipName, clipPayload, type Marks } from "./EditLibrary";
 import EditInspector from "./EditInspector";
+import { useCurveEditing } from "./curve/useCurveEditing";
 import SourceMonitor, { type SourceApi } from "./SourceMonitor";
 import { EditPreview } from "./preview/EditPreview";
 import Handle from "../video/Handle";
@@ -225,6 +226,10 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     say(what);
   }, [history]);
   const applyMerged = useCallback((next: EditPlan, what: string) => apply(next, what, true), [apply]);
+  /** The speed curve: one editor for the inspector's graph and the timeline piece. */
+  const curveEdit = useCurveEditing({
+    plan, sources, commit: apply, onDraft: setDraft, setPoint: setCurvePoint, onError: (m) => say(m, true),
+  });
 
   const onDropPayload = (payload: DragPayload, t: number, trackId: string | null) => {
     if (payload.kind === "audio" && trackId === "__music") {
@@ -315,8 +320,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const zoomPps = pps ?? fitPps(planDuration(plan), timelineW - 58);
 
   // ---- keys -----------------------------------------------------------------------------
-  const keyState = useRef({ run, plan, time, monitor, rate, curvePoint, selectedId });
-  keyState.current = { run, plan, time, monitor, rate, curvePoint, selectedId };
+  const keyState = useRef({ run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit });
+  keyState.current = { run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit };
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
@@ -355,13 +360,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
           // A picked point of the curve: ⌫ takes the point away, never the piece.
           const cp = s.curvePoint;
           if (cp && cp.id === s.selectedId) {
-            try {
-              history.set(removeCurvePoint(s.plan, cp.id, cp.index), { merge: false });
-              say("tolto un punto della curva");
-              setCurvePoint(null);
-            } catch (err) {
-              say(err instanceof Error ? err.message : String(err), true);
-            }
+            s.curveEdit.remove(cp.id, cp.index);
             return;
           }
           s.run(cmd);
@@ -418,6 +417,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const inspectorPanel = (
     <aside className={`${side || narrow ? "flex-1" : "shrink-0"} min-w-0 overflow-y-auto`} style={side || narrow ? undefined : { width: wRight }}>
       <EditInspector plan={view} item={selected} sources={sources} apply={applyMerged} onError={(m) => say(m, true)}
+                     curve={{ edit: curveEdit, time, onSeek: (t) => { setRate(0); setTime(t); }, point: curvePoint, setPoint: setCurvePoint }}
                      onDelete={() => { if (selected) { apply(rippleDelete(plan, selected.id), "eliminato, buco chiuso"); setSelectedId(null); } }} />
     </aside>
   );
@@ -480,7 +480,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
       <EditTimeline
         plan={view} sources={sources} beats={beats} time={time} playing={playing} pps={zoomPps} snap={snap}
         selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setCurvePoint(null); }}
-        curvePoint={curvePoint} onCurvePoint={setCurvePoint} onDraft={setDraft}
+        curvePoint={curvePoint} curveEdit={curveEdit} scalePlan={draft ? plan : undefined}
         onSeek={(t) => { setRate(0); setTime(t); }}
         onChange={apply} onError={(m) => say(m, true)} onDropPayload={onDropPayload}
         onZoom={(dir) => setPps((p) => zoom(p ?? zoomPps, dir))}

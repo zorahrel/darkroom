@@ -1018,8 +1018,29 @@ export function setSpeed(plan: EditPlan, itemId: string, speed: number): EditPla
 // ---- Speed curve operations ---------------------------------------------------
 // Every one keeps the source window and re-times the piece (ripple), like setSpeed.
 
+/** How a curve edit treats the piece's length. */
+export type CurveOpts = {
+  /**
+   * Keep the piece exactly this many frames long ("durata fissa"): the curve's average
+   * moves `out` in the source instead of the piece's length on the timeline, so nothing
+   * after it ripples and every cut stays on its beat.
+   */
+  keepFrames?: number;
+  /** Seconds of the source: with keepFrames, `out` may not pass it (the edit is refused). */
+  sourceDuration?: number;
+};
+
+/** The `out` that makes a curved piece last `frames` frames from its `in`. */
+function fixedOut(item: EditItem, frames: number, fps: number, sourceDuration?: number): number {
+  const out = round6(item.in + (meanSpeed(item) * frames) / fps);
+  if (sourceDuration !== undefined && out > sourceDuration + 1e-6) {
+    throw new EditError(`durata fissa: servirebbe la sorgente fino a ${out.toFixed(2)} s, ma finisce a ${sourceDuration.toFixed(2)} s`);
+  }
+  return out;
+}
+
 /** Put a curve on a piece (null: back to constant speed at the curve's average). */
-export function setSpeedCurve(plan: EditPlan, itemId: string, points: SpeedPoint[] | null): EditPlan {
+export function setSpeedCurve(plan: EditPlan, itemId: string, points: SpeedPoint[] | null, opts: CurveOpts = {}): EditPlan {
   const { track, item } = locate(plan, itemId);
   if (points === null) {
     const { speedCurve: _drop, ...rest } = item;
@@ -1029,7 +1050,9 @@ export function setSpeedCurve(plan: EditPlan, itemId: string, points: SpeedPoint
   const clean = points.map((p) => ({ t: round6(p.t), speed: Math.round(p.speed * 1e4) / 1e4 }));
   const errors = curveErrors(clean);
   if (errors.length) throw new EditError(errors.join("; "));
-  return retime(plan, itemId, { ...item, speedCurve: clean, speed: round6(curveMean(clean)) });
+  const changed: EditItem = { ...item, speedCurve: clean, speed: round6(curveMean(clean)) };
+  if (opts.keepFrames) changed.out = fixedOut(changed, opts.keepFrames, plan.fps, opts.sourceDuration);
+  return retime(plan, itemId, changed);
 }
 
 /** The curve of a piece, or the flat one its constant speed draws. */
@@ -1040,7 +1063,7 @@ export const curveOf = (item: EditItem): SpeedPoint[] =>
  * Move point `index` to (t, speed). The end points keep t = 0 and 1; an inner point stays
  * between its neighbours (a frame-sized gap away), the speed within 0.1x..10x.
  */
-export function moveCurvePoint(plan: EditPlan, itemId: string, index: number, to: { t?: number; speed?: number }): EditPlan {
+export function moveCurvePoint(plan: EditPlan, itemId: string, index: number, to: { t?: number; speed?: number }, opts: CurveOpts = {}): EditPlan {
   const item = locate(plan, itemId).item;
   const pts = curveOf(item).map((p) => ({ ...p }));
   const p = pts[index];
@@ -1050,37 +1073,37 @@ export function moveCurvePoint(plan: EditPlan, itemId: string, index: number, to
     const gap = 1 / Math.max(2, itemFrames(item, plan.fps));
     p.t = Math.min(pts[index + 1]!.t - gap, Math.max(pts[index - 1]!.t + gap, to.t));
   }
-  return setSpeedCurve(plan, itemId, pts);
+  return setSpeedCurve(plan, itemId, pts, opts);
 }
 
 /** Add a point at t (0..1) on the curve as it is drawn there (the shape does not change much). */
-export function addCurvePoint(plan: EditPlan, itemId: string, t: number): EditPlan {
+export function addCurvePoint(plan: EditPlan, itemId: string, t: number, opts: CurveOpts = {}): EditPlan {
   const item = locate(plan, itemId).item;
   const pts = curveOf(item);
   if (pts.length >= 32) throw new EditError("la curva ha gia' il massimo di punti");
   const u = Math.min(1, Math.max(0, t));
   if (pts.some((p) => Math.abs(p.t - u) < 1e-4)) return plan;
   const speed = item.speedCurve ? curveSpeedAt(item.speedCurve, u) : item.speed;
-  return setSpeedCurve(plan, itemId, [...pts, { t: u, speed }].sort((a, b) => a.t - b.t));
+  return setSpeedCurve(plan, itemId, [...pts, { t: u, speed }].sort((a, b) => a.t - b.t), opts);
 }
 
 /** Remove an inner point (the two ends stay: they hold the curve to the piece's edges). */
-export function removeCurvePoint(plan: EditPlan, itemId: string, index: number): EditPlan {
+export function removeCurvePoint(plan: EditPlan, itemId: string, index: number, opts: CurveOpts = {}): EditPlan {
   const pts = curveOf(locate(plan, itemId).item);
   if (index <= 0 || index >= pts.length - 1) throw new EditError("i punti alle estremita' della curva non si tolgono: spostali");
-  return setSpeedCurve(plan, itemId, pts.filter((_, i) => i !== index));
+  return setSpeedCurve(plan, itemId, pts.filter((_, i) => i !== index), opts);
 }
 
 /**
  * Apply a preset shape. "Personalizzata" starts flat at the piece's current average speed,
  * so choosing it changes nothing until a point is dragged.
  */
-export function applySpeedPreset(plan: EditPlan, itemId: string, preset: SpeedPresetId): EditPlan {
+export function applySpeedPreset(plan: EditPlan, itemId: string, preset: SpeedPresetId, opts: CurveOpts = {}): EditPlan {
   const p = SPEED_PRESETS.find((x) => x.id === preset);
   if (!p) throw new EditError(`preset di velocita' "${preset}" sconosciuto`);
   const item = locate(plan, itemId).item;
   const pts = preset === "custom" ? p.points.map((x) => ({ t: x.t, speed: round6(meanSpeed(item)) })) : p.points;
-  return setSpeedCurve(plan, itemId, pts);
+  return setSpeedCurve(plan, itemId, pts, opts);
 }
 
 /**

@@ -106,6 +106,8 @@ test.describe.serial("curva di velocità sulla timeline", () => {
       viewport: { width: 1440, height: 900 },
       recordVideo: { dir: join(root, "video"), size: { width: 1440, height: 900 } },
     });
+    // This spec pins the stretching behaviour (the piece gets shorter): durata fissa off.
+    await context.addInitScript(() => localStorage.setItem("darkroom.edit.curveFixedLength", "0"));
     page = await context.newPage();
     page.on("pageerror", (e) => console.log("[pageerror]", e.message));
   });

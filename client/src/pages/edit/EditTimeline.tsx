@@ -4,12 +4,13 @@ import "@xzdarcy/react-timeline-editor/dist/react-timeline-editor.css";
 import "./timeline.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  addCurvePoint, canPlace, curveOf, findItem, frameAtSource, itemEndFrame, itemFrames, itemStartFrame, meanSpeed, move,
-  planDuration, removeCurvePoint, slipItem, sourceAtFrame, sourceKey, toFrame, trimEnd, trimStart,
+  canPlace, curveOf, findItem, frameAtSource, itemEndFrame, itemFrames, itemStartFrame, meanSpeed, move,
+  planDuration, slipItem, sourceAtFrame, sourceKey, toFrame, trimEnd, trimStart,
   type EditItem, type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import type { SpeedPoint } from "../../../../shared/speedCurve";
-import { CURVE_GRID, curvePath, gridLabels, dragCurvePoint, speedLabel, speedTag, speedToY, type Band, type CurveDrag } from "./curveView";
+import { CURVE_GRID, curvePath, gridLabels, speedLabel, speedTag, speedToY, type Band } from "./curveView";
+import type { CurveEditing } from "./curve/useCurveEditing";
 import type { Beats } from "./api";
 import { mediaUrl } from "./api";
 import {
@@ -61,9 +62,10 @@ type Props = {
   onZoom: (dir: 1 | -1) => void;
   /** The curve point picked on the selected piece (⌫ removes it instead of the piece). */
   curvePoint: CurvePoint | null;
-  onCurvePoint: (p: CurvePoint | null) => void;
-  /** The plan while a curve point is dragged (null: the gesture ended). */
-  onDraft: (plan: EditPlan | null) => void;
+  /** Every edit of the curve (drag, add, remove) goes through here, as in the inspector. */
+  curveEdit: CurveEditing;
+  /** The plan the horizontal scale follows: the committed one while a curve point is dragged. */
+  scalePlan?: EditPlan;
 };
 
 export type CurvePoint = { id: string; index: number };
@@ -108,7 +110,7 @@ export default function EditTimeline(p: Props) {
     return () => ro.disconnect();
   }, []);
 
-  const duration = planDuration(plan);
+  const duration = planDuration(p.scalePlan ?? plan);
   const { scale, split } = rulerStep(pps, fps);
   const scaleWidth = scale * pps;
   const minScaleCount = Math.max(1, Math.ceil((Math.max(duration, 1) + width / pps) / scale));
@@ -268,70 +270,12 @@ export default function EditTimeline(p: Props) {
 
   // ---- the speed curve of the selected piece --------------------------------------------
   const startCurveDrag = (e: React.PointerEvent, id: string, index: number, band: Band) => {
-    if (e.button !== 0) return;
-    // Ours, not the timeline's: no move of the piece, no slip.
-    e.preventDefault();
-    e.stopPropagation();
-    const cur = live.current;
-    const it = findItem(cur.plan, id);
-    if (!it) return;
-    const name = it.label ?? it.id;
-    if (e.altKey) {
-      try {
-        cur.onChange(removeCurvePoint(cur.plan, id, index), `tolto un punto della curva di «${name}»`);
-        cur.onCurvePoint(null);
-      } catch (err) {
-        cur.onError(err instanceof Error ? err.message : String(err));
-      }
-      return;
-    }
-    cur.onCurvePoint({ id, index });
-    const pt = curveOf(it)[index]!;
-    const g: CurveDrag = {
-      base: cur.plan, itemId: id, index, t0: pt.t, speed0: pt.speed,
-      width: (itemFrames(it, fps) / fps) * pps, band,
-    };
-    const x0 = e.clientX, y0 = e.clientY;
-    let last: EditPlan | null = null;
-    setCurveHot({ index, dragging: true });
-    const mv = (ev: PointerEvent) => {
-      try {
-        last = dragCurvePoint(g, ev.clientX - x0, ev.clientY - y0, ev.shiftKey);
-        live.current.onDraft(last);
-      } catch { /* a position the plan refuses: the last good one stays */ }
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", mv);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      setCurveHot(null);
-      const l = live.current;
-      l.onDraft(null);
-      const moved = last && findItem(last, id);
-      if (last && moved && JSON.stringify(moved.speedCurve) !== JSON.stringify(it.speedCurve)) {
-        const p2 = curveOf(moved)[index];
-        l.onChange(last, `curva di «${name}»: punto a ${speedLabel(p2?.speed ?? 1)}×, il pezzo dura ${(itemFrames(moved, fps) / fps).toFixed(2).replace(".", ",")} s`);
-      }
-    };
-    window.addEventListener("pointermove", mv);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
+    const it = findItem(live.current.plan, id);
+    if (!it || e.button !== 0) return;
+    if (!e.altKey) setCurveHot({ index, dragging: true });
+    p.curveEdit.pointerDown(e, id, index, { band, width: (itemFrames(it, fps) / fps) * pps, pps, snapPx: 3 }, () => setCurveHot(null));
   };
-  const addPointAt = (id: string, u: number) => {
-    const cur = live.current;
-    const it = findItem(cur.plan, id);
-    if (!it) return;
-    try {
-      const next = addCurvePoint(cur.plan, id, u);
-      if (next === cur.plan) return;
-      const pts = curveOf(findItem(next, id)!);
-      const index = pts.reduce((best, q, i) => (Math.abs(q.t - u) < Math.abs(pts[best]!.t - u) ? i : best), 0);
-      cur.onChange(next, `aggiunto un punto alla curva di «${it.label ?? it.id}»`);
-      cur.onCurvePoint({ id, index });
-    } catch (err) {
-      cur.onError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const addPointAt = (id: string, u: number) => p.curveEdit.add(id, u);
 
   // ---- drops from the library --------------------------------------------------------
   const timeAt = (clientX: number) => {
@@ -384,7 +328,7 @@ export default function EditTimeline(p: Props) {
       <PieceBlock
         item={it} fps={fps} pps={pps} kind={kind}
         selected={selected}
-        curve={kind === "video" && selected && !alt && g?.kind !== "move" ? {
+        curve={kind === "video" && selected && g?.kind !== "move" ? {
           point: p.curvePoint?.id === it.id ? p.curvePoint.index : null,
           hot: curveHot,
           onHover: (index) => setCurveHot((h) => (h?.dragging ? h : index === null ? null : { index, dragging: false })),
