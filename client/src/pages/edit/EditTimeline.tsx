@@ -415,7 +415,8 @@ function PieceBlock({ item, fps, pps, kind, selected, overlap, slipDt, alt, know
   const h = ROW_H[kind]! - 4;
   const fx = item.effects;
   const tags = [
-    item.speed !== 1 ? `${item.speed}×` : "",
+    // A speed fitted to a beat is a long decimal (0.777143): the label shows two digits.
+    item.speed !== 1 ? `${String(Math.round(item.speed * 100) / 100).replace(".", ",")}×` : "",
     fx.flashIn ? "flash" : "",
     fx.punchIn ? "colpo" : "",
     fx.pushIn ? "spinta" : "",
