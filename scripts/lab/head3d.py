@@ -200,7 +200,9 @@ def add_parser(sub):
                    help="head: testa e collo (busto fermo); bust: anche le spalle, se il busto girava con la testa")
     p.add_argument("--cut", type=float, default=0.3, help="in modo head, quante altezze-viso sotto il mento si tiene")
     p.add_argument("--iters", type=int, default=7000)
-    p.add_argument("--opacity-reg", type=float, default=0.01, help="peso che spinge giu' l'opacita' superflua (veli davanti alla pelle)")
+    # 18/12: col peso 0,01 (predefinito dal 17/12) sopravvive un terzo degli splat (21 mila contro 65 mila) e la pelle diventa velo:
+    # stessi dati, render 9,3/26,8/23,7 px contro 6,7/12,6 a peso 0, che rifa' il modello installato. Spento salvo richiesta
+    p.add_argument("--opacity-reg", type=float, default=0.0, help="peso che spinge giu' l'opacita' superflua (veli davanti alla pelle); 0 = spento")
     p.add_argument("--max-scale", type=float, default=0.02, help="splat piu' grandi di cosi' (metri) vengono potati")
     p.add_argument("--scale", type=float, default=0.5, help="scala dei fotogrammi per l'addestramento")
     p.add_argument("--strategy", choices=["default", "mcmc"], default="default", help="densificazione di gsplat (mcmc: meno frammenti)")

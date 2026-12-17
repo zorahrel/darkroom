@@ -149,6 +149,7 @@ def test_cli_training_options():
     head3d.add_parser(ap.add_subparsers(dest="cmd"))
     a = ap.parse_args(["head3d", "p", "scan-x"])
     assert (a.strategy, a.sh_degree, a.scale_reg, a.no_media) == ("default", 1, 0.0, False)
+    assert a.opacity_reg == 0.0  # col peso 0,01 la pipeline non rifaceva piu' il modello installato
     a = ap.parse_args(["head3d", "p", "scan-x", "--strategy", "mcmc", "--scale-reg", "0.01", "--cap-max", "150000"])
     assert (a.strategy, a.scale_reg, a.cap_max) == ("mcmc", 0.01, 150000)
 

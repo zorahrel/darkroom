@@ -584,7 +584,7 @@ def run(job):
     else:
         import torch
         params, (dr, dt, ca, cb) = train(imgs, labs, Kt, Rt, tt, pts, init_rgb, voxel, half, int(J.get("iters", 7000)), rt,
-                                         bool(J.get("pose_opt", True)), keep_fn, float(J.get("opacity_reg", 0.01)),
+                                         bool(J.get("pose_opt", True)), keep_fn, float(J.get("opacity_reg", 0.0)),
                                          J.get("strategy", "default"), int(J.get("sh_degree", 1)), float(J.get("scale_reg", 0.0)),
                                          int(J.get("cap_max", 0)), depths, depth_reg)
         with torch.no_grad():
