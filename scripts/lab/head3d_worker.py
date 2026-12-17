@@ -801,11 +801,11 @@ def media(job):
         if old:
             R, t, f = views["predefinito"][k]
             b, _ = render(old[0], R, t, f, size, size, bg=grey)
-            pair.append(np.hstack([label(b, f"predefinito  {th:+.0f}"), label(a, "nuovo")]))
+            pair.append(np.hstack([label(b, f"installato  {th:+.0f}"), label(a, "nuovo")]))
     write_mp4(os.path.join(mdir, "giro-nuovo.mp4"), solo)
     if pair:
         write_mp4(os.path.join(mdir, "giro-affiancato.mp4"), pair)
-    # tavola: fotogramma vero | predefinito | nuovo alla posa stimata dai punti del vero, 1x, senza schiarire
+    # tavola: installato | nuovo | fotogramma vero alla posa stimata dai punti del vero, 1x, senza schiarire
     ev = json.load(open(os.path.join(out, "eval.json"))) if os.path.exists(os.path.join(out, "eval.json")) else {}
     paths = [os.path.join(job, "frames", n) for n in J.get("holdout", [])]
     lms = detect_all(paths)
@@ -823,7 +823,7 @@ def media(job):
         x0, y0 = int(max(0, cx - half)), int(max(0, cy - half))
         x1, y1 = int(min(w, cx + half)), int(min(h, cy + half))
         panels = [label(real[y0:y1, x0:x1], name.rsplit(".", 1)[0], 1.0)]
-        for key, tag, m in (("vecchio", "predefinito", old), ("nuovo", "nuovo", new)):
+        for key, tag, m in (("vecchio", "installato", old), ("nuovo", "nuovo", new)):
             if m is None:
                 continue
             o = estimate(lm2.tolist(), m[1], w, h)
@@ -837,7 +837,8 @@ def media(job):
         panels[0] = np.vstack([panels[0], np.full((70, panels[0].shape[1], 3), 255, np.uint8)])
         cv2.putText(panels[0], "fotogramma vero (tenuto fuori)", (16, panels[0].shape[0] - 22), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
         hh = min(x.shape[0] for x in panels)
-        rows.append(np.hstack([x[:hh] for x in panels]))
+        # installato | nuovo | foto vera: il confronto che conta sta accanto, il vero chiude la riga (richiesta del 18/12)
+        rows.append(np.hstack([x[:hh] for x in panels[1:] + panels[:1]]))
     if rows:
         W = max(r.shape[1] for r in rows)
         rows = [np.hstack([r, np.full((r.shape[0], W - r.shape[1], 3), 255, np.uint8)]) for r in rows]
