@@ -159,15 +159,17 @@ export class WebCodecsFrames implements FrameSource {
       const data = new Uint8Array(size);
       const layout = await vf.copyTo(data);
       if (this.disposed || this.cache.has(idx)) return idx;
+      // copyTo() with no rect copies the VISIBLE rect only, so the buffer is a frame of the
+      // visible size. Declaring the decoder's coded size instead breaks wherever it pads
+      // (Windows' decoder codes 480x848 as 480x864): plane 0 then overlaps plane 1 and the
+      // VideoFrame constructor throws, leaving the monitor black.
+      const rect = vf.visibleRect ?? { width: vf.codedWidth, height: vf.codedHeight };
       const init: VideoFrameBufferInit = {
         format: vf.format!,
-        codedWidth: vf.codedWidth,
-        codedHeight: vf.codedHeight,
+        codedWidth: rect.width,
+        codedHeight: rect.height,
         timestamp: vf.timestamp,
         layout,
-        visibleRect: vf.visibleRect
-          ? { x: vf.visibleRect.x, y: vf.visibleRect.y, width: vf.visibleRect.width, height: vf.visibleRect.height }
-          : undefined,
         displayWidth: vf.displayWidth,
         displayHeight: vf.displayHeight,
         colorSpace: vf.colorSpace.toJSON(),
