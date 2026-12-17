@@ -134,7 +134,8 @@ export class PreviewEngine {
   private indexFor(layer: FrameLayer, src: FrameSource): number {
     if (layer.sourceFrame !== null) return layer.sourceFrame;
     const fps = src.frameCount / Math.max(1e-6, this.infos[sourceKey(layer.sourceRef)]?.duration ?? 1);
-    return Math.floor(layer.sourceTime * fps + 1e-6);
+    // Nearest source frame, as frameState picks it when the rate is known.
+    return Math.max(0, Math.round(layer.sourceTime * fps - 1e-6));
   }
 
   private stateAt(t: number) {
