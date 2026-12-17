@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
-  EditError, coverSize, itemFrames, itemStartFrame, planFrames, sourceKey, validatePlan, videoSegments, emptyPlan,
+  EditError, coverSize, flashEvents, frameAtSource, itemFrames, itemHits, itemStartFrame, planFrames, sourceAtFrame,
+  sourceKey, validatePlan, videoSegments, emptyPlan,
   type EditItem, type EditPlan, type SourceInfo, type SourceRef,
 } from "../shared/editPlan.ts";
 import { getClip, importClip, listAllClips, type ClipRow } from "./clips.ts";
@@ -190,18 +191,73 @@ export async function musicBeats(plan: EditPlan) {
 
 // ---- Render ----------------------------------------------------------------
 
-export type ResolvedSource = { path: string; width: number | null; height: number | null; duration: number };
+export type ResolvedSource = { path: string; width: number | null; height: number | null; duration: number; fps?: number | null };
 export type Resolved = (ref: SourceRef) => ResolvedSource;
 
 const num = (x: number): string => String(Math.round(x * 1e6) / 1e6);
 
-/** Slow motion is interpolated (motion-compensated), fast motion drops frames. */
-function speedChain(speed: number, fps: number): string {
-  if (Math.abs(speed - 1) < 1e-9) return `fps=${fps}`;
-  if (speed < 1) {
-    return `minterpolate=fps=${num(fps / speed)}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1,setpts=${num(1 / speed)}*PTS,fps=${fps}`;
-  }
-  return `setpts=PTS/${num(speed)},fps=${fps}`;
+/** Timestamp ticks per output frame on the remapped source (1/24000 s at 24 fps). */
+const TICKS = 1000;
+/** Source frames cloned before the first one, so the interpolator has one at or before 0. */
+const PRE = 2;
+
+/** `if(lt(N,mid),left,right)` tree over a table: log2(n) comparisons per frame. */
+function lookupExpr(vals: number[], lo: number, hi: number, tail: string): string {
+  if (lo === hi) return hi === vals.length - 1 ? tail : String(vals[lo]);
+  const mid = (lo + hi + 1) >> 1;
+  return `if(lt(N,${mid}),${lookupExpr(vals, lo, mid - 1, tail)},${lookupExpr(vals, mid, hi, tail)})`;
+}
+
+/**
+ * Time remapping, the ONE road for every speed (constant, slow, fast or a curve).
+ *
+ * Each source frame gets, as its timestamp, the timeline instant at which the piece shows
+ * it (the inverse of `sourceAtFrame`, the same map the preview reads), written frame by
+ * frame in a lookup on N. minterpolate then draws the output frames on the plan's own grid
+ * (k / fps), each one motion-interpolated at exactly its place between the two source
+ * frames around it, and an untouched copy when it falls on one. No rate is ever rounded,
+ * so nothing repeats: the old chain (minterpolate at fps/speed, then setpts in that
+ * stream's 1/30.88 s time base, then fps) rounded every scaled timestamp to the coarse
+ * tick and the fps filter duplicated one frame in three or four.
+ *
+ * Read window: from two source frames before the first one needed (the interpolator only
+ * draws between frames it holds: without them the first output repeats the second frame)
+ * to three past the last; PRE clones of the first frame cover a piece that starts at the
+ * source's 0, clones of the last cover a source that ends early (the render then holds it).
+ */
+export function remapInput(item: EditItem, len: number, fps: number, src: ResolvedSource): { ss: number; t: number; filters: string[] } {
+  const r = src.fps && src.fps > 0 ? src.fps : fps;
+  const pFirst = sourceAtFrame(item, 0, fps) * r;
+  const pLast = sourceAtFrame(item, len - 1, fps) * r;
+  const count = Math.max(1, Math.floor(src.duration * r + 1e-6));
+  const first = Math.min(count - 1, Math.max(0, Math.floor(pFirst + 1e-6) - 2));
+  const last = Math.ceil(pLast - 1e-6) + 3;
+  const realLast = Math.max(first, Math.min(last, count - 1));
+  // Seek half a frame before `first`: the accurate seek keeps exactly that frame first.
+  const ss = first > 0 ? (first - 0.5) / r : 0;
+  const t = (realLast + 0.5) / r - ss;
+  const stop = last - realLast + 2;
+  const total = PRE + (realLast - first + 1) + stop;
+  const ticks: number[] = [];
+  for (let j = 0; j < total; j++) ticks.push(Math.round(frameAtSource(item, (first - PRE + j) / r, fps) * TICKS));
+  // Past the table (should not happen) keep the last step, so timestamps keep rising.
+  const step = Math.max(1, ticks[total - 1]! - ticks[total - 2]!);
+  const tail = `(${ticks[total - 1]}+(N-${total - 1})*${step})`;
+  return {
+    ss,
+    t,
+    filters: [
+      `tpad=start=${PRE}:start_mode=clone:stop=${stop}:stop_mode=clone`,
+      `settb=1/${fps * TICKS}`,
+      `setpts='${lookupExpr(ticks, 0, total - 1, tail)}'`,
+      `minterpolate=fps=${fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1:scd=none`,
+      // Frames before the piece's first instant were only there to interpolate from.
+      "trim=start=0",
+      "setpts=PTS-STARTPTS",
+      `tpad=stop_mode=clone:stop=${len}`,
+      `trim=end_frame=${len}`,
+    ],
+  };
 }
 
 /** atempo takes 0.5..2 per stage in old builds: chain stages to reach 0.1..4. */
@@ -258,10 +314,8 @@ export function buildRenderArgs(plan: EditPlan, resolved: Resolved, outPath: str
     }
     const it = sg.item;
     const src = resolved(it.source);
-    // Read a handle past the last frame: interpolation needs the frame after, a dissolve
-    // reads the tail. tpad clones the last frame when the source really ends.
-    const readLen = Math.min((len / fps) * it.speed + 0.25, Math.max(0.05, src.duration - it.in));
-    const k = addInput(src.path, it.in, readLen);
+    const remap = remapInput(it, len, fps, src);
+    const k = addInput(src.path, remap.ss, remap.t);
     const sw = src.width ?? W;
     const sh = src.height ?? H;
     const { w: bw, h: bh } = coverSize(sw, sh, W, H);
@@ -270,20 +324,37 @@ export function buildRenderArgs(plan: EditPlan, resolved: Resolved, outPath: str
     const fx = it.effects;
     if (fx.pushIn) z.push(`(${num(fx.pushIn.from)}+${num(fx.pushIn.to - fx.pushIn.from)}*min(t,${num(pieceSec)})/${num(pieceSec)})`);
     if (fx.punchIn) z.push(`(1+${num(fx.punchIn.scale - 1)}*max(0,1-t/${num(fx.punchIn.duration)}))`);
+    // Hits inside the piece, on frame numbers (n) so the hit frame is exact.
+    for (const h of itemHits(it, fps)) {
+      if (h.punch) z.push(`(1+${num(h.punch.scale - 1)}*if(gte(n,${h.frame}),max(0,1-(n-${h.frame})/${num(fps * h.punch.duration)}),0))`);
+    }
     const scale = z.length
       ? `scale=w='trunc(${bw}*${z.join("*")}/2)*2':h='trunc(${bh}*${z.join("*")}/2)*2':eval=frame:flags=lanczos`
       : `scale=${bw}:${bh}:flags=lanczos`;
     const f: string[] = [
-      `[${k}:v]setpts=PTS-STARTPTS`,
-      speedChain(it.speed, fps),
-      `tpad=stop_mode=clone:stop=${len}`,
-      `trim=end_frame=${len}`,
+      `[${k}:v]${remap.filters[0]}`,
+      ...remap.filters.slice(1),
       "setpts=PTS-STARTPTS",
       scale,
       `crop=${W}:${H}`,
       "setsar=1",
     ];
-    if (fx.flashIn) f.push(`fade=t=in:st=0:d=${num(fx.flashIn)}:color=white`);
+    // Flash: one fade from white per flash event. A hit's flash cuts the piece into
+    // stretches (in the graph only: same stream, no re-read), each fading from its own event.
+    const flashes = flashEvents(it, fps);
+    if (flashes.some((e) => e.frame > 0)) {
+      const cuts = [0, ...flashes.map((e) => e.frame).filter((x) => x > 0), len];
+      const parts = cuts.length - 1;
+      graph.push(`${f.join(",")},split=${parts}${Array.from({ length: parts }, (_, j) => `[f${i}_${j}]`).join("")}`);
+      for (let j = 0; j < parts; j++) {
+        const a = cuts[j]!;
+        const ev = flashes.find((e) => e.frame === a);
+        const end = j === parts - 1 ? "" : `:end_frame=${cuts[j + 1]}`;
+        graph.push(`[f${i}_${j}]trim=start_frame=${a}${end},setpts=PTS-STARTPTS${ev ? `,fade=t=in:st=0:d=${num(ev.duration)}:color=white` : ""}[g${i}_${j}]`);
+      }
+      f.length = 0;
+      f.push(`${Array.from({ length: parts }, (_, j) => `[g${i}_${j}]`).join("")}concat=n=${parts}:v=1:a=0`);
+    } else if (fx.flashIn) f.push(`fade=t=in:st=0:d=${num(fx.flashIn)}:color=white`);
     if (fx.fadeIn) f.push(`fade=t=in:st=0:d=${num(fx.fadeIn)}`);
     if (fx.fadeOut) f.push(`fade=t=out:st=${num(Math.max(0, pieceSec - fx.fadeOut))}:d=${num(Math.min(fx.fadeOut, pieceSec))}`);
     f.push("format=yuv420p");
@@ -363,7 +434,7 @@ export function resolverFor(plan: EditPlan): Resolved {
   if (missing.length) throw new EditError(`sorgenti mancanti: ${missing.join(", ")}`);
   return (ref) => {
     const info = sources[sourceKey(ref)]!;
-    return { path: info.path, width: info.width, height: info.height, duration: info.duration };
+    return { path: info.path, width: info.width, height: info.height, duration: info.duration, fps: info.fps };
   };
 }
 

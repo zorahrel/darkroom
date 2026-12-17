@@ -12,9 +12,16 @@
  * User-facing error messages are in Italian (they reach Attilio through the UI).
  */
 
+import {
+  CURVE_MAX_SPEED, CURVE_MIN_SPEED, SPEED_PRESETS, curveErrors, curveMean, curveProgress, curveProgressInverse,
+  curveSpeedAt, scaleCurve, sliceCurve, type SpeedPoint, type SpeedPresetId,
+} from "./speedCurve.ts";
+
+export { SPEED_PRESETS, curveMean, curveSpeedAt, type SpeedPoint, type SpeedPresetId };
+
 export const EDIT_SCHEMA_VERSION = 1;
-export const MIN_SPEED = 0.1;
-export const MAX_SPEED = 4;
+export const MIN_SPEED = CURVE_MIN_SPEED;
+export const MAX_SPEED = CURVE_MAX_SPEED;
 
 /** A clip id of the project (`clips` table) or a path relative to the project root. */
 export type SourceRef = number | string;
@@ -32,6 +39,21 @@ export type Effects = {
   fadeOut?: number;
   /** Seconds of cross-dissolve from the previous piece (its handle past `out` is used). */
   dissolveIn?: number;
+  /**
+   * Hits INSIDE the piece: a flash and/or a zoom hit at a SOURCE second. Anchored to the
+   * source on purpose: when the speed curve changes, the flash stays on the action it marks
+   * (the leap), and the curve is what moves that action onto the drop.
+   */
+  hits?: Hit[];
+};
+
+export type Hit = {
+  /** Source second of the hit (inside the piece's in..out). */
+  src: number;
+  /** Seconds of white flash, fading to the picture. */
+  flash?: number;
+  /** Zoom hit: `scale` on the hit, linear back to 1 in `duration` seconds. */
+  punch?: { scale: number; duration: number };
 };
 
 export type EditItem = {
@@ -43,8 +65,18 @@ export type EditItem = {
   out: number;
   /** Timeline seconds (snapped to the frame grid). */
   start: number;
-  /** 1 = real time, 0.5 = slow motion at half speed. */
+  /**
+   * 1 = real time, 0.5 = slow motion at half speed. With a `speedCurve` this is the curve's
+   * average (kept in sync by validation and the operations), so a reader that ignores the
+   * curve still gets the piece's right length.
+   */
   speed: number;
+  /**
+   * Time remapping: speed over the piece, points at t = 0..1 of its timeline length (see
+   * shared/speedCurve.ts). The source window stays in..out; the piece lasts
+   * (out - in) / average speed. Video pieces only.
+   */
+  speedCurve?: SpeedPoint[];
   effects: Effects;
   /** Linear gain, audio items only (video items are rendered muted). */
   gain?: number;
@@ -120,9 +152,12 @@ export const frameTime = (f: number, fps: number): number => f / fps;
 /** Snap a timeline time to the frame grid. */
 export const snapToFrame = (t: number, fps: number): number => toFrame(t, fps) / fps;
 
+/** Average speed of a piece: the curve's integral, or the constant speed. */
+export const meanSpeed = (item: EditItem): number => (item.speedCurve ? curveMean(item.speedCurve) : item.speed);
+
 /** Length of a piece on the timeline, in frames. */
 export function itemFrames(item: EditItem, fps: number): number {
-  return Math.round(((item.out - item.in) / item.speed) * fps);
+  return Math.round(((item.out - item.in) / meanSpeed(item)) * fps);
 }
 export const itemStartFrame = (item: EditItem, fps: number): number => toFrame(item.start, fps);
 export const itemEndFrame = (item: EditItem, fps: number): number =>
@@ -141,23 +176,72 @@ export function planFrames(plan: EditPlan): number {
 }
 export const planDuration = (plan: EditPlan): number => planFrames(plan) / plan.fps;
 
+// ---- Time map: timeline frame -> source second ----------------------------------
+// THE one mapping of the editor. Local frame x (0 = the piece's first output frame, may be
+// fractional) shows source second in + (out - in) * progress(x / n): the piece starts
+// exactly on `in` and reaches exactly `out` after its n frames, whatever the rounding of n,
+// so two contiguous pieces of the same source (in == previous out) join without a jump.
+// Past either end it continues at the end speed (dissolve handles, interpolation handles).
+
+/** Source seconds per output frame at local frame x (the effective speed / fps). */
+function stepAt(item: EditItem, x: number, n: number): number {
+  const base = (item.out - item.in) / n;
+  if (!item.speedCurve) return base;
+  const u = Math.min(1, Math.max(0, x / n));
+  return (base * curveSpeedAt(item.speedCurve, u)) / curveMean(item.speedCurve);
+}
+
+/** Source second at local frame `x` of a piece (continuous, extrapolated past the ends). */
+export function sourceAtFrame(item: EditItem, x: number, fps: number): number {
+  const n = itemFrames(item, fps);
+  if (x <= 0) return item.in + x * stepAt(item, 0, n);
+  if (x >= n) return item.out + (x - n) * stepAt(item, n, n);
+  const p = item.speedCurve ? curveProgress(item.speedCurve, x / n) : x / n;
+  return item.in + (item.out - item.in) * p;
+}
+
+/** Inverse of `sourceAtFrame`: the (fractional) local frame at which source second `s` shows. */
+export function frameAtSource(item: EditItem, s: number, fps: number): number {
+  const n = itemFrames(item, fps);
+  if (s <= item.in) return (s - item.in) / stepAt(item, 0, n);
+  if (s >= item.out) return n + (s - item.out) / stepAt(item, n, n);
+  const p = (s - item.in) / (item.out - item.in);
+  return n * (item.speedCurve ? curveProgressInverse(item.speedCurve, p) : p);
+}
+
+/** Effective speed (source seconds per timeline second) at local frame x. */
+export const speedAtFrame = (item: EditItem, x: number, fps: number): number =>
+  stepAt(item, x, itemFrames(item, fps)) * fps;
+
 /**
  * Source second shown at timeline second `t`, or null when `t` is outside the piece.
- * Continuous on purpose: the render interpolates slow motion, the preview may round it
- * down to the source frame (`timelineFrameToSource` does the frame-exact version).
+ * Continuous on purpose: the render interpolates between source frames, the preview shows
+ * the nearest one (`timelineFrameToSource` does the frame-exact version).
  */
 export function timelineToSource(item: EditItem, t: number, fps: number): number | null {
   const s = itemStartFrame(item, fps) / fps;
   const e = itemEndFrame(item, fps) / fps;
   if (t < s - 1e-9 || t >= e - 1e-9) return null;
-  return Math.min(item.out, item.in + (t - s) * item.speed);
+  return Math.min(item.out, sourceAtFrame(item, (t - s) * fps, fps));
 }
 
-/** Source second for the k-th frame of a timeline (frame-exact, same rounding as the render). */
+/** Source second for the k-th frame of a timeline (frame-exact, same mapping as the render). */
 export function timelineFrameToSource(item: EditItem, frame: number, fps: number): number | null {
   const k = frame - itemStartFrame(item, fps);
   if (k < 0 || k >= itemFrames(item, fps)) return null;
-  return item.in + (k / fps) * item.speed;
+  return sourceAtFrame(item, k, fps);
+}
+
+/** The hits of a piece that fall inside it, on its local frames (rounded), in order. */
+export type HitAt = { frame: number; flash?: number; punch?: { scale: number; duration: number } };
+export function itemHits(item: EditItem, fps: number): HitAt[] {
+  const hits = item.effects.hits;
+  if (!hits?.length) return [];
+  const n = itemFrames(item, fps);
+  return hits
+    .map((h) => ({ frame: Math.round(frameAtSource(item, h.src, fps)), ...(h.flash ? { flash: h.flash } : {}), ...(h.punch ? { punch: h.punch } : {}) }))
+    .filter((h) => h.frame >= 0 && h.frame < n)
+    .sort((a, b) => a.frame - b.frame);
 }
 
 /** The piece on a track that covers timeline second `t`. */
@@ -241,6 +325,37 @@ export function blackLevel(fx: Effects, t: number, pieceSec: number): number {
   return 1 - keep;
 }
 
+/**
+ * Flash events of a piece: the head flash (frame 0) and the hits that flash, in order. The
+ * flash on screen is the LATEST event's: a new flash restarts it (the render cuts the piece
+ * at each event and fades from white there).
+ */
+export function flashEvents(item: EditItem, fps: number): { frame: number; duration: number }[] {
+  const out: { frame: number; duration: number }[] = [];
+  if (item.effects.flashIn) out.push({ frame: 0, duration: item.effects.flashIn });
+  for (const h of itemHits(item, fps)) if (h.flash) {
+    if (out.length && out[out.length - 1]!.frame === h.frame) out.pop();
+    out.push({ frame: h.frame, duration: h.flash });
+  }
+  return out;
+}
+
+/** White flash opacity at local frame k, hits included. */
+export function flashAtFrame(item: EditItem, k: number, fps: number): number {
+  let level = 0;
+  for (const e of flashEvents(item, fps)) if (k >= e.frame) level = 1 - clamp01((k - e.frame) / fps / e.duration);
+  return level;
+}
+
+/** Zoom factor of the hits (not the head punch) at local frame k. */
+export function hitZoomAtFrame(item: EditItem, k: number, fps: number): number {
+  let z = 1;
+  for (const h of itemHits(item, fps)) {
+    if (h.punch && k >= h.frame) z *= 1 + (h.punch.scale - 1) * Math.max(0, 1 - (k - h.frame) / (fps * h.punch.duration));
+  }
+  return z;
+}
+
 /** One piece as it appears on an output frame. */
 export type FrameLayer = {
   item: EditItem;
@@ -249,14 +364,13 @@ export type FrameLayer = {
   localFrame: number;
   /** Piece seconds (the `t` of the render's per-piece filters). */
   localTime: number;
-  /** Source second, continuous: in + localTime * speed. */
+  /** Source second, continuous (`sourceAtFrame`). */
   sourceTime: number;
   /**
    * Index of the source frame to show, counted from the source's first frame, when the
-   * source frame rate is known. Same pick as the render: the input seek keeps the first
-   * frame at or after `in`; slow motion repeats frames (the render interpolates between
-   * them and lands on this very frame when the instant falls on one); real and fast
-   * speed take what ffmpeg's `fps` filter keeps.
+   * source frame rate is known: the NEAREST one to `sourceTime`. The render interpolates
+   * between source frames at that very instant and gives back this frame exactly when the
+   * instant falls on it.
    */
   sourceFrame: number | null;
   /** Multiplier on the cover size (push and punch combined). */
@@ -284,17 +398,12 @@ export type FrameStateOptions = {
 };
 
 /** Source frame index for a piece's k-th output frame (see FrameLayer.sourceFrame). */
-export function sourceFrameIndex(item: EditItem, k: number, speed: number, fps: number, srcFps: number): number {
-  const first = Math.ceil(item.in * srcFps - 1e-6);
-  const step = (speed * srcFps) / fps;
-  if (speed < 1) return first + Math.floor(k * step + 1e-6);
-  // fps filter, rounding to nearest: output k keeps the last input whose time rounds to <= k.
-  return first + Math.max(0, Math.ceil((k + 0.5) * step - 1e-6) - 1);
+export function sourceFrameIndex(item: EditItem, k: number, fps: number, srcFps: number): number {
+  return Math.max(0, Math.round(sourceAtFrame(item, k, fps) * srcFps - 1e-6));
 }
 
 function layerAt(seg: Extract<VideoSegment, { kind: "item" }>, frame: number, fps: number, opts: FrameStateOptions): FrameLayer {
   const item = seg.item;
-  const speed = item.speed;
   const k = frame - seg.start;
   const localTime = k / fps;
   const pieceSec = seg.frames / fps;
@@ -304,10 +413,10 @@ function layerAt(seg: Extract<VideoSegment, { kind: "item" }>, frame: number, fp
     sourceRef: item.source,
     localFrame: k,
     localTime,
-    sourceTime: item.in + localTime * speed,
-    sourceFrame: r && r > 0 ? sourceFrameIndex(item, k, speed, fps, r) : null,
-    zoom: pushZoom(item.effects, localTime, pieceSec) * punchZoom(item.effects, localTime),
-    flash: flashLevel(item.effects, localTime),
+    sourceTime: sourceAtFrame(item, k, fps),
+    sourceFrame: r && r > 0 ? sourceFrameIndex(item, k, fps, r) : null,
+    zoom: pushZoom(item.effects, localTime, pieceSec) * punchZoom(item.effects, localTime) * hitZoomAtFrame(item, k, fps),
+    flash: flashAtFrame(item, k, fps),
     black: blackLevel(item.effects, localTime, pieceSec),
   };
 }
@@ -409,7 +518,7 @@ function checkEffects(e: unknown, where: string, errors: string[]): Effects {
     errors.push(`${where}: gli effetti devono essere un oggetto`);
     return {};
   }
-  const known = ["flashIn", "punchIn", "pushIn", "fadeIn", "fadeOut", "dissolveIn"];
+  const known = ["flashIn", "punchIn", "pushIn", "fadeIn", "fadeOut", "dissolveIn", "hits"];
   for (const k of Object.keys(e)) if (!known.includes(k)) errors.push(`${where}: effetto sconosciuto "${k}"`);
   const secs = (k: "flashIn" | "fadeIn" | "fadeOut" | "dissolveIn") => {
     const v = e[k];
@@ -425,6 +534,23 @@ function checkEffects(e: unknown, where: string, errors: string[]): Effects {
     if (!isObj(p) || !isNum(p.scale) || p.scale < 1 || p.scale > 3 || !isNum(p.duration) || p.duration <= 0 || p.duration > 10) {
       errors.push(`${where}: punchIn vuole {scale fra 1 e 3, duration in secondi}`);
     }
+  }
+  if (e.hits !== undefined) {
+    if (!Array.isArray(e.hits)) errors.push(`${where}: hits deve essere un elenco`);
+    else e.hits.forEach((h, i) => {
+      const w = `${where}, colpo ${i + 1}`;
+      if (!isObj(h) || !isNum(h.src) || h.src < 0) {
+        errors.push(`${w}: vuole src (secondo della sorgente)`);
+        return;
+      }
+      for (const k of Object.keys(h)) if (!["src", "flash", "punch"].includes(k)) errors.push(`${w}: campo sconosciuto "${k}"`);
+      if (h.flash !== undefined && (!isNum(h.flash) || h.flash <= 0 || h.flash > 10)) errors.push(`${w}: flash va in secondi, fra 0 e 10`);
+      const p = h.punch as Record<string, unknown> | undefined;
+      if (p !== undefined && (!isObj(p) || !isNum(p.scale) || p.scale < 1 || p.scale > 3 || !isNum(p.duration) || p.duration <= 0 || p.duration > 10)) {
+        errors.push(`${w}: punch vuole {scale fra 1 e 3, duration in secondi}`);
+      }
+      if (h.flash === undefined && p === undefined) errors.push(`${w}: senza flash ne' punch non fa niente`);
+    });
   }
   if (e.pushIn !== undefined) {
     const p = e.pushIn as Record<string, unknown>;
@@ -484,7 +610,14 @@ export function validatePlan(input: unknown, ctx: { sourceDuration?: SourceDurat
       else if (itemIds.has(raw.id)) errors.push(`${name}: id ripetuto`);
       else itemIds.add(raw.id);
       checkSourceRef(raw.source, name, errors);
-      const speed = raw.speed === undefined ? 1 : raw.speed;
+      let speed = raw.speed === undefined ? 1 : raw.speed;
+      if (raw.speedCurve !== undefined) {
+        const ce = curveErrors(raw.speedCurve);
+        for (const m of ce) errors.push(`${name}: ${m}`);
+        if (kind === "audio") errors.push(`${name}: la curva di velocita' vale solo sui pezzi video`);
+        // The constant speed of a curved piece is its average: written back, never trusted.
+        if (!ce.length) speed = round6(curveMean(raw.speedCurve as SpeedPoint[]));
+      }
       if (!isNum(speed) || speed < MIN_SPEED || speed > MAX_SPEED) errors.push(`${name}: la velocita' va da ${MIN_SPEED} a ${MAX_SPEED} (trovata ${String(speed)})`);
       if (!isNum(raw.in) || raw.in < 0) errors.push(`${name}: l'ingresso deve essere un numero >= 0`);
       if (!isNum(raw.out)) errors.push(`${name}: l'uscita deve essere un numero`);
@@ -624,6 +757,44 @@ function uniqueId(plan: EditPlan, base: string): string {
 const lerp = (a: number, b: number, x: number) => a + (b - a) * x;
 const round6 = (x: number) => Math.round(x * 1e6) / 1e6;
 
+/**
+ * Scale a curve so that a source window of `span` seconds lasts exactly `frames` frames.
+ * Speeds are rounded to 4 decimals, so the mean is checked after rounding.
+ */
+function fitCurve(points: SpeedPoint[], span: number, frames: number, fps: number): SpeedPoint[] {
+  const want = (span * fps) / frames;
+  let c = scaleCurve(points, want / curveMean(points));
+  for (let i = 0; i < 4 && Math.round((span / curveMean(c)) * fps) !== frames; i++) {
+    c = c.map((p) => ({ t: p.t, speed: p.speed * (want / curveMean(c)) }));
+  }
+  return c;
+}
+
+/**
+ * A curved piece trimmed to its local frames a..b (a < 0 or b > n extend it): the curve is
+ * cut where the trim cuts, or continued flat at the end speed where the trim extends, then
+ * fitted so that the new piece lasts exactly b - a frames. What stays on screen keeps its
+ * timing; nothing outside the trim moves.
+ */
+function retrimCurve(item: EditItem, a: number, b: number, fps: number, sourceDuration?: number): Pick<EditItem, "in" | "out" | "speed" | "speedCurve"> {
+  const n = itemFrames(item, fps);
+  const c = item.speedCurve!;
+  const newIn = Math.max(0, round6(sourceAtFrame(item, a, fps)));
+  let newOut = round6(sourceAtFrame(item, b, fps));
+  if (sourceDuration !== undefined) newOut = Math.min(newOut, sourceDuration);
+  const N = b - a;
+  let pts: SpeedPoint[] = c;
+  if (a > 0) pts = sliceCurve(pts, a / n, 1);
+  if (b < n) pts = sliceCurve(pts, 0, (b - Math.max(0, a)) / (n - Math.max(0, a)));
+  if (a < 0) pts = [{ t: 0, speed: pts[0]!.speed }, ...pts.map((p) => ({ t: round6((-a + p.t * n) / (n - a)), speed: p.speed }))];
+  if (b > n) {
+    const m = n - Math.min(0, a);
+    pts = [...pts.map((p) => ({ t: round6((p.t * m) / (m + b - n)), speed: p.speed })), { t: 1, speed: pts[pts.length - 1]!.speed }];
+  }
+  const fitted = fitCurve(pts, newOut - newIn, N, fps);
+  return { in: newIn, out: newOut, speedCurve: fitted, speed: round6(curveMean(fitted)) };
+}
+
 /** Cut a piece in two at timeline second `t` (snapped to the frame). */
 export function splitAt(plan: EditPlan, itemId: string, t: number): EditPlan {
   const { ti, track, item } = locate(plan, itemId);
@@ -632,12 +803,26 @@ export function splitAt(plan: EditPlan, itemId: string, t: number): EditPlan {
   const n = itemFrames(item, fps);
   const k = toFrame(t, fps) - s;
   if (k < 1 || k >= n) throw new EditError(`il taglio deve cadere dentro "${itemId}", ad almeno un fotogramma dai bordi`);
-  const cut = round6(item.in + (k / fps) * item.speed);
-  const { fadeOut, pushIn, ...headFx } = item.effects;
+  const cut = round6(sourceAtFrame(item, k, fps));
+  const { fadeOut, pushIn, hits, ...headFx } = item.effects;
   const tailFx: Effects = {};
   if (fadeOut !== undefined) tailFx.fadeOut = fadeOut;
   const left: EditItem = { ...item, out: cut, effects: { ...headFx } };
   const right: EditItem = { ...item, id: uniqueId(plan, item.id), in: cut, start: (s + k) / fps, effects: tailFx };
+  if (hits?.length) {
+    const l = hits.filter((h) => h.src < cut);
+    const r = hits.filter((h) => h.src >= cut);
+    if (l.length) left.effects.hits = l;
+    if (r.length) right.effects.hits = r;
+  }
+  if (item.speedCurve) {
+    // Each half keeps its stretch of the curve, scaled so that it lasts exactly k and n - k
+    // frames: the cut is invisible, both in time and in speed.
+    left.speedCurve = fitCurve(sliceCurve(item.speedCurve, 0, k / n), cut - item.in, k, fps);
+    right.speedCurve = fitCurve(sliceCurve(item.speedCurve, k / n, 1), item.out - cut, n - k, fps);
+    left.speed = round6(curveMean(left.speedCurve));
+    right.speed = round6(curveMean(right.speedCurve));
+  }
   if (pushIn) {
     // The push keeps its speed across the cut: each half takes its share of the zoom.
     const mid = round6(lerp(pushIn.from, pushIn.to, k / n));
@@ -662,7 +847,7 @@ export function trimStart(plan: EditPlan, itemId: string, t: number, opts: TrimO
   const e = itemEndFrame(item, fps);
   let target = toFrame(t, fps);
   // Cannot read before the source's first second.
-  target = Math.max(target, s - Math.floor((item.in / item.speed) * fps + 1e-6));
+  target = Math.max(target, s - Math.floor((item.in / meanSpeed(item)) * fps + 1e-6));
   target = Math.min(target, e - 1);
   if (!opts.ripple) {
     const prev = ii > 0 ? track.items[ii - 1] : undefined;
@@ -670,12 +855,13 @@ export function trimStart(plan: EditPlan, itemId: string, t: number, opts: TrimO
   }
   const delta = target - s;
   if (!delta) return plan;
-  const newIn = Math.max(0, round6(item.in + (delta / fps) * item.speed));
+  const reshaped = item.speedCurve ? retrimCurve(item, delta, itemFrames(item, fps), fps) : null;
+  const newIn = reshaped ? reshaped.in : Math.max(0, round6(item.in + (delta / fps) * item.speed));
   if (!opts.ripple) {
-    const trimmed: EditItem = { ...item, in: newIn, start: target / fps };
+    const trimmed: EditItem = { ...item, ...reshaped, in: newIn, start: target / fps };
     return withTrack(plan, ti, track.items.map((x) => (x.id === itemId ? trimmed : x)));
   }
-  const trimmed: EditItem = { ...item, in: newIn };
+  const trimmed: EditItem = { ...item, ...reshaped, in: newIn };
   const change = itemFrames(trimmed, fps) - itemFrames(item, fps);
   const items = shiftAfter(track.items.map((x) => (x.id === itemId ? trimmed : x)), e, change, fps, itemId);
   return withTrack(plan, ti, items);
@@ -689,13 +875,19 @@ export function trimEnd(plan: EditPlan, itemId: string, t: number, opts: TrimOpt
   const e = itemEndFrame(item, fps);
   let target = Math.max(toFrame(t, fps), s + 1);
   if (opts.sourceDuration !== undefined) {
-    target = Math.min(target, s + Math.floor(((opts.sourceDuration - item.in) / item.speed) * fps + 1e-6));
+    target = Math.min(target, s + Math.floor(((opts.sourceDuration - item.in) / meanSpeed(item)) * fps + 1e-6));
   }
   if (!opts.ripple) {
     const next = track.items[ii + 1];
     if (next) target = Math.min(target, itemStartFrame(next, fps));
   }
   if (target === e) return plan;
+  if (item.speedCurve) {
+    const reshaped = retrimCurve(item, 0, target - s, fps, opts.sourceDuration);
+    let items = track.items.map((x) => (x.id === itemId ? { ...item, ...reshaped } : x));
+    if (opts.ripple) items = shiftAfter(items, e, target - e, fps, itemId);
+    return withTrack(plan, ti, items);
+  }
   let newOut = round6(item.in + ((target - s) / fps) * item.speed);
   if (opts.sourceDuration !== undefined) newOut = Math.min(newOut, opts.sourceDuration);
   const trimmed: EditItem = { ...item, out: newOut };
@@ -781,18 +973,152 @@ export function move(plan: EditPlan, itemId: string, start: number, trackId?: st
   return withTrack(removed, toTi, [...removed.tracks[toTi]!.items, moved]);
 }
 
-/** Change speed keeping the source window; the piece grows or shrinks and the track ripples. */
-export function setSpeed(plan: EditPlan, itemId: string, speed: number): EditPlan {
-  if (!Number.isFinite(speed) || speed < MIN_SPEED || speed > MAX_SPEED) {
-    throw new EditError(`la velocita' va da ${MIN_SPEED} a ${MAX_SPEED}`);
-  }
+/** Swap a piece for a re-timed one; what follows on the track ripples by the change. */
+function retime(plan: EditPlan, itemId: string, changed: EditItem): EditPlan {
   const { ti, track, item } = locate(plan, itemId);
   const fps = plan.fps;
-  const changed: EditItem = { ...item, speed };
   if (itemFrames(changed, fps) < 1) throw new EditError("a questa velocita' il pezzo dura meno di un fotogramma");
   const e = itemEndFrame(item, fps);
   const items = shiftAfter(track.items.map((x) => (x.id === itemId ? changed : x)), e, itemFrames(changed, fps) - itemFrames(item, fps), fps, itemId);
   return withTrack(plan, ti, items);
+}
+
+/**
+ * Constant speed, keeping the source window; the piece grows or shrinks and the track
+ * ripples. A curve on the piece is dropped: a number in the speed field means constant.
+ */
+export function setSpeed(plan: EditPlan, itemId: string, speed: number): EditPlan {
+  if (!Number.isFinite(speed) || speed < MIN_SPEED || speed > MAX_SPEED) {
+    throw new EditError(`la velocita' va da ${MIN_SPEED} a ${MAX_SPEED}`);
+  }
+  const { speedCurve: _drop, ...item } = locate(plan, itemId).item;
+  return retime(plan, itemId, { ...item, speed });
+}
+
+// ---- Speed curve operations ---------------------------------------------------
+// Every one keeps the source window and re-times the piece (ripple), like setSpeed.
+
+/** Put a curve on a piece (null: back to constant speed at the curve's average). */
+export function setSpeedCurve(plan: EditPlan, itemId: string, points: SpeedPoint[] | null): EditPlan {
+  const { track, item } = locate(plan, itemId);
+  if (points === null) {
+    const { speedCurve: _drop, ...rest } = item;
+    return retime(plan, itemId, { ...rest, speed: round6(meanSpeed(item)) });
+  }
+  if (track.kind !== "video") throw new EditError("la curva di velocita' vale solo sui pezzi video");
+  const clean = points.map((p) => ({ t: round6(p.t), speed: Math.round(p.speed * 1e4) / 1e4 }));
+  const errors = curveErrors(clean);
+  if (errors.length) throw new EditError(errors.join("; "));
+  return retime(plan, itemId, { ...item, speedCurve: clean, speed: round6(curveMean(clean)) });
+}
+
+/** The curve of a piece, or the flat one its constant speed draws. */
+export const curveOf = (item: EditItem): SpeedPoint[] =>
+  item.speedCurve ?? [{ t: 0, speed: item.speed }, { t: 1, speed: item.speed }];
+
+/**
+ * Move point `index` to (t, speed). The end points keep t = 0 and 1; an inner point stays
+ * between its neighbours (a frame-sized gap away), the speed within 0.1x..10x.
+ */
+export function moveCurvePoint(plan: EditPlan, itemId: string, index: number, to: { t?: number; speed?: number }): EditPlan {
+  const item = locate(plan, itemId).item;
+  const pts = curveOf(item).map((p) => ({ ...p }));
+  const p = pts[index];
+  if (!p) throw new EditError(`la curva non ha un punto ${index + 1}`);
+  if (to.speed !== undefined) p.speed = Math.min(MAX_SPEED, Math.max(MIN_SPEED, to.speed));
+  if (to.t !== undefined && index > 0 && index < pts.length - 1) {
+    const gap = 1 / Math.max(2, itemFrames(item, plan.fps));
+    p.t = Math.min(pts[index + 1]!.t - gap, Math.max(pts[index - 1]!.t + gap, to.t));
+  }
+  return setSpeedCurve(plan, itemId, pts);
+}
+
+/** Add a point at t (0..1) on the curve as it is drawn there (the shape does not change much). */
+export function addCurvePoint(plan: EditPlan, itemId: string, t: number): EditPlan {
+  const item = locate(plan, itemId).item;
+  const pts = curveOf(item);
+  if (pts.length >= 32) throw new EditError("la curva ha gia' il massimo di punti");
+  const u = Math.min(1, Math.max(0, t));
+  if (pts.some((p) => Math.abs(p.t - u) < 1e-4)) return plan;
+  const speed = item.speedCurve ? curveSpeedAt(item.speedCurve, u) : item.speed;
+  return setSpeedCurve(plan, itemId, [...pts, { t: u, speed }].sort((a, b) => a.t - b.t));
+}
+
+/** Remove an inner point (the two ends stay: they hold the curve to the piece's edges). */
+export function removeCurvePoint(plan: EditPlan, itemId: string, index: number): EditPlan {
+  const pts = curveOf(locate(plan, itemId).item);
+  if (index <= 0 || index >= pts.length - 1) throw new EditError("i punti alle estremita' della curva non si tolgono: spostali");
+  return setSpeedCurve(plan, itemId, pts.filter((_, i) => i !== index));
+}
+
+/**
+ * Apply a preset shape. "Personalizzata" starts flat at the piece's current average speed,
+ * so choosing it changes nothing until a point is dragged.
+ */
+export function applySpeedPreset(plan: EditPlan, itemId: string, preset: SpeedPresetId): EditPlan {
+  const p = SPEED_PRESETS.find((x) => x.id === preset);
+  if (!p) throw new EditError(`preset di velocita' "${preset}" sconosciuto`);
+  const item = locate(plan, itemId).item;
+  const pts = preset === "custom" ? p.points.map((x) => ({ t: x.t, speed: round6(meanSpeed(item)) })) : p.points;
+  return setSpeedCurve(plan, itemId, pts);
+}
+
+/**
+ * "Lisci": the run of pieces around `itemId` that play the same source back to back
+ * (each one starts where the previous ends, on the timeline and in the source) becomes ONE
+ * piece with a speed curve instead of steps. The total length is kept to the frame; the
+ * speed passes through each old piece's speed at its middle. The later pieces' head flash
+ * and zoom hit become hits at their first source second, so they stay on the same action.
+ */
+export function smoothRun(plan: EditPlan, itemId: string): EditPlan {
+  const { ti, track } = locate(plan, itemId);
+  if (track.kind !== "video") throw new EditError("si lisciano solo i pezzi video");
+  const fps = plan.fps;
+  const items = track.items;
+  const i0 = items.findIndex((x) => x.id === itemId);
+  const joins = (a: EditItem, b: EditItem) =>
+    sourceKey(a.source) === sourceKey(b.source) && itemEndFrame(a, fps) === itemStartFrame(b, fps) && Math.abs(a.out - b.in) < 0.5 / fps;
+  let a = i0;
+  let b = i0;
+  while (a > 0 && joins(items[a - 1]!, items[a]!)) a--;
+  while (b < items.length - 1 && joins(items[b]!, items[b + 1]!)) b++;
+  if (a === b) throw new EditError("non ci sono gradini da lisciare: il pezzo non continua la stessa ripresa di un vicino");
+  const run = items.slice(a, b + 1);
+  const total = run.reduce((acc, it) => acc + itemFrames(it, fps), 0);
+  const pts: SpeedPoint[] = [];
+  let at = 0;
+  for (const it of run) {
+    const n = itemFrames(it, fps);
+    for (const p of curveOf(it)) {
+      // Each old piece contributes its own points (constant: one in its middle).
+      if (!it.speedCurve && p.t !== 0) continue;
+      const t = it.speedCurve ? (at + p.t * n) / total : (at + n / 2) / total;
+      const speed = it.speedCurve ? p.speed : it.speed;
+      if (!pts.length || t > pts[pts.length - 1]!.t + 1e-6) pts.push({ t: round6(t), speed });
+    }
+    at += n;
+  }
+  pts[0] = { t: 0, speed: pts[0]!.speed };
+  if (pts[pts.length - 1]!.t < 1) pts.push({ t: 1, speed: pts[pts.length - 1]!.speed });
+  if (pts.length > 32) throw new EditError("troppi punti: lisciare meno pezzi alla volta");
+  const first = run[0]!;
+  const last = run[run.length - 1]!;
+  const hits: Hit[] = [...(first.effects.hits ?? [])];
+  for (const it of run.slice(1)) {
+    const fx = it.effects;
+    if (fx.flashIn || fx.punchIn) hits.push({ src: it.in, ...(fx.flashIn ? { flash: fx.flashIn } : {}), ...(fx.punchIn ? { punch: fx.punchIn } : {}) });
+    hits.push(...(fx.hits ?? []));
+  }
+  const { fadeOut: _f, hits: _h, ...headFx } = first.effects;
+  const effects: Effects = { ...headFx };
+  if (last.effects.fadeOut) effects.fadeOut = last.effects.fadeOut;
+  if (hits.length) effects.hits = hits;
+  const curve = fitCurve(pts, last.out - first.in, total, fps);
+  const merged: EditItem = {
+    ...first, out: last.out, speedCurve: curve, speed: round6(curveMean(curve)), effects,
+    ...(run.some((x) => x.label) ? { label: run.map((x) => x.label ?? x.id).join(" + ") } : {}),
+  };
+  return withTrack(plan, ti, [...items.slice(0, a), merged, ...items.slice(b + 1)]);
 }
 
 /** Replace a piece's fields (inspector edits) and check the track still holds. */
