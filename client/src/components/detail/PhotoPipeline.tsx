@@ -1,3 +1,5 @@
+import { Link } from "react-router-dom";
+import { currentProject } from "../../api/http";
 import { Download, Globe, RotateCcw, Save, Stamp } from "lucide-react";
 import { IngressiVersione } from "./IngressiVersione";
 import { AnnotationLayer } from "../AnnotationLayer";
@@ -607,6 +609,16 @@ export function PhotoPipeline({
               >
                 {model3dOn ? "✓ " : ""}Modello 3D
               </button>
+            )}
+            {modelInfo?.available && (
+              <Link
+                to={`/p/${encodeURIComponent(currentProject())}/model3d`}
+                data-testid="model3d-open"
+                title="Il modello 3D a schermo intero: giralo a mano e confrontalo con le foto vere della scansione"
+                className="inline-flex h-8 items-center rounded border border-neutral-500 bg-neutral-950/85 px-2.5 text-xs whitespace-nowrap text-neutral-100 hover:border-neutral-200 sm:px-3"
+              >
+                Apri in 3D
+              </Link>
             )}
             {agentMarks && (
               <button

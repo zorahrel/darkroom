@@ -6,6 +6,8 @@ import type {
   Annotation,
   AnnotationTarget,
   Model3dInfo,
+  Model3dOptics,
+  Model3dViewerData,
   VideoShot,
   VideoAct,
   VideoHeld,
@@ -593,6 +595,11 @@ export const api = {
   model3d: (photoId: string, version: number, align: boolean) =>
     jsonFetch<Model3dInfo>(
       `/api/model3d?photo_id=${encodeURIComponent(photoId)}&version=${version}${align ? "&align=1" : ""}`,
+    ),
+  model3dViewer: () => jsonFetch<Model3dViewerData>("/api/model3d/viewer"),
+  model3dFramePose: (model: string, scan: string, frame: string) =>
+    jsonFetch<{ optics: Model3dOptics | null; error?: string }>(
+      `/api/model3d/frame-pose?model=${encodeURIComponent(model)}&scan=${encodeURIComponent(scan)}&frame=${encodeURIComponent(frame)}`,
     ),
   saveAnnotation: (t: AnnotationTarget, png: string, note: string) =>
     jsonFetch<{ annotation: Annotation }>("/api/annotations", {

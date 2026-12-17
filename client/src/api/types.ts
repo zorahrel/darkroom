@@ -832,6 +832,11 @@ export type Branches = { nodes: BranchNode[]; finals: string[] };
 /** Ottica stimata della versione rispetto al modello: camera OpenCV e focale. */
 export type Model3dOptics = { ok: boolean; reason: string | null; f35: number; f_px: number; R: number[]; t: number[]; rms_px: number; w: number; h: number };
 
+/** Visore 3D a schermo intero (GET /api/model3d/viewer). */
+export type Model3dEntry = { name: string; splatUrl: string; center: number[] | null; frontalUrl: string | null; poseable: boolean; mtime: number };
+export type ScanFrame = { file: string; url: string; yaw: number; pitch: number };
+export type Model3dViewerData = { models: Model3dEntry[]; scans: { name: string; frames: ScanFrame[] }[] };
+
 /** Il modello 3D posato su una versione (GET /api/model3d). transform: pixel del render -> pixel della versione. */
 export type Model3dInfo =
   | { available: false; file?: undefined; url?: undefined; transform?: undefined; version?: undefined; model?: undefined; error?: undefined }

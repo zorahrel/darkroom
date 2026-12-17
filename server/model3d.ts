@@ -147,3 +147,94 @@ export function model3dFor(
   writeFileSync(cachePath, JSON.stringify(c));
   return { ...base, transform, optics, version: { w: ver.w, h: ver.h }, model: { w: render.w, h: render.h } };
 }
+
+// ---- Visore a schermo intero: tutti i modelli, le foto della scansione e la loro posa ----
+
+export type ModelEntry = { name: string; splatUrl: string; center: number[] | null; frontalUrl: string | null; poseable: boolean; mtime: number };
+export type ScanFrame = { file: string; url: string; yaw: number; pitch: number };
+export type ScanEntry = { name: string; frames: ScanFrame[] };
+
+/** Ogni `3d-<nome>.splat` nei refs, il piu' recente per primo (lo stesso predefinito di `findModel`). */
+export function listModels(): ModelEntry[] {
+  const dir = refsDir();
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((n) => /^3d-.+\.splat$/.test(n))
+    .map((n) => {
+      const stem = n.slice(0, -".splat".length);
+      const lm = join(dir, `${stem}-landmarks.json`);
+      const frontal = `${stem}-frontale.png`;
+      const center = existsSync(lm) ? ((JSON.parse(readFileSync(lm, "utf8")).center as number[]) ?? null) : null;
+      return {
+        name: stem.slice(3),
+        splatUrl: `/refs/${encodeURIComponent(n)}`,
+        center,
+        frontalUrl: existsSync(join(dir, frontal)) ? `/refs/${encodeURIComponent(frontal)}` : null,
+        poseable: existsSync(lm),
+        mtime: statSync(join(dir, n)).mtimeMs,
+      };
+    })
+    .sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
+}
+
+/** Posa dichiarata dal nome del fotogramma ("09-girato-sx-45-su-12"): yaw positivo = testa
+ *  girata verso la propria sinistra, pitch positivo = sguardo in su (convenzione di scan.json). */
+export function nominalPose(file: string): { yaw: number; pitch: number } {
+  const yaw = /girato-(sx|dx)-(\d+)/.exec(file);
+  const pitch = /(su|giu)-(\d+)/.exec(file);
+  return {
+    yaw: yaw ? (yaw[1] === "sx" ? 1 : -1) * Number(yaw[2]) : 0,
+    pitch: pitch ? (pitch[1] === "su" ? 1 : -1) * Number(pitch[2]) : 0,
+  };
+}
+
+/** Le scansioni `refs/scan-*` con i loro fotogrammi, la piu' recente per prima. */
+export function listScans(): ScanEntry[] {
+  const dir = refsDir();
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((n) => n.startsWith("scan-") && existsSync(join(dir, n, "frames")))
+    .sort((a, b) => b.localeCompare(a))
+    .map((name) => ({
+      name,
+      frames: readdirSync(join(dir, name, "frames"))
+        .filter((f) => /\.(jpe?g|png)$/i.test(f))
+        .sort()
+        .map((file) => ({ file, url: `/api/model3d/frame/${encodeURIComponent(name)}/${encodeURIComponent(file)}`, ...nominalPose(file) })),
+    }))
+    .filter((s) => s.frames.length > 0);
+}
+
+const SAFE = /^[\w.-]+$/;
+
+/** Il file di un fotogramma di scansione, o null se il nome non e' sicuro o non esiste. */
+export function scanFramePath(scan: string, frame: string): string | null {
+  if (!SAFE.test(scan) || !SAFE.test(frame) || scan.includes("..") || frame.includes("..")) return null;
+  const p = join(refsDir(), scan, "frames", frame);
+  return existsSync(p) ? p : null;
+}
+
+/**
+ * Posa e focale di un fotogramma vero contro un modello: la camera in cui il visore deve
+ * mettersi per vedere il modello come lo vede la foto. MediaPipe + PnP costano qualche
+ * secondo, quindi in cache (data/model3d/_frames/<modello>/<scan>/<foto>.json) finche'
+ * non cambiano ne' il fotogramma ne' i punti del modello.
+ */
+export function frameOptics(model: string, scan: string, frame: string, pose: typeof estimatePose = estimatePose): { optics: Optics | null; error?: string } {
+  if (!SAFE.test(model)) return { optics: null, error: "modello non valido" };
+  const img = scanFramePath(scan, frame);
+  if (!img) return { optics: null, error: "fotogramma non trovato" };
+  const lm = join(refsDir(), `3d-${model}-landmarks.json`);
+  if (!existsSync(lm)) return { optics: null, error: "il modello non ha i punti del viso" };
+  const key = { img_mtime: statSync(img).mtimeMs, lm_mtime: statSync(lm).mtimeMs };
+  const cacheDir = join(dirs().DATA_DIR, "model3d", "_frames", model, scan);
+  const cachePath = join(cacheDir, `${frame}.json`);
+  if (existsSync(cachePath)) {
+    const c = JSON.parse(readFileSync(cachePath, "utf8"));
+    if (c.img_mtime === key.img_mtime && c.lm_mtime === key.lm_mtime) return { optics: c.optics };
+  }
+  const optics = pose(img, lm);
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(cachePath, JSON.stringify({ ...key, optics }));
+  return optics ? { optics } : { optics: null, error: "viso non trovato nella foto" };
+}

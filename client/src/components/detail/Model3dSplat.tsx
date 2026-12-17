@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { DropInViewer, SceneFormat } from "@mkkellogg/gaussian-splats-3d";
 import type { Model3dOptics } from "../../api/types";
+import { fovFromOptics, placeCamera } from "../model3d/opticsCamera";
 
 /**
  * Il modello 3D disegnato davvero, con la stessa ottica della versione: camera con la focale
@@ -44,21 +45,8 @@ export default function Model3dSplat({
     renderer.setSize(Math.round(optics.w * cap), Math.round(optics.h * cap), false);
     renderer.setClearColor(0x000000, 0);
 
-    // Camera OpenCV (x destra, y giu', z avanti; Xc = R·X + t) -> camera three (y su, guarda -z).
-    const fovY = (2 * Math.atan(optics.h / 2 / optics.f_px) * 180) / Math.PI;
-    const camera = new THREE.PerspectiveCamera(fovY, optics.w / optics.h, 0.01, 100);
-    const R = optics.R, t = optics.t;
-    const Rt = new THREE.Matrix3().set(R[0]!, R[1]!, R[2]!, R[3]!, R[4]!, R[5]!, R[6]!, R[7]!, R[8]!).transpose();
-    const pos = new THREE.Vector3(t[0], t[1], t[2]).applyMatrix3(Rt).multiplyScalar(-1);
-    const e = Rt.elements; // colonne di R^T = assi della camera nel mondo
-    const m = new THREE.Matrix4().set(
-      e[0]!, -e[3]!, -e[6]!, pos.x,
-      e[1]!, -e[4]!, -e[7]!, pos.y,
-      e[2]!, -e[5]!, -e[8]!, pos.z,
-      0, 0, 0, 1,
-    );
-    m.decompose(camera.position, camera.quaternion, camera.scale);
-    camera.updateMatrixWorld(true);
+    const camera = new THREE.PerspectiveCamera(fovFromOptics(optics), optics.w / optics.h, 0.01, 100);
+    placeCamera(camera, optics);
 
     const scene = new THREE.Scene();
     const pivot = new THREE.Group();
