@@ -80,7 +80,7 @@ export function classiTasto(size: Size = "m", weight: Weight = "normal", disable
 
 export function Bott({
   children, onClick, active, weight = "normal", size = "m",
-  title, disabled, className = "", type = "button", "aria-label": ariaLabel,
+  title, disabled, className = "", type = "button", "aria-label": ariaLabel, "data-testid": testId,
 }: {
   children: React.ReactNode;
   onClick?: (e: React.MouseEvent) => void;
@@ -93,6 +93,8 @@ export function Bott({
   className?: string;
   type?: "button" | "submit";
   "aria-label"?: string;
+  /** Hyphenated props are not type-checked in JSX: without this one it was silently dropped. */
+  "data-testid"?: string;
 }) {
   const style = disabled
     // neutral-500 e non un 400 al cinquanta per cento: quello scendeva a 2,4:1 e
@@ -107,6 +109,7 @@ export function Bott({
       type={type}
       title={title}
       aria-label={ariaLabel}
+      data-testid={testId}
       data-weight={weight}
       disabled={disabled}
       aria-pressed={active}
