@@ -148,6 +148,190 @@ export function itemAt(track: EditTrack, t: number, fps: number): EditItem | nul
   return track.items.find((it) => f >= itemStartFrame(it, fps) && f < itemEndFrame(it, fps)) ?? null;
 }
 
+// ---- Sources ---------------------------------------------------------------
+
+/** One source as GET /api/edit returns it (ffprobe of the file), keyed by `sourceKey`. */
+export type SourceInfo = {
+  path: string;
+  duration: number;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  hasVideo: boolean;
+  hasAudio: boolean;
+};
+
+/** Key of a source in the `sources` map: `clip:<id>` for a clip, the path for a file. */
+export const sourceKey = (ref: SourceRef): string => (typeof ref === "number" ? `clip:${ref}` : ref);
+
+// ---- Frame state: what the picture is at a timeline instant -----------------
+// The render (ffmpeg, server/edit.ts) and the preview (canvas, client) both draw from
+// these numbers: the segment list, the cover size, the zoom curves, the flash and fade
+// levels, the dissolve weight and the source frame picked for each output frame.
+
+/** The video track as the render walks it: pieces and the black gaps between them. */
+export type VideoSegment =
+  | { kind: "gap"; start: number; frames: number; tail: number }
+  | { kind: "item"; start: number; item: EditItem; frames: number; tail: number; dissolve: number };
+
+/**
+ * Segments of the (single) video track, in timeline order, gaps included up to the plan's
+ * end. `tail` is the handle a segment plays past its end because the next one dissolves
+ * in over it; `dissolve` is that overlap, in frames, on the incoming piece.
+ */
+export function videoSegments(plan: EditPlan): VideoSegment[] {
+  const fps = plan.fps;
+  const items = plan.tracks.find((t) => t.kind === "video" && t.items.length)?.items ?? [];
+  const total = planFrames(plan);
+  const segs: VideoSegment[] = [];
+  let cursor = 0;
+  for (const it of items) {
+    const s = itemStartFrame(it, fps);
+    if (s > cursor) segs.push({ kind: "gap", start: cursor, frames: s - cursor, tail: 0 });
+    const n = itemFrames(it, fps);
+    const prev = segs[segs.length - 1];
+    const dis = it.effects.dissolveIn && prev ? Math.min(Math.round(it.effects.dissolveIn * fps), n - 1, prev.frames) : 0;
+    if (dis > 0 && prev) prev.tail = dis;
+    segs.push({ kind: "item", start: s, item: it, frames: n, tail: 0, dissolve: dis });
+    cursor = s + n;
+  }
+  if (cursor < total) segs.push({ kind: "gap", start: cursor, frames: total - cursor, tail: 0 });
+  return segs;
+}
+
+const evenUp = (x: number): number => Math.max(2, Math.ceil(x / 2) * 2);
+
+/** Source scaled to COVER the frame (the render's `scale` before the centre crop), even sizes. */
+export function coverSize(sw: number, sh: number, W: number, H: number): { w: number; h: number } {
+  const c = Math.max(W / sw, H / sh);
+  return { w: evenUp(sw * c), h: evenUp(sh * c) };
+}
+
+/** A cover size multiplied by a zoom, as ffmpeg evaluates `trunc(size*z/2)*2`. */
+export const zoomedSize = (size: number, zoom: number): number =>
+  zoom === 1 ? size : Math.trunc((size * zoom) / 2) * 2;
+
+/** Left/top of the centre crop: ffmpeg's `(in-out)/2`, truncated and kept even (4:2:0 chroma). */
+export const cropOrigin = (size: number, out: number): number =>
+  Math.max(0, Math.trunc((size - out) / 2)) & ~1;
+
+/** Slow push factor at piece second `t` (linear over the piece, held after it). */
+export const pushZoom = (fx: Effects, t: number, pieceSec: number): number =>
+  fx.pushIn ? fx.pushIn.from + ((fx.pushIn.to - fx.pushIn.from) * Math.min(t, pieceSec)) / pieceSec : 1;
+
+/** Zoom-hit factor at piece second `t`: `scale` on the cut, linear back to 1. */
+export const punchZoom = (fx: Effects, t: number): number =>
+  fx.punchIn ? 1 + (fx.punchIn.scale - 1) * Math.max(0, 1 - t / fx.punchIn.duration) : 1;
+
+const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
+
+/** Opacity of the white flash at piece second `t` (ffmpeg `fade=in:color=white`). */
+export const flashLevel = (fx: Effects, t: number): number => (fx.flashIn ? 1 - clamp01(t / fx.flashIn) : 0);
+
+/** Opacity of black at piece second `t`: fade from black at the head, to black at the tail. */
+export function blackLevel(fx: Effects, t: number, pieceSec: number): number {
+  let keep = 1;
+  if (fx.fadeIn) keep *= clamp01(t / fx.fadeIn);
+  if (fx.fadeOut) {
+    const d = Math.min(fx.fadeOut, pieceSec);
+    keep *= 1 - clamp01((t - Math.max(0, pieceSec - fx.fadeOut)) / d);
+  }
+  return 1 - keep;
+}
+
+/** One piece as it appears on an output frame. */
+export type FrameLayer = {
+  item: EditItem;
+  sourceRef: SourceRef;
+  /** Frame inside the piece (0 = its first); past its length on a dissolve handle. */
+  localFrame: number;
+  /** Piece seconds (the `t` of the render's per-piece filters). */
+  localTime: number;
+  /** Source second, continuous: in + localTime * speed. */
+  sourceTime: number;
+  /**
+   * Index of the source frame to show, counted from the source's first frame, when the
+   * source frame rate is known. Same pick as the render: the input seek keeps the first
+   * frame at or after `in`; slow motion repeats frames (the render interpolates between
+   * them and lands on this very frame when the instant falls on one); real and fast
+   * speed take what ffmpeg's `fps` filter keeps.
+   */
+  sourceFrame: number | null;
+  /** Multiplier on the cover size (push and punch combined). */
+  zoom: number;
+  /** White flash opacity on top of the picture. */
+  flash: number;
+  /** Black fade opacity on top of the picture (applied after the flash). */
+  black: number;
+};
+
+export type FrameState = {
+  /** Output frame index. */
+  frame: number;
+  /** Bottom picture; null = black (a gap, or past the end). */
+  base: FrameLayer | null;
+  /** Piece dissolving in over `base`, with its weight (0..1). */
+  over: { layer: FrameLayer; alpha: number } | null;
+};
+
+export type FrameStateOptions = {
+  /** Frame rate of a source (constant), to pick the exact frame. */
+  sourceFps?: (ref: SourceRef) => number | null | undefined;
+  /** Segments already computed for this plan (a playback loop asks for many frames). */
+  segments?: VideoSegment[];
+};
+
+/** Source frame index for a piece's k-th output frame (see FrameLayer.sourceFrame). */
+export function sourceFrameIndex(item: EditItem, k: number, speed: number, fps: number, srcFps: number): number {
+  const first = Math.ceil(item.in * srcFps - 1e-6);
+  const step = (speed * srcFps) / fps;
+  if (speed < 1) return first + Math.floor(k * step + 1e-6);
+  // fps filter, rounding to nearest: output k keeps the last input whose time rounds to <= k.
+  return first + Math.max(0, Math.ceil((k + 0.5) * step - 1e-6) - 1);
+}
+
+function layerAt(seg: Extract<VideoSegment, { kind: "item" }>, frame: number, fps: number, opts: FrameStateOptions): FrameLayer {
+  const item = seg.item;
+  const speed = item.speed;
+  const k = frame - seg.start;
+  const localTime = k / fps;
+  const pieceSec = seg.frames / fps;
+  const r = opts.sourceFps?.(item.source);
+  return {
+    item,
+    sourceRef: item.source,
+    localFrame: k,
+    localTime,
+    sourceTime: item.in + localTime * speed,
+    sourceFrame: r && r > 0 ? sourceFrameIndex(item, k, speed, fps, r) : null,
+    zoom: pushZoom(item.effects, localTime, pieceSec) * punchZoom(item.effects, localTime),
+    flash: flashLevel(item.effects, localTime),
+    black: blackLevel(item.effects, localTime, pieceSec),
+  };
+}
+
+/**
+ * What the output picture is at timeline second `t` (snapped down to its frame): the piece
+ * on screen with its source instant and effect levels, plus the piece dissolving in over
+ * it, if any. Mirrors the render's filter graph segment by segment.
+ */
+export function frameState(plan: EditPlan, t: number, opts: FrameStateOptions = {}): FrameState {
+  const fps = plan.fps;
+  const frame = Math.max(0, Math.floor(t * fps + 1e-6));
+  const segs = opts.segments ?? videoSegments(plan);
+  const i = segs.findIndex((s) => frame >= s.start && frame < s.start + s.frames);
+  if (i < 0) return { frame, base: null, over: null };
+  const seg = segs[i]!;
+  const here = seg.kind === "item" ? layerAt(seg, frame, fps, opts) : null;
+  // Inside the incoming dissolve: the previous segment keeps playing its handle underneath.
+  if (seg.kind === "item" && seg.dissolve > 0 && frame - seg.start < seg.dissolve) {
+    const prev = segs[i - 1]!;
+    const under = prev.kind === "item" ? layerAt(prev, frame, fps, opts) : null;
+    return { frame, base: under, over: { layer: here!, alpha: (frame - seg.start) / seg.dissolve } };
+  }
+  return { frame, base: here, over: null };
+}
+
 // ---- Beats, markers, snapping ---------------------------------------------
 
 /** Beat times on the timeline within [0, end]. */

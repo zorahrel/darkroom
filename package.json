@@ -51,6 +51,7 @@
     "@modelcontextprotocol/sdk": "^1.0.4",
     "hono": "^4.6.14",
     "lucide-react": "^1.16.0",
+    "mediabunny": "1.66.8",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
