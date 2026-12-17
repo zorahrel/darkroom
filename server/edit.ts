@@ -291,7 +291,10 @@ function pickInput(item: EditItem, len: number, fps: number, r: number, M: numbe
     t: (realLast + 0.5) / r - ss,
     filters: [
       ...(M > 1 ? [`select='not(mod(n,${M}))'`] : []),
-      `setpts=N/(${fps}*TB)`,
+      // The plan's time base, as every other segment has: xfade refuses to join two pieces
+      // whose time bases differ (the source's is 1/12288).
+      `settb=1/${fps}`,
+      "setpts=N",
       // A source that ends early holds its last frame.
       `tpad=stop_mode=clone:stop=${len}`,
       `trim=end_frame=${len}`,

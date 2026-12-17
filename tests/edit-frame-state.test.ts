@@ -158,7 +158,7 @@ describe("frameState = grafo ffmpeg del render", () => {
       const chain = pieceChain(seg);
       expect(chain).not.toContain("minterpolate");
       expect(chain).not.toMatch(/,fps=\d/);
-      expect(chain).toContain(`setpts=N/(${fps}*TB)`);
+      expect(chain).toContain(`settb=1/${fps},setpts=N,`);
       if (M > 1) expect(chain).toContain(`select='not(mod(n,${M}))'`);
       else expect(chain).not.toContain("select=");
       expect(chain).toContain(`trim=end_frame=${len}`);

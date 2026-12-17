@@ -165,7 +165,7 @@ describe("render through the API (synthetic plan)", () => {
     // 1x pieces step one source frame per output frame and take it as it is.
     expect(g.match(/minterpolate/g)?.length).toBe(1);
     expect(g).toContain("minterpolate=fps=24:");
-    expect(g.match(/setpts=N\/\(24\*TB\)/g)?.length).toBe(2);
+    expect(g.match(/settb=1\/24,setpts=N,/g)?.length).toBe(2);
     expect(g).not.toMatch(/,fps=\d/);
     expect(g.match(/xfade/g)?.length).toBe(1);
     expect(g).toContain("color=white");
