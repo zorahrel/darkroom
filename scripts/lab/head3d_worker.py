@@ -8,7 +8,7 @@ eval: per ogni fotogramma tenuto fuori e per ogni modello (nuovo, vecchio) stima
       fa il visore (scripts/face_pose.py), rende il modello in quella posa, rileva i punti sul
       render e misura l'errore contro il fotogramma vero. Tavole in out/boards/.
 """
-import json, math, os, sys, time
+import json, math, os, shutil, sys, time
 import numpy as np
 import cv2
 
@@ -120,7 +120,7 @@ def torso_static(labs, yaws, lms):
 
 # --- ricostruzione --------------------------------------------------------------------------
 
-def visual_hull(labs, Ks, Rs, ts, center, half, res, dev):
+def visual_hull(labs, Ks, Rs, ts, center, half, res, dev, bg_frac=0.03):
     import torch
     g = torch.linspace(-half, half, res, device=dev)
     zz, yy, xx = torch.meshgrid(g, g, g, indexing="ij")
@@ -142,7 +142,7 @@ def visual_hull(labs, Ks, Rs, ts, center, half, res, dev):
         ig += (val == 2).float()
     # il busto fermo cade quasi sempre nella zona ignorata: un voxel che e' persona solo di rado
     # (testa inclinata) non e' testa, e da' splat sporchi sotto il collo
-    occ = ((bg <= max(1, 0.03 * len(labs))) & (fg >= 3) & (fg >= ig)).reshape(res, res, res).float()
+    occ = ((bg <= max(1, bg_frac * len(labs))) & (fg >= 3) & (fg >= ig)).reshape(res, res, res).float()
     er = -torch.nn.functional.max_pool3d(-occ[None, None], 3, 1, 1)[0, 0]
     surf = (occ > 0) & (er < 1)
     return P.reshape(res, res, res, 3)[surf].cpu().numpy(), int(occ.sum().item())
@@ -170,7 +170,7 @@ def skew_exp(w):
     return torch.linalg.matrix_exp(S)
 
 
-def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters, ref, pose_opt):
+def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters, ref, pose_opt, keep_fn=None, opacity_reg=0.0):
     import torch
     from gsplat import rasterization
     from gsplat.strategy import DefaultStrategy
@@ -226,153 +226,325 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
         target = torch.where(ign, pred.detach(), I[i] * m + bgc * (1 - m))
         loss = 0.8 * (pred - target).abs().mean() + 0.2 * (1 - ssim(pred, target))
         loss = loss + 0.1 * ((a - m).abs() * (~ign)).mean() + 1e-2 * (dt ** 2).sum() + 1e-3 * (dr ** 2).sum()
+        # spinge giu' l'opacita' di cio' che non serve: i veli semitrasparenti davanti alla pelle,
+        # invisibili dalle viste di costruzione, diventano macchie scure da un angolo nuovo
+        loss = loss + opacity_reg * torch.sigmoid(params["opacities"]).mean()
         loss.backward()
         for o in list(opts.values()) + [extra]:
             o.step()
             o.zero_grad(set_to_none=True)
         sched.step()
         strat.step_post_backward(params, opts, state, step, info, packed=False)
+        if keep_fn is not None and step == int(iters * 0.72):
+            # potatura dopo la densificazione e prima della fine: gli splat rimasti hanno ancora
+            # il 28% dei passi per coprire i buchi (potare alla fine lasciava la pelle a chiazze)
+            from gsplat.strategy.ops import remove
+            with torch.no_grad():
+                kk = keep_fn(params["means"], torch.exp(params["scales"]))
+            remove(params, opts, state, ~kk)
+            log(f"potati a meta' {int((~kk).sum())} splat smentiti dai fotogrammi")
         if step % 1000 == 0 or step == iters - 1:
             log(f"step {step} loss {loss.item():.4f} splat {len(params['means'])}")
     p = {k: v.detach() for k, v in params.items()}
     return p, (dr.detach().cpu().numpy(), dt.detach().cpu().numpy(), ca.detach().cpu().numpy(), cb.detach().cpu().numpy())
 
 
-def prune(model, labs, Ks, Rs, ts, max_scale):
-    """Toglie gli splat che i fotogrammi smentiscono: centro sullo sfondo in piu' del 3% delle
-    viste (fluttuanti), centro quasi sempre nella zona ignorata (busto), o piu' grandi di
-    `max_scale` metri (le pennellate larghe che si vedono solo da un angolo nuovo)."""
-    xyz = model[0]
-    bg = np.zeros(len(xyz))
-    fg = np.zeros(len(xyz))
-    ig = np.zeros(len(xyz))
+def votes(xyz, labs, Ks, Rs, ts):
+    """Per ogni punto (tensore cuda N,3): in quante viste cade su sfondo, persona, zona ignorata."""
+    import torch
+    n = len(xyz)
+    bg, fg, ig = (torch.zeros(n, device=xyz.device) for _ in range(3))
     for lab, K, R, t in zip(labs, Ks, Rs, ts):
-        c = xyz @ R.T + t
-        h, w = lab.shape
-        u = np.round(K[0, 0] * c[:, 0] / c[:, 2] + K[0, 2]).astype(int)
-        v = np.round(K[1, 1] * c[:, 1] / c[:, 2] + K[1, 2]).astype(int)
+        L = lab if torch.is_tensor(lab) else torch.from_numpy(lab).to(xyz.device)
+        h, w = L.shape
+        c = xyz @ torch.tensor(R, dtype=torch.float32, device=xyz.device).T + torch.tensor(t, dtype=torch.float32, device=xyz.device)
+        u = (K[0, 0] * c[:, 0] / c[:, 2] + K[0, 2]).round().long()
+        v = (K[1, 1] * c[:, 1] / c[:, 2] + K[1, 2]).round().long()
         ins = (c[:, 2] > 0) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
-        val = np.full(len(xyz), 3)
-        val[ins] = lab[v[ins], u[ins]]
+        val = torch.full((n,), 3, device=xyz.device, dtype=torch.uint8)
+        val[ins] = L[v[ins], u[ins]]
         bg += val == 0
         fg += val == 1
         ig += val == 2
-    keep = (bg <= max(1, 0.03 * len(labs))) & (fg >= ig) & (model[1].max(1) <= max_scale)
-    return tuple(np.asarray(a)[keep] for a in model), int((~keep).sum())
+    return bg, fg, ig
 
 
-def render(model, R, t, f, w, h, bg=(1.0, 1.0, 1.0)):
+def geo_keep(xyz, X, cut, neck_ratio, tol=1.1):
+    """Modo head: taglio netto sotto il collo (piano perpendicolare all'asse del viso, `cut`
+    altezze-viso sotto il mento) e collo non piu' largo di `neck_ratio` volte gli zigomi
+    (234-454), la misura di proporzioni-collo.md. Il colletto sfrangiato e le pennellate che
+    escono di lato dal collo cadono qui."""
+    X = np.asarray(X, np.float64)
+    axis = X[152] - X[10]
+    fh = np.linalg.norm(axis)
+    axis /= fh
+    d = (xyz - X[152]) @ axis
+    keep = d <= cut * fh
+    if neck_ratio:
+        xa = X[454] - X[234]
+        zyg = np.linalg.norm(xa)
+        lat = np.abs((xyz - (X[234] + X[454]) / 2) @ (xa / zyg))
+        keep &= ~((d > 0) & (lat > 0.5 * neck_ratio * zyg * tol))
+    return keep
+
+
+def outliers(xyz, k=8, sigma=3.0):
+    """Splat isolati (frammenti staccati): distanza media dai k vicini oltre media + sigma*dev."""
+    from scipy.spatial import cKDTree
+    d, _ = cKDTree(xyz).query(xyz, k=k + 1)
+    m = d[:, 1:].mean(1)
+    return m > m.mean() + sigma * m.std()
+
+
+def render(model, R, t, f, w, h, bg=(1.0, 1.0, 1.0), K=None):
     """Rende un modello (xyz, scale, quat, rgb, alpha) con camera OpenCV. Ritorna RGB uint8 e alpha."""
     import torch
     from gsplat import rasterization
     xyz, sc, q, rgb, al = (torch.tensor(np.asarray(a), dtype=torch.float32, device="cuda") for a in model)
     V = torch.tensor(np.r_[np.c_[R, t], [[0, 0, 0, 1]]], dtype=torch.float32, device="cuda")
-    K = torch.tensor(G.K_of(f, w, h), dtype=torch.float32, device="cuda")
+    K = torch.tensor(G.K_of(f, w, h) if K is None else K, dtype=torch.float32, device="cuda")
     with torch.no_grad():
         out, a, _ = rasterization(xyz, q, sc, al.reshape(-1), rgb, V[None], K[None], w, h, sh_degree=None)
         img = out[0] + (1 - a[0]) * torch.tensor(bg, dtype=torch.float32, device="cuda")  # colore premoltiplicato
     return (img.clamp(0, 1).cpu().numpy() * 255).astype(np.uint8), a[0, ..., 0].cpu().numpy()
 
 
+def frame_kind(name):
+    """photo (foto della scansione), video, extra (foto in piu' per la pelle), shape (solo forma)."""
+    for k in ("video", "extra", "shape"):
+        if name.startswith(k + "-"):
+            return k
+    return "photo"
+
+
+def shrink_extras(fdir, names, long_side=1920):
+    """Le foto in piu' arrivano a 7-12 MP: si portano alla scala dei fotogrammi della scansione."""
+    for n in names:
+        if frame_kind(n) in ("extra", "shape"):
+            p = os.path.join(fdir, n)
+            im = cv2.imread(p)
+            s = long_side / max(im.shape[:2])
+            if s < 1:
+                cv2.imwrite(p, cv2.resize(im, None, fx=s, fy=s, interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 95])
+
+
+def poses_turn(paths, names, lms, sizes):
+    """Telefono fermo, testa che gira: bundle adjustment sui punti del viso. Una focale per
+    sorgente (foto della scansione, video, e ogni foto in piu': camere diverse)."""
+    obs = np.array([[[x * w, y * h] for x, y, _ in lms[p]] for p, (w, h) in zip(paths, sizes)])
+    kinds = [frame_kind(n) for n in names]
+    src, f0, first = [], [], {}
+    for k, (n, kind) in enumerate(zip(names, kinds)):
+        key = kind if kind in ("photo", "video") else n
+        if key not in first:
+            first[key] = len(f0)
+            mm = 30 if kind in ("photo", "video") else 26  # frontale dell'iPhone ~30 mm eq, posteriore ~26
+            f0.append(mm / 43.2666 * math.hypot(*sizes[k]))
+        src.append(first[key])
+    asym = [abs(o[1, 0] - (o[468, 0] + o[473, 0]) / 2) / np.linalg.norm(o[468] - o[473]) for o in obs]
+    fr = [k for k, n in enumerate(names) if "frontale" in n] or [k for k in range(len(names)) if kinds[k] in ("photo", "video")]
+    ref = min(fr, key=lambda k: asym[k])
+    X0 = G.init_points(lms[paths[ref]], *sizes[ref])
+    X, rv, tv, f, rms = G.bundle_adjust(obs, sizes, src, f0, X0)
+    per = [float(np.sqrt(np.mean(np.sum((G.project(X, rv[k], tv[k], f[src[k]], *sizes[k]) - obs[k]) ** 2, 1)))) for k in range(len(paths))]
+    bad = [k for k, e in enumerate(per) if e > max(8.0, 3 * np.median(per)) and k != ref]
+    good = [k for k in range(len(paths)) if k not in bad]
+    if bad:
+        log(f"scarto {len(bad)} fotogrammi con errore alto ({[names[k] for k in bad][:6]}), rifaccio il bundle adjustment")
+        ref = good.index(ref)
+        obs, sizes, src = obs[good], [sizes[k] for k in good], [src[k] for k in good]
+        X, rv, tv, f, rms = G.bundle_adjust(obs, sizes, src, list(f), X)
+    X, Rs, ts = G.to_head_frame(X, rv, tv, ref)
+    Ks = [G.K_of(f[src[k]], *sizes[k]) for k in range(len(src))]
+    f35 = {names[g]: float(f[src[i]] / math.hypot(*sizes[i]) * 43.2666) for i, g in enumerate(good)}
+    return good, ref, X, Rs, ts, Ks, obs, {"ba_rms_px": rms, "dropped": [names[k] for k in bad], "f35_per_frame": f35}
+
+
+def poses_orbit(paths, names, lms, sizes, work):
+    """Persona ferma, camera che le gira attorno: lo sfondo e' coerente e aiuta, quindi SfM
+    (pycolmap, SIFT su CPU) sui fotogrammi interi. Poi i punti del viso si triangolano con
+    quelle pose e danno il riferimento della testa (assi dagli occhi e dal mento, metri
+    dalla distanza interpupillare), lo stesso del modo turn."""
+    import pycolmap
+    img_dir = os.path.join(work, "sfm_images")
+    os.makedirs(img_dir, exist_ok=True)
+    for p in paths:
+        shutil.copy(p, img_dir)
+    db = os.path.join(work, "sfm.db")
+    if os.path.exists(db):
+        os.remove(db)
+    opts = pycolmap.ImageReaderOptions()
+    opts.camera_model = "SIMPLE_PINHOLE"
+    pycolmap.extract_features(db, img_dir, camera_mode=pycolmap.CameraMode.PER_FOLDER, reader_options=opts)
+    if len(paths) <= 150:
+        pycolmap.match_exhaustive(db)
+    else:
+        pycolmap.match_sequential(db)
+    recs = pycolmap.incremental_mapping(db, img_dir, os.path.join(work, "sfm"))
+    rec = max(recs.values(), key=lambda r: r.num_reg_images())
+    log(f"SfM: {rec.num_reg_images()}/{len(paths)} fotogrammi registrati, {rec.num_points3D()} punti")
+    pose = {}
+    for im in rec.images.values():
+        cfw = im.cam_from_world
+        cfw = cfw() if callable(cfw) else cfw
+        M = np.asarray(cfw.matrix())
+        cam = rec.cameras[im.camera_id]
+        fpx, cx, cy = cam.params[:3]
+        pose[im.name] = (M[:, :3], M[:, 3], np.array([[fpx, 0, cx], [0, fpx, cy], [0, 0, 1.0]]))
+    good = [k for k, p in enumerate(paths) if os.path.basename(p) in pose]
+    obs = {k: np.array([[x * sizes[k][0], y * sizes[k][1]] for x, y, _ in lms[paths[k]]]) for k in good if lms[paths[k]] is not None}
+    Ps = {}
+    for k in obs:
+        R, t, K = pose[os.path.basename(paths[k])]
+        Ps[k] = K @ np.c_[R, t]
+    # punti del viso triangolati (DLT) dai fotogrammi registrati in cui il viso c'e'
+    X = np.zeros((478, 3))
+    for j in range(478):
+        A = []
+        for k, o in obs.items():
+            P = Ps[k]
+            A += [o[j, 0] * P[2] - P[0], o[j, 1] * P[2] - P[1]]
+        _, _, Vt = np.linalg.svd(np.array(A))
+        X[j] = Vt[-1, :3] / Vt[-1, 3]
+    xa = X[473] - X[468]
+    s = G.IOD_M / np.linalg.norm(xa)
+    xa /= np.linalg.norm(xa)
+    ya = X[152] - X[10]
+    ya -= xa * (ya @ xa)
+    ya /= np.linalg.norm(ya)
+    Rh = np.stack([xa, ya, np.cross(xa, ya)])
+    o = X.mean(0)
+    Xh = s * (X - o) @ Rh.T
+    Rs, ts, Ks = [], [], []
+    for k in good:
+        R, t, K = pose[os.path.basename(paths[k])]
+        Rs.append(R @ Rh.T)
+        ts.append(s * (R @ o + t))
+        Ks.append(K)
+    asym = {k: abs(v[1, 0] - (v[468, 0] + v[473, 0]) / 2) / np.linalg.norm(v[468] - v[473]) for k, v in obs.items()}
+    ref = good.index(min(asym, key=asym.get))
+    rms = []
+    for i, k in enumerate(good):
+        if k in obs:
+            c = Xh @ Rs[i].T + ts[i]
+            pr = (c[:, :2] / c[:, 2:]) * Ks[i][0, 0] + Ks[i][:2, 2]
+            rms.append(np.sqrt(np.mean(np.sum((pr - obs[k]) ** 2, 1))))
+    obs_list = np.array([obs.get(k, np.full((478, 2), np.nan)) for k in good])
+    return good, ref, Xh, np.array(Rs), np.array(ts), Ks, obs_list, {"ba_rms_px": float(np.median(rms)) if rms else None, "sfm_registered": len(good)}
+
+
 def run(job):
     J = json.load(open(os.path.join(job, "job.json")))
+    mode = J.get("mode", "turn")
     fdir, out = os.path.join(job, "frames"), os.path.join(job, "out")
     os.makedirs(out, exist_ok=True)
     names = sorted(n for n in os.listdir(fdir) if n.lower().endswith((".jpg", ".jpeg", ".png")) and not n.startswith("video-"))
     if J.get("video") and J.get("video_frames", 0) > 0:
         names += extract_video(os.path.join(job, J["video"]), J["video_frames"], fdir)
+    shrink_extras(fdir, names)
     hold = set(J.get("holdout", []))
-    train_names = [n for n in names if n not in hold]
-    paths = [os.path.join(fdir, n) for n in train_names]
-    log(f"{len(paths)} fotogrammi per costruire, {len(hold)} tenuti fuori")
+    names = [n for n in names if n not in hold]
+    paths = [os.path.join(fdir, n) for n in names]
+    log(f"modo {mode}: {len(paths)} fotogrammi per costruire, {len(hold)} tenuti fuori")
     lms = detect_all(paths)
-    keep_idx = [k for k, p in enumerate(paths) if lms[p] is not None]
-    paths = [paths[k] for k in keep_idx]
-    train_names = [train_names[k] for k in keep_idx]
+    if mode != "orbit":  # nel giro attorno serve anche la nuca, dove il viso non c'e'
+        keep_idx = [k for k, p in enumerate(paths) if lms[p] is not None]
+        paths, names = [paths[k] for k in keep_idx], [names[k] for k in keep_idx]
     sizes = [cv2.imread(p).shape[1::-1] for p in paths]
-    src = [1 if os.path.basename(p).startswith("video-") else 0 for p in paths]
-    obs = np.array([[[x * w, y * h] for x, y, _ in lms[p]] for p, (w, h) in zip(paths, sizes)])
-    # riferimento: il fotogramma piu' frontale (naso a meta' fra le iridi)
-    asym = [abs(o[1, 0] - (o[468, 0] + o[473, 0]) / 2) / np.linalg.norm(o[468] - o[473]) for o in obs]
-    fr = [k for k, n in enumerate(train_names) if "frontale" in n] or list(range(len(paths)))
-    ref = min(fr, key=lambda k: asym[k])
-    w0, h0 = sizes[ref]
-    X0 = G.init_points(lms[paths[ref]], w0, h0)
-    nsrc = max(src) + 1
-    f0 = [30 / 43.2666 * math.hypot(w0, h0)] * nsrc  # 30 mm equivalenti: la frontale dell'iPhone
-    X, rv, tv, f, rms = G.bundle_adjust(obs, sizes, src, f0, X0)
-    per = []
-    for k in range(len(paths)):
-        pr = G.project(X, rv[k], tv[k], f[src[k]], *sizes[k])
-        per.append(float(np.sqrt(np.mean(np.sum((pr - obs[k]) ** 2, 1)))))
-    bad = [k for k, e in enumerate(per) if e > max(8.0, 3 * np.median(per))]
-    if bad:
-        log(f"scarto {len(bad)} fotogrammi con errore alto, rifaccio il bundle adjustment")
-        good = [k for k in range(len(paths)) if k not in bad]
-        ref = good.index(ref)
-        paths, train_names, sizes = [paths[k] for k in good], [train_names[k] for k in good], [sizes[k] for k in good]
-        src, obs = [src[k] for k in good], obs[good]
-        X, rv, tv, f, rms = G.bundle_adjust(obs, sizes, src, list(f), X)
-    log(f"bundle adjustment: rms {rms:.2f} px, focali {[round(x / math.hypot(*sizes[0]) * 43.2666, 1) for x in f]} mm eq")
-    X, Rs, ts = G.to_head_frame(X, rv, tv, ref)
+    if mode == "orbit":
+        good, ref, X, Rs, ts, Ks, obs, info = poses_orbit(paths, names, lms, sizes, job)
+    else:
+        good, ref, X, Rs, ts, Ks, obs, info = poses_turn(paths, names, lms, sizes)
+    paths, names, sizes = [paths[k] for k in good], [names[k] for k in good], [sizes[k] for k in good]
+    log("pose:", json.dumps({k: v for k, v in info.items() if k != "f35_per_frame"}))
+    kinds = [frame_kind(n) for n in names]
     yaws = [G.yaw_deg(R) for R in Rs]
     probs, segmodel = segment_all(paths)
-    keep = J.get("keep", "auto")
+    keep = "bust" if mode == "orbit" else J.get("keep", "auto")
     iou = None
     if keep == "auto":
-        static, iou = torso_static([(probs[p] > 0.5).astype(np.uint8) for p in paths], yaws, obs)
+        scan = [k for k in range(len(paths)) if kinds[k] in ("photo", "video")]
+        static, iou = torso_static([(probs[paths[k]] > 0.5).astype(np.uint8) for k in scan], [yaws[k] for k in scan], [obs[k] for k in scan])
         keep = "head" if static else "bust"
-    log(f"modo {keep} (IoU busto {iou}), segmentazione {segmodel}")
+    log(f"tengo {keep} (IoU busto {iou}), segmentazione {segmodel}")
     s = float(J.get("scale", 0.5))
-    imgs, labs, Ks = [], [], []
-    for k, p in enumerate(paths):
+    cut = float(J.get("cut", 0.3))
+    # le foto "shape" entrano solo nelle pose e nella forma (punti del viso), mai nel colore
+    tr = [k for k in range(len(paths)) if kinds[k] != "shape"]
+    imgs, labs, Kt, Rt, tt = [], [], [], [], []
+    for k in tr:
+        p = paths[k]
         im = cv2.cvtColor(cv2.imread(p), cv2.COLOR_BGR2RGB)
-        lab = labels_for(probs[p], obs[k], keep, float(J.get("cut", 0.3)))
+        lab = labels_for(probs[p], obs[k], keep, cut) if keep == "head" else (probs[p] > 0.5).astype(np.uint8)
         w, h = int(sizes[k][0] * s), int(sizes[k][1] * s)
         imgs.append(cv2.resize(im, (w, h), interpolation=cv2.INTER_AREA))
         labs.append(cv2.resize(lab, (w, h), interpolation=cv2.INTER_NEAREST))
-        Ks.append(G.K_of(f[src[k]] * s, w, h))
+        K = np.array(Ks[k], dtype=np.float64)
+        K[:2] *= s
+        Kt.append(K)
+        Rt.append(Rs[k])
+        tt.append(ts[k])
+    rt = tr.index(ref)
     center, half = ([0, -0.02, 0.07], 0.2) if keep == "head" else ([0, 0.1, 0.07], 0.36)
     res = int(J.get("hull_res", 160))
-    pts, nocc = visual_hull(labs, Ks, Rs, ts, center, half, res, "cuda")
+    # nel giro attorno le viste sono tante e da tutti i lati: un errore di posa di qualche pixel
+    # basta a far cadere un voxel vero sullo sfondo in due viste, quindi tolleranza piu' larga
+    bg_frac = float(J.get("hull_bg_frac", 0.1 if mode == "orbit" else 0.03))
+    pts, nocc = visual_hull(labs, Kt, Rt, tt, center, half, res, "cuda", bg_frac)
+    if len(pts) == 0:
+        raise SystemExit("visual hull vuoto: pose o maschere non coerenti (vedi train_preview e report)")
     voxel = 2 * half / (res - 1)
     log(f"visual hull: {nocc} voxel pieni, {len(pts)} in superficie (voxel {voxel * 1000:.1f} mm)")
-    # colore iniziale: dal fotogramma di riferimento
-    c = pts @ Rs[ref].T + ts[ref]
-    K = Ks[ref]
-    u = np.clip((K[0, 0] * c[:, 0] / c[:, 2] + K[0, 2]).astype(int), 0, imgs[ref].shape[1] - 1)
-    v = np.clip((K[1, 1] * c[:, 1] / c[:, 2] + K[1, 2]).astype(int), 0, imgs[ref].shape[0] - 1)
-    init_rgb = imgs[ref][v, u] / 255.0
+    c = pts @ Rt[rt].T + tt[rt]
+    K = Kt[rt]
+    u = np.clip((K[0, 0] * c[:, 0] / c[:, 2] + K[0, 2]).astype(int), 0, imgs[rt].shape[1] - 1)
+    v = np.clip((K[1, 1] * c[:, 1] / c[:, 2] + K[1, 2]).astype(int), 0, imgs[rt].shape[0] - 1)
+    init_rgb = imgs[rt][v, u] / 255.0
+    max_scale = float(J.get("max_scale", 0.02))
+    neck = J.get("neck_ratio") if keep == "head" else None
+
+    def keep_fn(xyz_t, scales_t):
+        import torch
+        bg, fg, ig = votes(xyz_t, labs, Kt, Rt, tt)
+        k = (bg <= max(1, (bg_frac + 0.02) * len(labs))) & (fg >= ig) & (scales_t.max(1).values <= max_scale)
+        if keep == "head":
+            k &= torch.from_numpy(geo_keep(xyz_t.detach().cpu().numpy(), X, cut, neck)).to(xyz_t.device)
+        return k
+
     splat = os.path.join(out, "model.splat")
-    if J.get("reuse") and os.path.exists(splat):  # rifare solo l'uscita senza riaddestrare
+    if J.get("reuse") and os.path.exists(splat):
         model, dr = G.read_splat(splat), np.zeros((1, 3))
-        n = len(model[0])
         log("riuso lo splat gia' addestrato")
     else:
-        params, (dr, dt, ca, cb) = train(imgs, labs, Ks, Rs, ts, pts, init_rgb, voxel, half, int(J.get("iters", 7000)), ref, bool(J.get("pose_opt", True)))
+        import torch
+        params, (dr, dt, ca, cb) = train(imgs, labs, Kt, Rt, tt, pts, init_rgb, voxel, half, int(J.get("iters", 7000)), rt,
+                                         bool(J.get("pose_opt", True)), keep_fn, float(J.get("opacity_reg", 0.01)))
+        with torch.no_grad():
+            kf = keep_fn(params["means"], torch.exp(params["scales"])).cpu().numpy()
         rgb = np.clip(0.5 + G.C0 * params["sh0"][:, 0].cpu().numpy(), 0, 1)
         model = (params["means"].cpu().numpy(), np.exp(params["scales"].cpu().numpy()), params["quats"].cpu().numpy(), rgb,
                  1 / (1 + np.exp(-params["opacities"].cpu().numpy())))
-        model, dropped = prune(model, labs, Ks, Rs, ts, float(J.get("max_scale", 0.02)))
-        log(f"potati {dropped} splat smentiti dai fotogrammi")
-        n = G.write_splat(splat, *model)
+        model = tuple(a[kf] for a in model)
+        iso = outliers(model[0])
+        model = tuple(a[~iso] for a in model)
+        log(f"ultima potatura: {int((~kf).sum())} smentiti, {int(iso.sum())} isolati")
+        G.write_splat(splat, *model)
+    n = len(model[0])
     json.dump({"points": X.tolist(), "center": X.mean(0).tolist(), "mirror": False, "units": "m"}, open(os.path.join(out, "landmarks.json"), "w"))
     w, h = sizes[ref]
-    im, a = render(G.read_splat(os.path.join(out, "model.splat")), Rs[ref], ts[ref], f[src[ref]], w, h)
+    im, a = render(model, Rs[ref], ts[ref], None, w, h, K=np.array(Ks[ref], dtype=np.float64))
     cv2.imwrite(os.path.join(out, "frontal.png"), np.dstack([cv2.cvtColor(im, cv2.COLOR_RGB2BGR), (a * 255).astype(np.uint8)]))
-    # anteprima di controllo: maschere e render su qualche fotogramma di costruzione
     prev = []
-    for k in np.linspace(0, len(paths) - 1, 4).astype(int):
-        r, _ = render(model, Rs[k], ts[k], Ks[k][0, 0], labs[k].shape[1], labs[k].shape[0], bg=(0.5, 0.5, 0.5))
-        lab_vis = np.stack([labs[k] * 120] * 3, -1).astype(np.uint8)
-        prev.append(np.vstack([imgs[k], lab_vis, r]))
-    cv2.imwrite(os.path.join(out, "train_preview.jpg"), cv2.cvtColor(np.hstack(prev), cv2.COLOR_RGB2BGR))
-    rep = {"frames": train_names, "ref": train_names[ref], "ba_rms_px": rms, "per_frame_px": per, "dropped": [len(bad)],
-           "focal_px": list(map(float, f)), "f35": [float(x / math.hypot(*sizes[0]) * 43.2666) for x in f], "keep": keep, "torso_iou": iou,
+    for k in np.linspace(0, len(tr) - 1, 4).astype(int):
+        r, _ = render(model, Rt[k], tt[k], None, labs[k].shape[1], labs[k].shape[0], bg=(0.5, 0.5, 0.5), K=Kt[k])
+        prev.append(np.vstack([imgs[k], np.stack([labs[k] * 120] * 3, -1).astype(np.uint8), r]))
+    hh = min(p.shape[0] for p in prev)
+    cv2.imwrite(os.path.join(out, "train_preview.jpg"), cv2.cvtColor(np.hstack([cv2.resize(p, (int(p.shape[1] * hh / p.shape[0]), hh)) for p in prev]), cv2.COLOR_RGB2BGR))
+    rep = {"mode": mode, "frames": names, "kinds": {k: kinds.count(k) for k in set(kinds)}, "ref": names[ref], **info, "keep": keep, "torso_iou": iou,
            "segmentation": segmodel, "splats": n, "yaw_range": [min(yaws), max(yaws)], "pose_fix_deg_max": float(np.degrees(np.abs(dr).max())),
            "seconds": time.time() - T0}
     json.dump(rep, open(os.path.join(out, "report.json"), "w"), indent=1)
-    log("fatto", json.dumps({k: rep[k] for k in ("ba_rms_px", "f35", "keep", "splats", "yaw_range")}))
+    log("fatto", json.dumps({k: rep[k] for k in ("mode", "ba_rms_px", "keep", "splats", "yaw_range", "kinds")}))
 
 
 # --- valutazione -----------------------------------------------------------------------------

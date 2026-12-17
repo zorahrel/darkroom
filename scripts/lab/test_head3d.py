@@ -68,3 +68,38 @@ def test_holdout_picks_front_45_60():
     names = ["01-frontale.jpg", "02-frontale.jpg", "03-frontale.jpg", "09-girato-sx-45-su-12.jpg",
              "10-girato-sx-45.jpg", "15-girato-dx-45.jpg", "25-girato-sx-60.jpg"]
     assert head3d.pick_holdout(names) == ["02-frontale.jpg", "10-girato-sx-45.jpg", "25-girato-sx-60.jpg"]
+
+
+def test_scan_mode_from_scan_json_and_folder(tmp_path):
+    turn = tmp_path / "scan-20261208-1856"
+    turn.mkdir()
+    (turn / "scan.json").write_text('{"folder": "scan-20261208-1856"}')
+    assert head3d.scan_mode(str(turn)) == "turn"
+    orbit = tmp_path / "scan-20261217-1000-orbita"
+    orbit.mkdir()
+    assert head3d.scan_mode(str(orbit)) == "orbit"  # senza scan.json decide il nome
+    (orbit / "scan.json").write_text('{"mode": "orbit"}')
+    assert head3d.scan_mode(str(orbit)) == "orbit"
+    odd = tmp_path / "scan-x"
+    odd.mkdir()
+    (odd / "scan.json").write_text('{"mode": "orbit"}')
+    assert head3d.scan_mode(str(odd)) == "orbit"  # scan.json vince sul nome
+    (odd / "scan.json").write_text("non json")
+    assert head3d.scan_mode(str(odd)) == "turn"
+
+
+def test_orbit_holdout_without_speaking_names():
+    names = [f"orbit-{k:03d}.jpg" for k in range(12)]
+    assert head3d.pick_holdout(names) == ["orbit-002.jpg", "orbit-006.jpg", "orbit-010.jpg"]
+
+
+def test_frame_kinds_and_neck_clip():
+    assert [W.frame_kind(n) for n in ("01-frontale.jpg", "video-003.jpg", "extra-io-360-p00.jpg", "shape-io-rasato-m08.jpg")] == \
+        ["photo", "video", "extra", "shape"]
+    X = np.zeros((478, 3))
+    X[10], X[152] = [0, -0.10, 0], [0, 0.10, 0]  # viso alto 20 cm, asse verso il basso
+    X[234], X[454] = [-0.065, 0, 0], [0.065, 0, 0]  # zigomi 13 cm
+    pts = np.array([[0, 0.12, 0], [0.06, 0.12, 0], [0.06, 0.05, 0], [0, 0.2, 0]])
+    # dentro il collo; fuori di lato sotto il mento; di lato ma sopra il mento (mascella); sotto il taglio
+    assert W.geo_keep(pts, X, cut=0.3, neck_ratio=0.77).tolist() == [True, False, True, False]
+    assert W.geo_keep(pts, X, cut=0.3, neck_ratio=None).tolist() == [True, True, True, False]

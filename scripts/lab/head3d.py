@@ -11,7 +11,7 @@ Tre fotogrammi (frontale, ~45, ~60 gradi) restano fuori dalla costruzione e serv
 il vecchio modello e il nuovo resi nella loro posa, accanto al vero, con l'errore dei punti.
 Solo libreria standard: il python3 del Mac non ha scipy.
 """
-import json, os, re, shutil, subprocess, sys, tarfile, tempfile, time
+import glob, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -30,6 +30,33 @@ def project_data(project):
     raise SystemExit(f"progetto non trovato nel registro: {project}")
 
 
+def scan_mode(scan_dir):
+    """'orbit' se e' un giro della camera attorno alla persona ferma (scan.json {"mode": "orbit"},
+    o cartella *-orbita), altrimenti 'turn' (telefono fermo, testa che gira). Le due catture
+    vogliono pose diverse: SfM sullo sfondo coerente contro bundle adjustment sui punti del viso."""
+    p = os.path.join(scan_dir, "scan.json")
+    if os.path.exists(p):
+        try:
+            m = json.load(open(p)).get("mode")
+        except (ValueError, AttributeError):
+            m = None
+        if m in ("orbit", "orbita"):
+            return "orbit"
+        if m in ("turn", "head", "testa"):
+            return "turn"
+    return "orbit" if os.path.basename(scan_dir.rstrip("/")).endswith("-orbita") else "turn"
+
+
+def expand(patterns, base):
+    """Glob relativi alla cartella dei refs (o assoluti), in ordine, senza doppioni."""
+    out = []
+    for pat in patterns or []:
+        for f in sorted(glob.glob(pat if os.path.isabs(pat) else os.path.join(base, pat))):
+            if f not in out:
+                out.append(f)
+    return out
+
+
 def pick_holdout(names):
     """Frontale di mezzo, poi il primo girato di 45 e di 60 gradi senza su/giu'."""
     front = [n for n in names if "frontale" in n]
@@ -38,6 +65,8 @@ def pick_holdout(names):
         m = [n for n in names if re.search(rf"girato-(sx|dx)-{deg}\.(jpe?g|png)$", n)]
         if m:
             out.append(m[0])
+    if not out and len(names) >= 6:  # catture senza nomi parlanti (orbita): tre fotogrammi sparsi
+        out = [names[len(names) * k // 6] for k in (1, 3, 5)]
     return out
 
 
@@ -52,11 +81,15 @@ def pc_host():
     return "zorah@100.92.197.74"
 
 
-def stage(scan, frames, video, video_frames, holdout, old, opts, dst):
-    """Cartella del lavoro come la vuole il worker: frames/, video, codice, vecchio modello, job.json."""
+def stage(scan, frames, video, video_frames, holdout, old, opts, dst, extra=(), shape=()):
+    """Cartella del lavoro come la vuole il worker: frames/, video, codice, vecchio modello, job.json.
+    Le foto in piu' entrano come extra-<nome> (pose, forma e colore) o shape-<nome> (solo pose e forma)."""
     os.makedirs(os.path.join(dst, "frames"))
     for n in frames:
         shutil.copy(os.path.join(scan, "frames", n), os.path.join(dst, "frames", n))
+    for prefix, files in (("extra", extra), ("shape", shape)):
+        for f in files:
+            shutil.copy(f, os.path.join(dst, "frames", f"{prefix}-{os.path.basename(f)}"))
     job = {**opts, "holdout": holdout, "video_frames": video_frames if video else 0}
     if video:
         shutil.copy(video, os.path.join(dst, "video.mp4"))
@@ -98,10 +131,13 @@ def cmd_head3d(a):
     want = a.old or (stems[0] if stems else None)
     if want and os.path.exists(os.path.join(refs, f"3d-{want}-landmarks.json")):
         old = (os.path.join(refs, f"3d-{want}.splat"), os.path.join(refs, f"3d-{want}-landmarks.json"))
-    opts = {"keep": a.keep, "cut": a.cut, "iters": a.iters, "scale": a.scale, "pose_opt": not a.no_pose_opt}
+    mode = a.mode if a.mode != "auto" else scan_mode(scan)
+    extra, shape = expand(a.extra, refs), expand(a.shape_only, refs)
+    opts = {"mode": mode, "keep": a.keep, "cut": a.cut, "iters": a.iters, "scale": a.scale, "pose_opt": not a.no_pose_opt,
+            "neck_ratio": a.neck_ratio, "extra": len(extra), "shape": len(shape), "opacity_reg": a.opacity_reg, "max_scale": a.max_scale}
     tmp = tempfile.mkdtemp(prefix="head3d-")
     try:
-        job = stage(scan, frames, video, a.frames_from_video, holdout, old, opts, os.path.join(tmp, name))
+        job = stage(scan, frames, video, a.frames_from_video, holdout, old, opts, os.path.join(tmp, name), extra, shape)
         print(json.dumps({"scan": scan, "frames": len(frames), "video": bool(video), "holdout": holdout, "old": want if old else None, **opts}), flush=True)
         if a.dry_run:
             return 0
@@ -150,10 +186,17 @@ def add_parser(sub):
     p.add_argument("--no-holdout", action="store_true", help="usa tutti i fotogrammi, niente prova")
     p.add_argument("--name", help="nome del modello nei refs (default: nome della cartella)")
     p.add_argument("--old", help="modello da battere nei refs (default: il primo 3d-*.splat diverso)")
+    p.add_argument("--mode", choices=["auto", "turn", "orbit"], default="auto",
+                   help="turn: telefono fermo e testa che gira; orbit: camera attorno alla persona ferma (default: da scan.json o *-orbita)")
+    p.add_argument("--extra", action="append", help="foto in piu' (glob nei refs) usate anche per il colore; ripetibile")
+    p.add_argument("--shape-only", action="append", help="foto in piu' usate solo per pose e forma (altra sessione: barba, capelli); ripetibile")
+    p.add_argument("--neck-ratio", type=float, help="collo/zigomi sotto il mento (proporzioni-collo.md: 0,77): toglie cio' che esce di lato")
     p.add_argument("--keep", choices=["auto", "head", "bust"], default="auto",
                    help="head: testa e collo (busto fermo); bust: anche le spalle, se il busto girava con la testa")
     p.add_argument("--cut", type=float, default=0.3, help="in modo head, quante altezze-viso sotto il mento si tiene")
     p.add_argument("--iters", type=int, default=7000)
+    p.add_argument("--opacity-reg", type=float, default=0.01, help="peso che spinge giu' l'opacita' superflua (veli davanti alla pelle)")
+    p.add_argument("--max-scale", type=float, default=0.02, help="splat piu' grandi di cosi' (metri) vengono potati")
     p.add_argument("--scale", type=float, default=0.5, help="scala dei fotogrammi per l'addestramento")
     p.add_argument("--no-pose-opt", action="store_true")
     p.add_argument("--boards-dir", default="~/.topics/media/head3d")
