@@ -256,3 +256,35 @@ def test_flame_umeyama_and_chumpy_free_pickle():
     stub = HF._Stub()
     stub.__setstate__({"x": np.arange(6.0).reshape(2, 3)})
     assert np.array_equal(HF._arr(stub), np.arange(6.0).reshape(2, 3))
+
+
+def test_lam_front_camera_sees_head_centred():
+    from . import head3d_lam as LM
+    rng = np.random.default_rng(5)
+    xyz = rng.normal(0, 1, (2000, 3)) * [0.08, 0.1, 0.09] + [0.0, 0.02, 0.01]
+    cam = LM.front_camera(xyz, size=512, fill=0.6)
+    w2c = np.array(cam["w2c"])
+    c = xyz @ w2c[:3, :3].T + w2c[:3, 3]
+    assert (c[:, 2] > 0).all()  # tutta la testa davanti alla camera
+    u = cam["fx"] * c[:, 0] / c[:, 2] + cam["cx"]
+    v = cam["fy"] * c[:, 1] / c[:, 2] + cam["cy"]
+    assert abs(np.median(u) - 256) < 10 and abs(np.median(v) - 256) < 10
+    assert np.percentile(v, 98) > np.percentile(v, 2)  # y verso il basso nell'immagine: la testa non e' capovolta
+    lo, hi = np.percentile(v, 2), np.percentile(v, 98)
+    assert 0.5 * 512 < hi - lo < 0.75 * 512
+
+
+def test_p3dmm_crop_box_contains_face_and_forehead():
+    from . import head3d_p3dmm as P3
+    lm = np.array([[400, 500], [600, 500], [500, 750], [450, 600]], float)
+    x0, y0, side = P3.crop_box(lm)
+    assert side == pytest.approx(1.6 * 250)
+    assert x0 < 400 and x0 + side > 600 and y0 < 500 and y0 + side > 750
+    assert (y0 + side / 2) < 625  # centro alzato verso la fronte
+
+
+def test_axis_rotations_are_the_24_proper_ones():
+    from . import head3d_prior as VG
+    Rs = VG.axis_rotations()
+    assert len(Rs) == 24 and len({R.tobytes() for R in Rs}) == 24
+    assert all(np.allclose(R @ R.T, np.eye(3)) and np.isclose(np.linalg.det(R), 1) for R in Rs)

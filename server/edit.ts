@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
-  EditError, itemFrames, itemStartFrame, planFrames, validatePlan, emptyPlan, sourceKey,
-  type EditItem, type EditPlan, type SourceRef, type SourceInfo,
+  EditError, coverSize, itemFrames, itemStartFrame, planFrames, sourceKey, validatePlan, videoSegments, emptyPlan,
+  type EditItem, type EditPlan, type SourceInfo, type SourceRef,
 } from "../shared/editPlan.ts";
 import { getClip, importClip, listAllClips, type ClipRow } from "./clips.ts";
 import { songAnalysis, timelineGrid } from "./editBeats.ts";
@@ -18,6 +18,7 @@ export const editPath = (): string => join(dirs().ROOT, "edit.json");
 
 // ---- Sources ---------------------------------------------------------------
 
+/** ffprobe of a source; the same shape the client reads as `SourceInfo`. */
 export type MediaInfo = SourceInfo;
 
 const probeCache = new Map<string, { key: string; info: MediaInfo }>();
@@ -193,7 +194,6 @@ export type ResolvedSource = { path: string; width: number | null; height: numbe
 export type Resolved = (ref: SourceRef) => ResolvedSource;
 
 const num = (x: number): string => String(Math.round(x * 1e6) / 1e6);
-const even = (x: number): number => Math.max(2, Math.ceil(x / 2) * 2);
 
 /** Slow motion is interpolated (motion-compensated), fast motion drops frames. */
 function speedChain(speed: number, fps: number): string {
@@ -220,10 +220,6 @@ function atempoChain(speed: number): string {
   return parts.join(",");
 }
 
-type Segment =
-  | { kind: "gap"; frames: number; tail: number }
-  | { kind: "item"; item: EditItem; frames: number; tail: number; dissolve: number };
-
 /**
  * The ffmpeg command for a plan. Pure: sources come in already resolved, so a test can read
  * the graph without any file. One input per piece (accurate input seek, as the prototype),
@@ -246,21 +242,10 @@ export function buildRenderArgs(plan: EditPlan, resolved: Resolved, outPath: str
     return nIn++;
   };
 
-  // Video: pieces and the black gaps between them, in timeline order.
-  const items = videoTracks[0]?.items ?? [];
-  const segs: Segment[] = [];
-  let cursor = 0;
-  for (const it of items) {
-    const s = itemStartFrame(it, fps);
-    if (s > cursor) segs.push({ kind: "gap", frames: s - cursor, tail: 0 });
-    const n = itemFrames(it, fps);
-    const prev = segs[segs.length - 1];
-    const dis = it.effects.dissolveIn && prev ? Math.min(Math.round(it.effects.dissolveIn * fps), n - 1, prev.frames) : 0;
-    if (dis > 0 && prev) prev.tail = dis;
-    segs.push({ kind: "item", item: it, frames: n, tail: 0, dissolve: dis });
-    cursor = s + n;
-  }
-  if (cursor < total) segs.push({ kind: "gap", frames: total - cursor, tail: 0 });
+  // Video: pieces and the black gaps between them, in timeline order. The same segment
+  // list (and cover size, zoom, flash and fade curves) drives the browser preview through
+  // `frameState` in shared/editPlan.ts: change one, change both.
+  const segs = videoSegments(plan);
 
   const labels: string[] = [];
   segs.forEach((sg, i) => {
@@ -279,9 +264,7 @@ export function buildRenderArgs(plan: EditPlan, resolved: Resolved, outPath: str
     const k = addInput(src.path, it.in, readLen);
     const sw = src.width ?? W;
     const sh = src.height ?? H;
-    const c = Math.max(W / sw, H / sh);
-    const bw = even(sw * c);
-    const bh = even(sh * c);
+    const { w: bw, h: bh } = coverSize(sw, sh, W, H);
     const pieceSec = sg.frames / fps;
     const z: string[] = [];
     const fx = it.effects;

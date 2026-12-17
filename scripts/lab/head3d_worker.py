@@ -655,8 +655,20 @@ def run(job):
     bind, flame_fit = None, None
     if J.get("flame"):
         import head3d_flame as HF
+        dense = None
+        if J.get("p3dmm"):
+            # Pixel3DMM gira nel venv di LAM (pytorch3d): ritagli dai punti del viso, corrispondenze vertice -> pixel
+            import subprocess
+            import head3d_p3dmm as P3
+            cj, npz = os.path.join(out, "p3dmm_crops.json"), os.path.join(out, "p3dmm.npz")
+            json.dump([{"path": paths[k], "box": P3.crop_box(obs[k])} for k in tr], open(cj, "w"))
+            subprocess.run([J.get("p3dmm_py", r"C:\Users\zorah\lam\venv\Scripts\python.exe"),
+                            os.path.join(os.path.dirname(os.path.abspath(__file__)), "head3d_p3dmm.py"), cj, npz], check=True)
+            z = np.load(npz)
+            dense = [(z[f"v{j}"], z[f"p{j}"] * s, float(z[f"s{j}"]) * s) for j in range(len(tr))] + [None] * len(fixed)
         flame_fit = HF.fit(HF.load_flame(J.get("flame_dir", r"C:\Users\zorah\flame")), X, T_labs, T_K, T_R, T_t, log,
-                           T_w if fixed else None, lap_w=float(J.get("flame_lap", 0.1)))
+                           T_w if fixed else None, lap_w=float(J.get("flame_lap", 0.1)), dense=dense,
+                           dense_w=float(J.get("p3dmm_weight", 0.01)))
         bind = HF.Binding(flame_fit["V"], flame_fit["F"])
         HF.write_obj(os.path.join(out, "flame.obj"), flame_fit["V"], flame_fit["F"])
         vinfo["flame"] = flame_fit["info"]

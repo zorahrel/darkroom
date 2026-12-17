@@ -182,6 +182,19 @@ def render_depth(model, R, t, K, w, h):
     return (np.clip(o[..., :3], 0, 1) * 255).astype(np.uint8), a[0, ..., 0].cpu().numpy(), o[..., 3]
 
 
+def axis_rotations():
+    """Le 24 rotazioni che mandano gli assi in assi (permutazioni con segno, determinante +1)."""
+    import itertools
+    out = []
+    for perm in itertools.permutations(range(3)):
+        for sg in itertools.product((1.0, -1.0), repeat=3):
+            R = np.zeros((3, 3))
+            R[range(3), perm] = sg
+            if np.linalg.det(R) > 0:
+                out.append(R)
+    return out
+
+
 def align_prior(model, cam, X, detect, log=print):
     """Porta il prior nel riferimento della testa: render dalla sua camera frontale, punti MediaPipe sul render,
     sollevati in 3D con la profondita' del render, similarita' sui 478 punti della scansione."""
@@ -191,7 +204,27 @@ def align_prior(model, cam, X, detect, log=print):
     img, a, d = render_depth(model, w2c[:3, :3], w2c[:3, 3], K, w, h)
     lm = detect(img)
     if lm is None:
-        raise SystemExit("prior: nessun viso nel render frontale del prior")
+        # prior con un altro riferimento (LAM: spazio canonico di FLAME): stessa distanza, le 24 orientazioni
+        # degli assi; si tiene quella col viso dritto (fronte sopra il mento) e gli occhi piu' distanti, cioe' la piu' frontale
+        xyz = np.asarray(model[0], np.float64)
+        c = (np.percentile(xyz, 2, 0) + np.percentile(xyz, 98, 0)) / 2
+        dist = float((w2c[:3, :3] @ c + w2c[:3, 3])[2])
+        best = None
+        for Rc in axis_rotations():
+            tc = -Rc @ c + np.array([0.0, 0.0, dist])
+            im_, a_, d_ = render_depth(model, Rc, tc, K, w, h)
+            l_ = detect(im_)
+            if l_ is None or l_[10][1] >= l_[152][1]:
+                continue
+            sc = abs(l_[263][0] - l_[33][0])
+            if best is None or sc > best[0]:
+                best = (sc, Rc, tc, im_, a_, d_, l_)
+        if best is None:
+            raise SystemExit("prior: nessun viso nel render del prior, in nessuna orientazione")
+        _, Rc, tc, img, a, d, lm = best
+        w2c = np.eye(4)
+        w2c[:3, :3], w2c[:3, 3] = Rc, tc
+        log("prior: camera frontale trovata fra le 24 orientazioni degli assi")
     uv = np.array([[x * w, y * h] for x, y, _ in lm])
     ui, vi = np.clip(uv[:, 0].astype(int), 0, w - 1), np.clip(uv[:, 1].astype(int), 0, h - 1)
     ok = a[vi, ui] > 0.5

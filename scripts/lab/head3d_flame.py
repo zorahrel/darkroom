@@ -133,9 +133,9 @@ def _rodrigues(w):
     return torch.eye(3, device=w.device) + torch.sin(th) * K + (1 - torch.cos(th)) * K @ K
 
 
-def fit(fl, X, labs, Ks, Rs, ts, log, weights=None, long_side=320, iters=(400, 800), lap_w=0.1):
+def fit(fl, X, labs, Ks, Rs, ts, log, weights=None, long_side=320, iters=(400, 800), lap_w=0.1, dense=None, dense_w=0.01):
     """FLAME sui punti del viso (BA, metri, riferimento della testa) e poi sulle silhouette (0 sfondo, 1 testa,
-    2 ignorato). Torna vertici nel riferimento della scansione, parametri e misure dell'aggancio."""
+    2 ignorato). `dense`: per vista (vertici, pixel, lato del ritaglio) da Pixel3DMM o None. Torna vertici nel riferimento della scansione, parametri e misure dell'aggancio."""
     import torch
     import nvdiffrast.torch as dr
     import cv2
@@ -176,6 +176,7 @@ def fit(fl, X, labs, Ks, Rs, ts, log, weights=None, long_side=320, iters=(400, 8
         return (V[fi] * bc[..., None]).sum(1)
 
     # viste piccole per le silhouette
+    rng = np.random.default_rng(0)
     views = []
     for k in range(len(labs)):
         h, w = labs[k].shape
@@ -190,6 +191,26 @@ def fit(fl, X, labs, Ks, Rs, ts, log, weights=None, long_side=320, iters=(400, 8
                       torch.tensor(np.asarray(ts[k]), dtype=torch.float32, device=dev), hh, ww,
                       1.0 if weights is None else float(weights[k])))
     glctx = dr.RasterizeCudaContext()
+    # corrispondenze dense di Pixel3DMM: vertice -> pixel, residuo in pixel del ritaglio 512 e scartato oltre 20
+    # (dist_uv di Pixel3DMM), cosi' un errore della rete su una zona non trascina la forma
+    dv = [] if dense is None else [
+        (torch.tensor(d[0], dtype=torch.long, device=dev), torch.tensor(d[1], dtype=torch.float32, device=dev), 512.0 / float(d[2]),
+         torch.tensor(np.asarray(Ks[k], np.float64), dtype=torch.float32, device=dev), views[k][2], views[k][3])
+        for k, d in enumerate(dense) if d is not None and len(d[0]) > 50]
+
+    def dense_loss(V, items, cap=20.0):
+        tot, rms = 0.0, []
+        for vi, px, sc, K, R, t in items:
+            c = V[vi] @ R.T + t
+            uv = torch.stack([K[0, 0] * c[:, 0] / c[:, 2] + K[0, 2], K[1, 1] * c[:, 1] / c[:, 2] + K[1, 2]], 1)
+            r = (uv - px) * sc
+            m = (r.norm(dim=1) < cap).float()
+            e = (r.pow(2).sum(1) * m).sum() / m.sum().clamp(min=1)
+            tot, rms = tot + e, rms + [float(e.detach().sqrt())]
+        return tot / max(1, len(items)), rms
+
+    def pick_dense():
+        return [dv[j] for j in rng.choice(len(dv), size=min(4, len(dv)), replace=False)] if dv else []
 
     def coverage(V, view):
         lab, K, R, t, hh, ww, _ = view
@@ -202,11 +223,12 @@ def fit(fl, X, labs, Ks, Rs, ts, log, weights=None, long_side=320, iters=(400, 8
         rast, _ = dr.rasterize(glctx, pos, F, (hh, ww))
         return dr.antialias((rast[..., 3:] > 0).float(), rast, pos, F)[0, ..., 0]
 
-    rng = np.random.default_rng(0)
     opt = torch.optim.Adam([{"params": [beta, psi], "lr": 2e-2}, {"params": [rw, ls], "lr": 2e-3}, {"params": [tt], "lr": 2e-4}])
     for step in range(iters[0]):
         V = verts()
         loss = ((lmk(V) - tgt) * 1000).pow(2).sum(1).mean() + 1e-1 * (beta ** 2).sum() + 1e-1 * (psi ** 2).sum()
+        if dv:
+            loss = loss + 5 * dense_w * dense_loss(V, pick_dense())[0]
         opt.zero_grad()
         loss.backward()
         opt.step()
@@ -227,6 +249,8 @@ def fit(fl, X, labs, Ks, Rs, ts, log, weights=None, long_side=320, iters=(400, 8
         lap = o - torch.sparse.mm(A, o) / deg
         loss = sil / 4 + 1e-2 * ((lmk(V) - tgt) * 1000).pow(2).sum(1).mean() + lap_w * lap.pow(2).sum(1).mean() \
             + 1e-4 * o.pow(2).sum(1).mean() + 1e-1 * (beta ** 2).sum() + 1e-1 * (psi ** 2).sum()
+        if dv:
+            loss = loss + dense_w * dense_loss(V, pick_dense())[0]
         opt.zero_grad()
         loss.backward()
         opt.step()
@@ -241,9 +265,11 @@ def fit(fl, X, labs, Ks, Rs, ts, log, weights=None, long_side=320, iters=(400, 8
             m, valid = v[0] == 1, v[0] != 2
             ious.append(float((cov & m & valid).sum() / ((cov | m) & valid).sum().clamp(min=1)))
         om = (off * allow).norm(dim=1)
+        drms = dense_loss(V, dv, cap=1e9)[1] if dv else []
     info = {"landmark_rms_mm": lm_rms, "landmark_rms_mm_before_silhouette": lm_rms0, "silhouette_iou_median": float(np.median(ious)),
             "silhouette_iou_p10": float(np.percentile(ious, 10)), "offset_mm_max": float(om.max()), "offset_mm_p90": float(torch.quantile(om, 0.9)),
-            "scale": float(torch.exp(ls))}
+            "scale": float(torch.exp(ls)), "dense_views": len(dv),
+            "dense_rms_px512_median": float(np.median(drms)) if drms else None}
     log("FLAME agganciato:", info)
     return {"V": V.cpu().numpy().astype(np.float64), "F": fl["f"], "beta": beta.detach().cpu().numpy(), "psi": psi.detach().cpu().numpy(),
             "offsets_mm": (off * allow).detach().cpu().numpy(), "scale": float(torch.exp(ls)),
@@ -254,3 +280,11 @@ def write_obj(path, V, F):
     with open(path, "w") as f:
         f.writelines(f"v {x:.6f} {y:.6f} {z:.6f}\n" for x, y, z in V)
         f.writelines(f"f {a + 1} {b + 1} {c + 1}\n" for a, b, c in F)
+
+
+def dechumpy(src, dst):
+    """Copia del pkl di FLAME senza oggetti chumpy (gli array al loro posto): LAM e VHAP lo leggono con pickle
+    senza dover installare chumpy, che non regge numpy >= 1.24."""
+    m = _Unpickler(open(src, "rb"), encoding="latin1").load()
+    with open(dst, "wb") as f:
+        pickle.dump({k: _arr(v) if isinstance(v, _Stub) else v for k, v in m.items()}, f)

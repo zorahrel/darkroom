@@ -1,24 +1,16 @@
-import { useEffect, useRef, type JSX } from "react";
-import {
-  itemAt, planDuration, timelineToSource, sourceKey,
-  type EditPlan, type SourceInfo,
-} from "../../../../../shared/editPlan";
-import { mediaUrl } from "../api";
-import { timecode } from "../../video/time";
-
 /**
- * STUB of the program monitor. Track C replaces this file with the real preview
- * (mediabunny decode + canvas composition + audio); the signature below is the contract
- * between the editor and the preview and must not change.
- *
- * The editor owns the program time. While `playing`, the preview advances it and
- * reports it through `onTime` (at `rate`, negative = backwards), and calls `onEnded`
- * when it runs off either end. While paused it only shows the frame at `time`.
- *
- * This stub shows the source frame of the piece under the playhead (one paused
- * <video>, seeked) and drives the clock with requestAnimationFrame. No effects, no
- * audio, no speed-exact frames: those are track C's.
+ * Live preview of the montage plan, no render needed: decodes the sources in the browser
+ * (mediabunny over WebCodecs) and composes each frame on a canvas at the plan's size,
+ * speed and effects included, with the music in sync. Controlled: the parent owns the
+ * playhead (`time`, `playing`, `rate`) and hears back through `onTime` / `onEnded`.
  */
+import { useEffect, useRef, useState, type JSX } from "react";
+import type { EditPlan, SourceInfo, SourceRef } from "../../../../../shared/editPlan";
+import { pq } from "../../../api/http";
+import { PreviewEngine, type EngineMode, type FallbackReason } from "./engine";
+
+export const mediaUrl = (ref: SourceRef): string => pq(`/api/edit/media?source=${encodeURIComponent(String(ref))}`);
+
 export function EditPreview(props: {
   plan: EditPlan;
   sources: Record<string, SourceInfo>;
@@ -29,60 +21,99 @@ export function EditPreview(props: {
   onEnded: () => void;
   className?: string;
 }): JSX.Element {
-  const { plan, time, playing, rate, onTime, onEnded, className = "" } = props;
-  const video = useRef<HTMLVideoElement>(null);
-  const track = plan.tracks.find((t) => t.kind === "video");
-  const item = track ? itemAt(track, time, plan.fps) : null;
-  const src = item ? timelineToSource(item, time, plan.fps) : null;
-  const url = item ? mediaUrl(item.source) : null;
+  const { plan, sources, time, playing, rate } = props;
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const engineRef = useRef<PreviewEngine | null>(null);
+  const [mode, setMode] = useState<EngineMode>("webcodecs");
+  const [reason, setReason] = useState<FallbackReason>(null);
+  // Callbacks through refs: a new closure from the parent must not restart playback.
+  const onTime = useRef(props.onTime);
+  const onEnded = useRef(props.onEnded);
+  onTime.current = props.onTime;
+  onEnded.current = props.onEnded;
+  const timeRef = useRef(time);
+  timeRef.current = time;
+  // Times we reported through onTime: when the parent hands one back it is an echo, not a jump.
+  const emitted = useRef<number[]>([]);
 
-  // Clock: the editor owns `time`, this only advances it while playing.
-  const live = useRef({ time, rate, onTime, onEnded });
-  live.current = { time, rate, onTime, onEnded };
   useEffect(() => {
-    if (!playing) return;
-    let raf = 0;
-    let last = performance.now();
-    let t = live.current.time;
-    const end = planDuration(plan);
-    const tick = (now: number) => {
-      const dt = (now - last) / 1000;
-      last = now;
-      t += dt * live.current.rate;
-      if (t >= end || t <= 0) {
-        live.current.onTime(Math.max(0, Math.min(end, t)));
-        live.current.onEnded();
-        return;
-      }
-      live.current.onTime(t);
-      raf = requestAnimationFrame(tick);
+    const engine = new PreviewEngine(canvasRef.current!, mediaUrl);
+    engine.onMode = (m) => {
+      setMode(m);
+      setReason(engine.fallbackReason);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [playing, plan]);
+    setMode(engine.mode);
+    setReason(engine.fallbackReason);
+    engineRef.current = engine;
+    if (import.meta.env.DEV) (window as unknown as { __editPreview?: PreviewEngine }).__editPreview = engine;
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
-    const v = video.current;
-    if (v && src !== null && Math.abs(v.currentTime - src) > 0.02) v.currentTime = src;
-  }, [src, url]);
+    const e = engineRef.current;
+    if (!e) return;
+    e.setPlan(plan, sources);
+    if (!playing) void e.seek(timeRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan, sources]);
 
-  const known = item ? props.sources[sourceKey(item.source)] : undefined;
+  const start = (e: PreviewEngine, t: number) => {
+    emitted.current = [];
+    void e.start(t, rate, (x) => {
+      const list = emitted.current;
+      list.push(x);
+      if (list.length > 120) list.splice(0, list.length - 120);
+      onTime.current(x);
+    }, () => onEnded.current());
+  };
+
+  // Play / pause and rate: a rate change keeps the position, it does not jump.
+  useEffect(() => {
+    const e = engineRef.current;
+    if (!e) return;
+    if (playing) start(e, e.position ?? timeRef.current);
+    else {
+      e.stop();
+      void e.seek(timeRef.current);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, rate]);
+
+  // The playhead: while paused every change is a scrub; while playing, only a real jump
+  // (the parent echoes our own onTime back, which must not restart anything).
+  useEffect(() => {
+    const e = engineRef.current;
+    if (!e) return;
+    if (!playing) {
+      void e.seek(time);
+      return;
+    }
+    if (emitted.current.includes(time)) return;
+    // A real jump while playing (or a seek after the end, with `playing` still true).
+    const pos = e.position;
+    if (pos === null || Math.abs(pos - time) > 1 / plan.fps) start(e, time);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [time]);
+
   return (
-    <div className={`relative bg-black overflow-hidden ${className}`}
-         style={{ aspectRatio: `${plan.width} / ${plan.height}` }}
-         data-testid="edit-preview">
-      {url && known !== null ? (
-        <video key={url} ref={video} src={url} muted playsInline preload="auto"
-               onLoadedMetadata={(e) => { if (src !== null) e.currentTarget.currentTime = src; }}
-               className="absolute inset-0 w-full h-full object-cover" />
-      ) : (
-        <div className="absolute inset-0 grid place-items-center text-[11px] text-neutral-500">
-          {item ? "sorgente mancante" : "nero: nessun pezzo qui"}
+    <div className={`relative flex items-center justify-center bg-black ${props.className ?? ""}`}>
+      <canvas
+        ref={canvasRef}
+        width={plan.width}
+        height={plan.height}
+        className="block max-h-full max-w-full h-full w-full object-contain"
+        data-testid="edit-preview-canvas"
+      />
+      {mode === "video" && (
+        <div className="absolute left-2 top-2 rounded bg-black/70 px-2 py-1 text-[11px] text-amber-300">
+          {reason === "source"
+            ? "Anteprima lenta: una sorgente non si decodifica con WebCodecs"
+            : "Anteprima lenta: questo browser non ha WebCodecs"}
         </div>
       )}
-      <div className="absolute left-1.5 bottom-1.5 px-1 rounded-sm bg-black/60 text-[10px] tabular-nums text-neutral-200">
-        {timecode(time, plan.fps)}{item ? ` · ${item.label ?? item.id}` : ""}
-      </div>
     </div>
   );
 }
