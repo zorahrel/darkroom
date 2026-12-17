@@ -215,3 +215,11 @@ def test_umeyama_and_transform_model_move_splats_rigidly():
     w, x, y, z = q2[0]
     Rq = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
     assert np.allclose(Rq, R, atol=1e-6)
+
+
+def test_parse_labels_turn_clothing_into_background_even_below_the_cut():
+    from . import head3d_prior as VG
+    # viso, pile sopra il taglio, ricci che Sapiens chiama sfondo, collo sotto il taglio, pile e sfondo sotto il taglio
+    lab = np.array([[1, 1, 1, 2, 2, 2]], np.uint8)
+    cls = np.array([[2, 22, 0, 2, 22, 0]], np.uint8)
+    assert VG.parse_labels(lab, cls).tolist() == [[1, 0, 1, 2, 0, 0]]

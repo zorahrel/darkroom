@@ -534,6 +534,18 @@ def run(job):
         tt.append(ts[k])
     rt = tr.index(ref)
     depths, vinfo = None, {}
+    parse = J.get("parse") == "sapiens"
+    if parse:
+        import head3d_prior as VG
+
+        def apply_parse(ims, ls, tag):
+            ks = VG.sapiens_parse(ims, log)
+            for k in range(len(ls)):
+                ls[k] = VG.parse_labels(ls[k], ks[k])
+            pick = np.linspace(0, len(ims) - 1, min(4, len(ims))).astype(int)
+            cv2.imwrite(os.path.join(out, f"parse_{tag}.jpg"), cv2.cvtColor(np.hstack([cv2.resize(
+                np.where((ls[k] == 1)[..., None], ims[k], ims[k] // 4).astype(np.uint8), (240, 320)) for k in pick]), cv2.COLOR_RGB2BGR))
+        apply_parse(imgs, labs, "foto")
     pose_src, depth_reg = J.get("poses", "mediapipe"), float(J.get("depth_reg", 0.0))
     if pose_src == "vggt" or (depth_reg > 0 and J.get("depth_from", "sapiens") == "vggt"):
         import head3d_prior as VG
@@ -603,6 +615,12 @@ def run(job):
             lab = labels_for(a, lm_px, keep, cut) if keep == "head" else (a > 0.5).astype(np.uint8)
             T_imgs.append(im); T_labs.append(lab); T_K.append(K); T_R.append(R); T_t.append(tv_)
             T_w.append(float(J.get("prior_weight", 0.2)))
+        if parse:
+            sub = [T_imgs[k] for k in fixed]
+            subl = [T_labs[k] for k in fixed]
+            apply_parse(sub, subl, "prior")
+            for j, k in enumerate(fixed):
+                T_labs[k] = subl[j]
         vinfo.update(prior_views=len(yaws), prior_align_mm=pres * 1000)
         cv2.imwrite(os.path.join(out, "prior_views.jpg"), cv2.cvtColor(np.hstack([cv2.resize(T_imgs[k], (256, 256)) for k in fixed]), cv2.COLOR_RGB2BGR))
     splat = os.path.join(out, "model.splat")
@@ -638,7 +656,7 @@ def run(job):
     hh = min(p.shape[0] for p in prev)
     cv2.imwrite(os.path.join(out, "train_preview.jpg"), cv2.cvtColor(np.hstack([cv2.resize(p, (int(p.shape[1] * hh / p.shape[0]), hh)) for p in prev]), cv2.COLOR_RGB2BGR))
     rep = {"mode": mode, "frames": names, "kinds": {k: kinds.count(k) for k in set(kinds)}, "ref": names[ref], **info, "keep": keep, "torso_iou": iou,
-           "segmentation": segmodel, "poses": pose_src, "depth_reg": depth_reg, **vinfo, "splats": n, "yaw_range": [min(yaws), max(yaws)], "pose_fix_deg_max": float(np.degrees(np.abs(dr).max())),
+           "segmentation": segmodel, "poses": pose_src, "depth_reg": depth_reg, "parse": J.get("parse"), **vinfo, "splats": n, "yaw_range": [min(yaws), max(yaws)], "pose_fix_deg_max": float(np.degrees(np.abs(dr).max())),
            "seconds": time.time() - T0}
     json.dump(rep, open(os.path.join(out, "report.json"), "w"), indent=1)
     log("fatto", json.dumps({k: rep[k] for k in ("mode", "ba_rms_px", "keep", "splats", "yaw_range", "kinds")}))

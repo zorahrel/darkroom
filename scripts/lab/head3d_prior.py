@@ -202,3 +202,48 @@ def align_prior(model, cam, X, detect, log=print):
     res = np.linalg.norm((P[ok] @ (s * R).T + t) - np.asarray(X)[ok], axis=1)
     log(f"prior allineato: {int(ok.sum())} punti, scarto mediano {np.median(res) * 1000:.1f} mm")
     return transform_model(model, s, R, t), float(np.median(res))
+
+
+# --- parsing della testa: solo pelle di viso e collo, capelli, labbra e denti; vestiti e sfondo fuori ----------
+
+# classi Goliath di Sapiens (28, dopo le 6 tolte): Background, Apparel, Face_Neck, Hair, ..., Torso, Upper_Clothing, labbra, denti, lingua
+HEAD_CLASSES = (2, 3, 23, 24, 25, 26, 27)
+CLOTH_CLASSES = (1, 12, 21, 22)  # Apparel, Lower_Clothing, Torso, Upper_Clothing
+
+
+def parse_labels(lab, cls):
+    """Etichette di head3d (0 sfondo, 1 testa, 2 ignorato) corrette dal parsing Sapiens (mappa delle classi):
+    - i vestiti diventano sfondo ovunque: il pile faceva le schegge sotto il mento e la macchia a ventaglio a 60 gradi;
+    - sotto il taglio del mento resta ignorata solo la pelle del collo (non gira con la testa), il resto e' sfondo.
+    Sopra il taglio non si toglie altro: i ricci in controluce che Sapiens chiama sfondo restano a BiRefNet
+    (prova del 18/12: con la sola maschera di Sapiens la testa perdeva la cima dei capelli)."""
+    head, cloth = np.isin(cls, HEAD_CLASSES), np.isin(cls, CLOTH_CLASSES)
+    out = lab.copy()
+    out[(lab == 1) & cloth] = 0
+    out[(lab == 2) & ~head] = 0
+    return out
+
+
+def sapiens_parse(imgs, log=print, size="1b"):
+    """Mappa delle classi Goliath per fotogramma dal parsing Sapiens (torchscript, 1024x768)."""
+    import torch
+    from huggingface_hub import hf_hub_download, list_repo_files
+    repo = f"facebook/sapiens-seg-{size}-torchscript"
+    f = next(n for n in list_repo_files(repo) if n.endswith((".pt2", ".pt")))
+    model = torch.jit.load(hf_hub_download(repo, f)).eval().cuda()
+    mean = torch.tensor([123.675, 116.28, 103.53], device="cuda")[:, None, None]
+    std = torch.tensor([58.395, 57.12, 57.375], device="cuda")[:, None, None]
+    cloth_ids = torch.tensor(CLOTH_CLASSES, device="cuda")
+    out, frac = [], []
+    for im in imgs:
+        h, w = im.shape[:2]
+        x = torch.from_numpy(cv2.resize(im, (768, 1024), interpolation=cv2.INTER_AREA)).cuda().permute(2, 0, 1).float()
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            lg = model(((x - mean) / std)[None])
+        cls = torch.nn.functional.interpolate(lg.float(), (h, w), mode="bilinear", align_corners=False)[0].argmax(0)
+        frac.append(float(torch.isin(cls, cloth_ids).float().mean()))
+        out.append(cls.to(torch.uint8).cpu().numpy())
+    log(f"parsing Sapiens {size}: {len(out)} fotogrammi, vestiti {100 * np.median(frac):.0f}% del quadro (mediana)")
+    del model
+    torch.cuda.empty_cache()
+    return out

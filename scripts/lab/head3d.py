@@ -142,7 +142,7 @@ def cmd_head3d(a):
             "strategy": a.strategy, "sh_degree": a.sh_degree, "scale_reg": a.scale_reg, "cap_max": a.cap_max,
             "poses": a.poses, "depth_reg": a.depth_reg, "depth_from": a.depth_from,
             "prior": a.prior and os.path.abspath(os.path.expanduser(a.prior)), "prior_cam": a.prior_cam and os.path.abspath(os.path.expanduser(a.prior_cam)),
-            "prior_weight": a.prior_weight}
+            "prior_weight": a.prior_weight, "parse": a.parse}
     tmp = tempfile.mkdtemp(prefix="head3d-")
     try:
         job = stage(scan, frames, video, a.frames_from_video, holdout, old, opts, os.path.join(tmp, name), extra, shape)
@@ -222,6 +222,8 @@ def add_parser(sub):
     p.add_argument("--prior", help="testa intera da un prior generativo (.ply 3DGS, es. FaceLift): viste finte oltre la copertura delle foto")
     p.add_argument("--prior-cam", help="json della camera frontale del prior (w2c, fx, fy, cx, cy, w, h) per allinearlo ai punti del viso")
     p.add_argument("--prior-weight", type=float, default=0.2, help="peso delle viste del prior rispetto a una foto vera")
+    p.add_argument("--parse", choices=["none", "sapiens"], default="none",
+                   help="parsing della testa (Sapiens): vestiti e sfondo diventano sfondo anche sotto il mento, gli splat li' vengono smentiti e potati")
     p.add_argument("--no-media", action="store_true", help="niente video del giro e tavola delle pose")
     p.add_argument("--no-pose-opt", action="store_true")
     p.add_argument("--boards-dir", default="~/.topics/media/head3d")
