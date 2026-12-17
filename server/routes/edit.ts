@@ -4,6 +4,10 @@ import { EditError, planDuration } from "../../shared/editPlan.ts";
 import {
   emptyPlan, enqueueRender, library, loadPlan, musicBeats, planSources, renderJobs, resolveSource, savePlan,
 } from "../edit.ts";
+import {
+  headId, readHistory, readStep, recordAgentSave, recordEditorSave, restoreStep, syncFromDisk, RestoreError,
+  type ClientStep,
+} from "../editHistory.ts";
 import { listProjects, currentProjectId } from "../project.ts";
 import { serveClipFile } from "./clips.ts";
 
@@ -32,7 +36,8 @@ const fail = (c: Context, e: unknown) => {
  *  (an agent, another window) without paying for sources and library every second. */
 editRoutes.get("/api/edit/revision", (c) => {
   try {
-    return c.json({ revision: loadPlan()?.revision ?? 0 });
+    // `head` changes also when an agent rewrites edit.json without bumping the revision.
+    return c.json({ revision: loadPlan()?.revision ?? 0, head: headId() });
   } catch (e) {
     return fail(c, e);
   }
@@ -55,14 +60,59 @@ editRoutes.get("/api/edit", (c) => {
   }
 });
 
+/**
+ * Save the plan. A bare plan (an agent, a script) is one step of the history, labelled
+ * by the `x-edit-label` header if it has one. The editor wraps it:
+ * `{ plan, history: { head, steps }, client }`, the steps it made since its last save.
+ */
 editRoutes.put("/api/edit", async (c) => {
   const body = await c.req.json().catch(() => undefined);
   if (body === undefined) return c.json({ error: "serve il piano in JSON" }, 400);
+  const wrapped = !!body && typeof body === "object" && "history" in body && "plan" in body;
   try {
-    const plan = savePlan(body);
-    return c.json({ ok: true, plan, duration: planDuration(plan) });
+    // A plan written on disk since the last look becomes its own step before this one.
+    syncFromDisk();
+    if (!wrapped) {
+      const plan = savePlan(body);
+      const label = c.req.header("x-edit-label");
+      const head = recordAgentSave(plan, label ? decodeURIComponent(label) : undefined);
+      return c.json({ ok: true, plan, duration: planDuration(plan), head });
+    }
+    const h = (body as { history: { head?: unknown; steps?: unknown } }).history;
+    const client = typeof (body as { client?: unknown }).client === "string" ? (body as { client: string }).client.slice(0, 64) : undefined;
+    if (typeof h?.head !== "string") return c.json({ error: "history.head mancante" }, 400);
+    const plan = savePlan((body as { plan: unknown }).plan);
+    recordEditorSave(plan, h.head, Array.isArray(h.steps) ? (h.steps as ClientStep[]) : [], client);
+    return c.json({ ok: true, plan, duration: planDuration(plan), head: h.head });
   } catch (e) {
     return fail(c, e);
+  }
+});
+
+/** The history: every step of the line with its plan, the mark, and the dropped branches. */
+editRoutes.get("/api/edit/history", (c) => {
+  try {
+    return c.json(readHistory());
+  } catch (e) {
+    return fail(c, e);
+  }
+});
+
+editRoutes.get("/api/edit/history/:id", (c) => {
+  const s = readStep(c.req.param("id"));
+  return s ? c.json(s) : c.json({ error: "passo non trovato" }, 404);
+});
+
+/** Back to a step: `{ id }`. On the line the mark moves there; a dropped one comes back as a new step. */
+editRoutes.post("/api/edit/history/restore", async (c) => {
+  const body = (await c.req.json().catch(() => ({}))) as { id?: unknown; client?: unknown };
+  if (typeof body.id !== "string") return c.json({ error: "serve { id } del passo" }, 400);
+  try {
+    const client = typeof body.client === "string" ? body.client : undefined;
+    const r = restoreStep(body.id, client ? "person" : "agent", client);
+    return c.json({ ok: true, ...r, duration: planDuration(r.plan) });
+  } catch (e) {
+    return e instanceof RestoreError ? c.json({ error: e.message }, 404) : fail(c, e);
   }
 });
 
