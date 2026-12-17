@@ -150,7 +150,31 @@ export function model3dFor(
 
 // ---- Visore a schermo intero: tutti i modelli, le foto della scansione e la loro posa ----
 
-export type ModelEntry = { name: string; splatUrl: string; center: number[] | null; frontalUrl: string | null; poseable: boolean; mtime: number };
+/** Dove arrivano le foto vere (gradi, camera rispetto al centro dei punti del viso): oltre, il modello inventa. */
+export type Coverage = { yaw: [number, number]; pitch: [number, number] };
+export type ModelEntry = {
+  name: string;
+  splatUrl: string;
+  /** Mesh texturizzata (glTF binario) accanto allo splat: il visore la preferisce, una superficie non si sfalda. */
+  meshUrl: string | null;
+  coverage: Coverage | null;
+  center: number[] | null;
+  frontalUrl: string | null;
+  poseable: boolean;
+  mtime: number;
+};
+
+/** `3d-<nome>-coverage.json` accanto al modello, se c'e' e ha la forma giusta. */
+export function readCoverage(file: string): Coverage | null {
+  if (!existsSync(file)) return null;
+  try {
+    const c = JSON.parse(readFileSync(file, "utf8")) as { yaw?: unknown; pitch?: unknown };
+    const pair = (x: unknown) => Array.isArray(x) && x.length === 2 && x.every((v) => typeof v === "number" && Number.isFinite(v)) && x[0] < x[1];
+    return pair(c.yaw) && pair(c.pitch) ? { yaw: c.yaw as [number, number], pitch: c.pitch as [number, number] } : null;
+  } catch {
+    return null;
+  }
+}
 export type ScanFrame = { file: string; url: string; yaw: number; pitch: number };
 export type ScanEntry = { name: string; frames: ScanFrame[] };
 
@@ -164,10 +188,13 @@ export function listModels(): ModelEntry[] {
       const stem = n.slice(0, -".splat".length);
       const lm = join(dir, `${stem}-landmarks.json`);
       const frontal = `${stem}-frontale.png`;
+      const mesh = `${stem}.glb`;
       const center = existsSync(lm) ? ((JSON.parse(readFileSync(lm, "utf8")).center as number[]) ?? null) : null;
       return {
         name: stem.slice(3),
         splatUrl: `/refs/${encodeURIComponent(n)}`,
+        meshUrl: existsSync(join(dir, mesh)) ? `/refs/${encodeURIComponent(mesh)}` : null,
+        coverage: readCoverage(join(dir, `${stem}-coverage.json`)),
         center,
         frontalUrl: existsSync(join(dir, frontal)) ? `/refs/${encodeURIComponent(frontal)}` : null,
         poseable: existsSync(lm),

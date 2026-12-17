@@ -13,7 +13,7 @@ import { LabError, annotateVersion, deliver, importVersion, parseMarkArg, record
 const REPO = resolve(import.meta.dir, "../..");
 // `bun run` parte dalla radice del repo: i percorsi relativi valgono da dove l'agente l'ha lanciato
 const CWD = process.env.INIT_CWD ?? process.cwd();
-const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify", "heal", "head3d"];
+const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify", "heal", "head3d", "head3d-surface"];
 
 // Homebrew sposta python3 alla versione nuova senza i pacchetti (18/12: python3 = 3.15 senza numpy, lab rotto):
 // si prende il primo python che ha numpy, cosi' un aggiornamento non spegne gli strumenti
@@ -36,6 +36,7 @@ Immagini (Python, scripts/lab/):
   edit-region rifà una zona con Qwen-Image-Edit su ComfyUI (PC di casa): box, maschera, prompt, reference
   liquify     fluidifica un bordo dal contorno attuale al target: warp orizzontale puro; --outer-mode carry: la maglia viaggia col bordo, mai stirata; --inner-target: anche il lato pelle della luce va dove deve
   head3d      modello 3D della testa da una scansione refs/scan-* del telefono: maschere, pose dai punti del viso, gaussian splat sul PC, installato nei refs
+  head3d-surface  testa solida da un lavoro head3d sul PC: 2DGS, mesh TSDF con i colori delle foto, taglio di collo e vestiti, installata nei refs
   heal        pennello correttivo su piccole zone: basse frequenze rifatte (armonica, ~ verticale, # sfoca), grana vera del posto o presa accanto (@dx,dy)
 
 Database (versioni e cancello):

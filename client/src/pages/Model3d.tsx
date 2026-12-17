@@ -46,6 +46,21 @@ export default function Model3dPage() {
   const [layout, setLayout] = useState<Layout | null>(null);
   const [opacity, setOpacity] = useState(50);
   const [resetTick, setResetTick] = useState(0);
+  const [angles, setAngles] = useState<{ yaw: number; pitch: number } | null>(null);
+  const [limitAt, setLimitAt] = useState(0);
+  const [, setNow] = useState(0);
+  // ?view=yaw,pitch turns the model to that view from the frontal camera (degrees, see viewAngles.ts).
+  const viewParam = params.get("view");
+  const view = useMemo(() => {
+    const m = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/.exec(viewParam ?? "");
+    return m ? { yaw: Number(m[1]), pitch: Number(m[2]) } : null;
+  }, [viewParam]);
+  const onLimit = useCallback((blocked: boolean) => {
+    if (!blocked) return;
+    setLimitAt(Date.now());
+    window.setTimeout(() => setNow(Date.now()), 2600);
+  }, []);
+  const limitShown = Date.now() - limitAt < 2500;
 
   useEffect(() => {
     api.model3dViewer().then(setData, (e: Error) => setLoadError(e.message));
@@ -74,12 +89,12 @@ export default function Model3dPage() {
     return () => void (alive = false);
   }, [poseKeyWanted]);
 
-  useEffect(() => setReady(false), [model?.splatUrl]);
+  useEffect(() => setReady(false), [model?.splatUrl, model?.meshUrl]);
 
   const center = useMemo(() => model?.center ?? [0, 0, 0], [model?.name]);
   const photoOptics = photoPose?.key === poseKeyWanted ? photoPose.optics : null;
   const optics = photoOptics ?? frontal ?? fallbackOptics(center);
-  const poseKey = `${photoOptics ? poseKeyWanted : "frontal"}|${optics.R.join(",")}|${resetTick}`;
+  const poseKey = `${photoOptics ? poseKeyWanted : "frontal"}|${optics.R.join(",")}|${resetTick}|${photoOptics ? "" : viewParam ?? ""}`;
 
   const update = useCallback(
     (patch: Record<string, string | null>) => {
@@ -90,7 +105,7 @@ export default function Model3dPage() {
     [params, setParams],
   );
   const goFrontal = useCallback(() => {
-    update({ frame: null });
+    update({ frame: null, view: null });
     setResetTick((t) => t + 1);
   }, [update]);
   const pick = (f: ScanFrame) => {
@@ -151,6 +166,10 @@ export default function Model3dPage() {
             ? `Posa della foto: focale ${photoOptics.f35.toFixed(1).replace(".", ",")} mm, scarto ${photoOptics.rms_px.toFixed(1).replace(".", ",")} px${photoOptics.ok ? "" : ` (${photoOptics.reason})`}`
             : `Posa non stimata: ${photoPose?.error ?? ""}`
         : "Vista frontale · trascina per girare, rotella o pizzico per lo zoom, doppio clic per tornare di fronte";
+  const fmt = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v)}°`;
+  const where = angles ? `imbardata ${fmt(angles.yaw)}, beccheggio ${fmt(angles.pitch)}` : "";
+  const cov = model.coverage;
+  const covText = cov ? ` · le foto coprono imbardata ${fmt(cov.yaw[0])}…${fmt(cov.yaw[1])}, beccheggio ${fmt(cov.pitch[0])}…${fmt(cov.pitch[1])}` : "";
 
   return (
     <Shell pid={pid}>
@@ -166,6 +185,7 @@ export default function Model3dPage() {
             {data.models.map((m, i) => (
               <option key={m.name} value={m.name}>
                 {m.name}
+                {m.meshUrl ? " · superficie" : ""}
                 {i === 0 ? " (predefinito)" : ""}
               </option>
             ))}
@@ -206,18 +226,28 @@ export default function Model3dPage() {
             {box.w > 0 && (
               <Suspense fallback={null}>
                 <SplatViewer
-                  key={model.splatUrl}
+                  key={model.meshUrl ?? model.splatUrl}
                   splatUrl={pq(model.splatUrl)}
+                  meshUrl={model.meshUrl ? pq(model.meshUrl) : null}
                   center={center}
                   optics={optics}
                   poseKey={poseKey}
+                  coverage={model.coverage}
+                  view={photoOptics ? null : view}
                   onReady={() => setReady(true)}
                   onFail={setFail}
                   onDoubleTap={goFrontal}
+                  onAngles={setAngles}
+                  onLimit={onLimit}
                 />
               </Suspense>
             )}
             {effLayout === "overlay" && photoImg && <div className="pointer-events-none absolute inset-0" style={{ opacity: opacity / 100 }}>{photoImg}</div>}
+            {limitShown && (
+              <p data-testid="model3d-limit" role="status" className="pointer-events-none absolute inset-x-0 bottom-3 mx-auto w-fit max-w-[90%] rounded bg-amber-500/90 px-3 py-1.5 text-center text-xs font-medium text-neutral-950">
+                Oltre qui le tue foto non arrivano: il modello inventa
+              </p>
+            )}
             {photoOptics && <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-neutral-200">{effLayout === "overlay" ? "modello + foto" : "modello"}</span>}
           </div>
           {effLayout === "side" && photoImg && (
@@ -229,7 +259,11 @@ export default function Model3dPage() {
         </div>
       </div>
 
-      <p data-testid="model3d-status" className="truncate px-3 py-1 text-[11px] text-neutral-400">{status}</p>
+      <p data-testid="model3d-status" data-ready={ready ? "1" : "0"} className="truncate px-3 py-1 text-[11px] text-neutral-400">
+        {status}
+        {ready && where ? ` · ${where}` : ""}
+        {ready ? covText : ""}
+      </p>
       {scan && (
         <div className="flex gap-1.5 overflow-x-auto border-t border-neutral-800 px-3 py-2" data-testid="model3d-frames">
           {scan.frames.map((f) => (

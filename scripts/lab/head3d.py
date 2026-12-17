@@ -193,7 +193,64 @@ def cmd_head3d(a):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+SURFACE_FILES = {"model.glb": ".glb", "model.splat": ".splat", "landmarks.json": "-landmarks.json",
+                 "frontal.png": "-frontale.png", "coverage.json": "-coverage.json"}
+
+
+def install_surface(src, refs, name):
+    """Mette nei refs la testa solida di head3d_surface: mesh (.glb, la apre il visore), la stessa superficie
+    come dischi (.splat, per sovrapposizione e ottica), punti del viso, render frontale e copertura delle foto.
+    Lo .splat si copia per ultimo: il suo mtime decide il predefinito (server/model3d.ts)."""
+    missing = [f for f in SURFACE_FILES if not os.path.exists(os.path.join(src, f))]
+    if missing:
+        raise SystemExit(f"mancano in {src}: {', '.join(missing)}")
+    out = []
+    for f, suffix in sorted(SURFACE_FILES.items(), key=lambda kv: kv[0] == "model.splat"):
+        dst = os.path.join(refs, f"3d-{name}{suffix}")
+        shutil.copy(os.path.join(src, f), dst)
+        out.append(dst)
+    os.utime(out[-1])
+    return out
+
+
+def cmd_head3d_surface(a):
+    """Testa solida da un lavoro head3d gia' sul PC (stesse foto, pose e maschere Sapiens): 2DGS -> TSDF -> mesh
+    con i colori delle foto, poi il taglio di collo e vestiti. Studio del 18/12 (~/.topics/media/head3d/studio-6)."""
+    host = pc_host()
+    rjob = f"{REMOTE}\\jobs\\{a.job}"
+    py = f"{REMOTE}\\venv\\Scripts\\python.exe"
+    sh(["ssh", *SSH, host, f"if not exist {rjob}\\code mkdir {rjob}\\code"], 60)
+    sh(["scp", "-q", *SSH, *CODE, os.path.join(HERE, "head3d_surface.py"), f"{host}:head3d/jobs/{a.job}/code/"], 300)
+    run = {"prep": "prep", "tsdf": "tsdf", "trim": f"trim {{job}} A3-tsdf-pulito {a.out} {a.keep_min}"}
+    for st in [x for x in a.steps.split(",") if x]:
+        if st not in run:
+            raise SystemExit(f"passo sconosciuto: {st} (prep, tsdf, trim)")
+        cmd = run[st].format(job=rjob) if st == "trim" else f"{st} {rjob}"
+        sh(["ssh", *SSH, host, f"set PYTHONIOENCODING=utf-8&& {py} {rjob}\\code\\head3d_surface.py {cmd}"], 3600)
+    tmp = tempfile.mkdtemp(prefix="head3d-surface-")
+    try:
+        sh(["scp", "-q", "-r", *SSH, f"{host}:head3d/jobs/{a.job}/surf/{a.out}", tmp], 600)
+        local = os.path.join(tmp, a.out)
+        result = {"info": json.load(open(os.path.join(local, "info.json")))}
+        if not a.no_install:
+            result["installed"] = install_surface(local, os.path.join(project_data(a.project), "refs"), a.name)
+        print(json.dumps(result, indent=1))
+        return 0
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def add_parser(sub):
+    q = sub.add_parser("head3d-surface", help="testa solida (mesh con i colori delle foto) da un lavoro head3d sul PC, installata nei refs")
+    q.add_argument("project")
+    q.add_argument("job", help="cartella in C:\\Users\\zorah\\head3d\\jobs con frames e job.json di head3d (es. s6-surf)")
+    q.add_argument("--name", default="scan-20261208-superficie", help="nome del modello nei refs")
+    q.add_argument("--steps", default="prep,tsdf,trim", help="prep (pose, maschere, 2DGS), tsdf (mesh e colori), trim (taglio di collo e vestiti)")
+    q.add_argument("--out", default="A5-tagliata-stretta", help="cartella del risultato in surf/")
+    q.add_argument("--keep-min", type=float, default=0.85, help="trim: quota minima di viste che vedono testa per tenere un vertice sotto il naso")
+    q.add_argument("--no-install", action="store_true", help="non scrive nei refs")
+    q.set_defaults(func=cmd_head3d_surface)
+
     p = sub.add_parser("head3d", help="modello 3D della testa da una scansione refs/scan-* (calcolo sul PC)")
     p.add_argument("project")
     p.add_argument("scan", help="cartella dentro refs/ (es. scan-20261208-1856) o percorso assoluto")

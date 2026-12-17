@@ -833,7 +833,18 @@ export type Branches = { nodes: BranchNode[]; finals: string[] };
 export type Model3dOptics = { ok: boolean; reason: string | null; f35: number; f_px: number; R: number[]; t: number[]; rms_px: number; w: number; h: number };
 
 /** Visore 3D a schermo intero (GET /api/model3d/viewer). */
-export type Model3dEntry = { name: string; splatUrl: string; center: number[] | null; frontalUrl: string | null; poseable: boolean; mtime: number };
+/** Gradi coperti dalle foto vere (camera rispetto al centro dei punti del viso): oltre, il modello inventa. */
+export type Model3dCoverage = { yaw: [number, number]; pitch: [number, number] };
+export type Model3dEntry = {
+  name: string;
+  splatUrl: string;
+  meshUrl: string | null;
+  coverage: Model3dCoverage | null;
+  center: number[] | null;
+  frontalUrl: string | null;
+  poseable: boolean;
+  mtime: number;
+};
 export type ScanFrame = { file: string; url: string; yaw: number; pitch: number };
 export type Model3dViewerData = { models: Model3dEntry[]; scans: { name: string; frames: ScanFrame[] }[] };
 
