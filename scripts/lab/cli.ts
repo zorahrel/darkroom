@@ -15,6 +15,15 @@ const REPO = resolve(import.meta.dir, "../..");
 const CWD = process.env.INIT_CWD ?? process.cwd();
 const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify", "heal", "head3d"];
 
+// Homebrew sposta python3 alla versione nuova senza i pacchetti (18/12: python3 = 3.15 senza numpy, lab rotto):
+// si prende il primo python che ha numpy, cosi' un aggiornamento non spegne gli strumenti
+function labPython(): string {
+  for (const py of ["python3", "python3.14", "python3.13", "python3.12"]) {
+    if (spawnSync(py, ["-c", "import numpy"], { stdio: "ignore" }).status === 0) return py;
+  }
+  return "python3";
+}
+
 const HELP = `bun run lab <comando> [--help]
 
 Immagini (Python, scripts/lab/):
@@ -58,7 +67,7 @@ export function main(argv: string[]): number {
   }
   if (PY_CMDS.includes(cmd)) {
     // DARKROOM_LAB_PY: il python con numpy/scipy, se non e' il python3 del PATH
-    const r = spawnSync(process.env.DARKROOM_LAB_PY ?? "python3", ["-m", "scripts.lab", cmd, ...rest], {
+    const r = spawnSync(process.env.DARKROOM_LAB_PY ?? labPython(), ["-m", "scripts.lab", cmd, ...rest], {
       cwd: CWD,
       stdio: "inherit",
       env: { ...process.env, PYTHONPATH: [REPO, process.env.PYTHONPATH].filter(Boolean).join(":") },
