@@ -28,6 +28,16 @@ const fail = (c: Context, e: unknown) => {
   return c.json({ error: msg }, e instanceof EditError ? 400 : 500);
 };
 
+/** Just the revision: the open editor polls it to follow a plan changed elsewhere
+ *  (an agent, another window) without paying for sources and library every second. */
+editRoutes.get("/api/edit/revision", (c) => {
+  try {
+    return c.json({ revision: loadPlan()?.revision ?? 0 });
+  } catch (e) {
+    return fail(c, e);
+  }
+});
+
 editRoutes.get("/api/edit", (c) => {
   try {
     const plan = loadPlan();

@@ -37,6 +37,8 @@ const KEY_RIGHT = "darkroom.edit.inspectorWidth";
 const KEY_MONITOR = "darkroom.edit.side.monitorWidth";
 const KEY_HEIGHT = "darkroom.edit.timelineHeight";
 const SAVE_DEBOUNCE = 400;
+/** How often the open editor checks whether the plan changed elsewhere. */
+const LIVE_POLL = 1000;
 
 function read(key: string, fallback: number, min: number): number {
   const v = Number(localStorage.getItem(key));
@@ -112,8 +114,9 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     setSave({ kind: "saving" });
     const run = (async () => {
       try {
-        await editApi.save(p);
+        const r = await editApi.save(p);
         saved.current = body(p);
+        if (typeof r.plan?.revision === "number") revision.current = r.plan.revision;
         setSave((s) => (s.kind === "saving" ? { kind: "saved" } : s));
         const known = (r: string | number) => sourceKey(r) in sourcesRef.current;
         if (p.tracks.some((t) => t.items.some((i) => !known(i.source))) || (p.music && !known(p.music.source))) {
@@ -129,6 +132,39 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   }, [refreshSources]);
   const sourcesRef = useRef(sources);
   sourcesRef.current = sources;
+
+  // ---- following a plan changed elsewhere ---------------------------------------------
+  // An agent (or another window) that writes the plan must show up here live, as one
+  // undoable step. Local edits not yet saved win: we only adopt while in sync.
+  const revision = useRef(initial.plan.revision ?? 0);
+  const live = useRef({ plan, draft, set: history.set });
+  live.current = { plan, draft, set: history.set };
+  useEffect(() => {
+    let busy = false;
+    const t = setInterval(async () => {
+      if (busy || inFlight.current) return;
+      const { plan: local, draft: dragging } = live.current;
+      if (dragging || body(local) !== saved.current) return;
+      busy = true;
+      try {
+        const { revision: remote } = await editApi.revision();
+        if (remote === revision.current) return;
+        const s = await editApi.get();
+        // Re-check: the person may have edited while we were asking.
+        if (live.current.draft || body(live.current.plan) !== saved.current || inFlight.current) return;
+        revision.current = s.plan.revision ?? remote;
+        if (body(s.plan) === saved.current) return;
+        saved.current = body(s.plan);
+        setSources(s.sources);
+        setLibrary(s.library);
+        live.current.set(s.plan, { merge: false });
+        setStatus({ text: "piano aggiornato da fuori (un agente o un'altra finestra): ⌘Z per tornare indietro" });
+      } catch { /* next tick */ } finally {
+        busy = false;
+      }
+    }, LIVE_POLL);
+    return () => clearInterval(t);
+  }, []);
 
   useEffect(() => {
     if (body(plan) === saved.current) {

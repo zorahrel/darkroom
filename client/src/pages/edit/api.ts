@@ -38,6 +38,7 @@ export const editApi = {
   get: () => jsonFetch<EditState>("/api/edit", { cache: "no-store" }),
   save: (plan: EditPlan) =>
     jsonFetch<{ ok: true; plan: EditPlan; duration: number }>("/api/edit", { method: "PUT", body: JSON.stringify(plan) }),
+  revision: () => jsonFetch<{ revision: number }>("/api/edit/revision", { cache: "no-store" }),
   beats: () => jsonFetch<Beats>("/api/edit/beats", { cache: "no-store" }),
   render: () => jsonFetch<{ ok: true; job: RenderJob }>("/api/edit/render", { method: "POST" }),
   renderStatus: () => jsonFetch<{ current: RenderJob | null; jobs: RenderJob[] }>("/api/edit/render", { cache: "no-store" }),
