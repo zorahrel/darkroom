@@ -4,10 +4,12 @@ import "@xzdarcy/react-timeline-editor/dist/react-timeline-editor.css";
 import "./timeline.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  canPlace, findItem, itemEndFrame, itemFrames, itemStartFrame, move, planDuration, slipItem, sourceKey,
-  toFrame, trimEnd, trimStart,
+  addCurvePoint, canPlace, curveOf, findItem, frameAtSource, itemEndFrame, itemFrames, itemStartFrame, meanSpeed, move,
+  planDuration, removeCurvePoint, slipItem, sourceAtFrame, sourceKey, toFrame, trimEnd, trimStart,
   type EditItem, type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
+import type { SpeedPoint } from "../../../../shared/speedCurve";
+import { CURVE_GRID, curvePath, gridLabels, dragCurvePoint, speedLabel, speedTag, speedToY, type Band, type CurveDrag } from "./curveView";
 import type { Beats } from "./api";
 import { mediaUrl } from "./api";
 import {
@@ -26,6 +28,12 @@ import { useFrame } from "./useFrames";
  *
  * Drawn on top, in our own overlay: markers (the drop in orange), the snap guide while
  * dragging and the drop indicator for pieces coming from the library.
+ *
+ * The speed curve of the selected video piece is edited ON the piece (CurveEditor): no
+ * extra row, so the layout never jumps when the selection changes, and the curve sits
+ * exactly over the frames it re-times. While a point is dragged the plan travels as a
+ * draft (`onDraft`): preview and piece length follow live, and the gesture lands in the
+ * undo history once, on release.
  */
 
 const MUSIC_ID = "__music";
@@ -51,7 +59,14 @@ type Props = {
   onDropPayload: (p: DragPayload, t: number, trackId: string | null) => void;
   /** Wheel with ⌥ / ⌘: zoom. */
   onZoom: (dir: 1 | -1) => void;
+  /** The curve point picked on the selected piece (⌫ removes it instead of the piece). */
+  curvePoint: CurvePoint | null;
+  onCurvePoint: (p: CurvePoint | null) => void;
+  /** The plan while a curve point is dragged (null: the gesture ended). */
+  onDraft: (plan: EditPlan | null) => void;
 };
+
+export type CurvePoint = { id: string; index: number };
 
 type Gesture =
   | { kind: "move"; id: string; start: number; end: number; overlap: boolean; guide: number | null }
@@ -72,6 +87,8 @@ export default function EditTimeline(p: Props) {
   const [gen, setGen] = useState(0);
   const live = useRef(p);
   live.current = p;
+  /** The curve point under the hand (dragging) or the mouse (hover): its label shows. */
+  const [curveHot, setCurveHot] = useState<{ index: number; dragging: boolean } | null>(null);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => setAlt(e.altKey);
@@ -175,14 +192,15 @@ export default function EditTimeline(p: Props) {
     const s0 = itemStartFrame(it, fps) / fps;
     if (dir === "left") {
       const prevEnd = i > 0 ? itemEndFrame(track.items[i - 1]!, fps) / fps : 0;
-      const sourceHead = s0 - it.in / it.speed;
+      // Where source second 0 would land extending the head (the curve continues at its end speed).
+      const sourceHead = s0 + frameAtSource(it, 0, fps) / fps;
       if (start < Math.max(prevEnd, sourceHead) - 1e-6) return false;
       if (end - start < 1 / fps) return false;
     } else {
       const next = track.items[i + 1];
       const nextStart = next ? itemStartFrame(next, fps) / fps : Infinity;
       const d = srcDur(it);
-      const sourceTail = d === undefined ? Infinity : s0 + (d - it.in) / it.speed;
+      const sourceTail = d === undefined ? Infinity : s0 + frameAtSource(it, d, fps) / fps;
       if (end > Math.min(nextStart, sourceTail) + 1e-6) return false;
       if (end - start < 1 / fps) return false;
     }
@@ -219,7 +237,7 @@ export default function EditTimeline(p: Props) {
     const isMusic = id === MUSIC_ID;
     const it = isMusic ? null : findItem(plan, id);
     if (!isMusic && !it) return;
-    const speed = it?.speed ?? 1;
+    const speed = it ? meanSpeed(it) : 1;
     // Content follows the hand: dragging right shows what came EARLIER in the source.
     const dtOf = (x: number) => Math.round((-(x - x0) / pps) * speed * fps) / fps;
     const mv = (ev: PointerEvent) => setGesture({ kind: "slip", id, dt: dtOf(ev.clientX) });
@@ -246,6 +264,73 @@ export default function EditTimeline(p: Props) {
     };
     window.addEventListener("pointermove", mv);
     window.addEventListener("pointerup", up);
+  };
+
+  // ---- the speed curve of the selected piece --------------------------------------------
+  const startCurveDrag = (e: React.PointerEvent, id: string, index: number, band: Band) => {
+    if (e.button !== 0) return;
+    // Ours, not the timeline's: no move of the piece, no slip.
+    e.preventDefault();
+    e.stopPropagation();
+    const cur = live.current;
+    const it = findItem(cur.plan, id);
+    if (!it) return;
+    const name = it.label ?? it.id;
+    if (e.altKey) {
+      try {
+        cur.onChange(removeCurvePoint(cur.plan, id, index), `tolto un punto della curva di «${name}»`);
+        cur.onCurvePoint(null);
+      } catch (err) {
+        cur.onError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    cur.onCurvePoint({ id, index });
+    const pt = curveOf(it)[index]!;
+    const g: CurveDrag = {
+      base: cur.plan, itemId: id, index, t0: pt.t, speed0: pt.speed,
+      width: (itemFrames(it, fps) / fps) * pps, band,
+    };
+    const x0 = e.clientX, y0 = e.clientY;
+    let last: EditPlan | null = null;
+    setCurveHot({ index, dragging: true });
+    const mv = (ev: PointerEvent) => {
+      try {
+        last = dragCurvePoint(g, ev.clientX - x0, ev.clientY - y0, ev.shiftKey);
+        live.current.onDraft(last);
+      } catch { /* a position the plan refuses: the last good one stays */ }
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", mv);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      setCurveHot(null);
+      const l = live.current;
+      l.onDraft(null);
+      const moved = last && findItem(last, id);
+      if (last && moved && JSON.stringify(moved.speedCurve) !== JSON.stringify(it.speedCurve)) {
+        const p2 = curveOf(moved)[index];
+        l.onChange(last, `curva di «${name}»: punto a ${speedLabel(p2?.speed ?? 1)}×, il pezzo dura ${(itemFrames(moved, fps) / fps).toFixed(2).replace(".", ",")} s`);
+      }
+    };
+    window.addEventListener("pointermove", mv);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+  const addPointAt = (id: string, u: number) => {
+    const cur = live.current;
+    const it = findItem(cur.plan, id);
+    if (!it) return;
+    try {
+      const next = addCurvePoint(cur.plan, id, u);
+      if (next === cur.plan) return;
+      const pts = curveOf(findItem(next, id)!);
+      const index = pts.reduce((best, q, i) => (Math.abs(q.t - u) < Math.abs(pts[best]!.t - u) ? i : best), 0);
+      cur.onChange(next, `aggiunto un punto alla curva di «${it.label ?? it.id}»`);
+      cur.onCurvePoint({ id, index });
+    } catch (err) {
+      cur.onError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   // ---- drops from the library --------------------------------------------------------
@@ -293,10 +378,19 @@ export default function EditTimeline(p: Props) {
     const it = findItem(plan, action.id);
     if (!it) return null;
     const g = gesture && gesture.id === it.id ? gesture : null;
+    const selected = it.id === p.selectedId;
+    const kind = action.effectId as "video" | "audio";
     return (
       <PieceBlock
-        item={it} fps={fps} pps={pps} kind={action.effectId as "video" | "audio"}
-        selected={it.id === p.selectedId}
+        item={it} fps={fps} pps={pps} kind={kind}
+        selected={selected}
+        curve={kind === "video" && selected && !alt && g?.kind !== "move" ? {
+          point: p.curvePoint?.id === it.id ? p.curvePoint.index : null,
+          hot: curveHot,
+          onHover: (index) => setCurveHot((h) => (h?.dragging ? h : index === null ? null : { index, dragging: false })),
+          onPointDown: (e, index, band) => startCurveDrag(e, it.id, index, band),
+          onAdd: (u) => addPointAt(it.id, u),
+        } : null}
         overlap={g?.kind === "move" && g.overlap}
         slipDt={g?.kind === "slip" ? g.dt : 0}
         alt={alt}
@@ -406,17 +500,16 @@ function Thumb({ url, t, w }: { url: string; t: number; w: number }) {
     : <div className="h-full shrink-0 bg-neutral-900 border-r border-neutral-800/60" style={{ width: w }} />;
 }
 
-function PieceBlock({ item, fps, pps, kind, selected, overlap, slipDt, alt, known, onPointerDown }: {
-  item: EditItem; fps: number; pps: number; kind: "video" | "audio"; selected: boolean; overlap: boolean;
-  slipDt: number; alt: boolean; known: boolean; onPointerDown: (e: React.PointerEvent) => void;
+function PieceBlock({ item, fps, pps, kind, selected, curve, overlap, slipDt, alt, known, onPointerDown }: {
+  item: EditItem; fps: number; pps: number; kind: "video" | "audio"; selected: boolean; curve: CurveProps | null;
+  overlap: boolean; slipDt: number; alt: boolean; known: boolean; onPointerDown: (e: React.PointerEvent) => void;
 }) {
   const frames = itemFrames(item, fps);
   const w = (frames / fps) * pps;
   const h = ROW_H[kind]! - 4;
   const fx = item.effects;
   const tags = [
-    // A speed fitted to a beat is a long decimal (0.777143): the label shows two digits.
-    item.speed !== 1 ? `${String(Math.round(item.speed * 100) / 100).replace(".", ",")}×` : "",
+    speedTag(item),
     fx.flashIn ? "flash" : "",
     fx.punchIn ? "colpo" : "",
     fx.pushIn ? "spinta" : "",
@@ -440,7 +533,7 @@ function PieceBlock({ item, fps, pps, kind, selected, overlap, slipDt, alt, know
         <div className={`absolute inset-0 flex ${overlap ? "opacity-40" : "opacity-90"}`}>
           {Array.from({ length: n }, (_, i) => {
             const tl = Math.min(frames / fps, ((i + 0.5) * tw) / pps);
-            return <Thumb key={i} url={url} t={inS + tl * item.speed} w={tw} />;
+            return <Thumb key={i} url={url} t={sourceAtFrame(item, tl * fps, fps) + slipDt} w={tw} />;
           })}
         </div>
       )}
@@ -455,6 +548,115 @@ function PieceBlock({ item, fps, pps, kind, selected, overlap, slipDt, alt, know
         </div>
       )}
       {!known && <div className="absolute bottom-0.5 left-1 text-[9.5px] text-rose-300">sorgente mancante</div>}
+      {curve ? <CurveEditor item={item} w={w} h={h - 2} {...curve} />
+        : item.speedCurve && <MiniCurve points={item.speedCurve} w={w} h={h - 2} />}
+    </div>
+  );
+}
+
+// ---- the speed curve on the piece ---------------------------------------------------
+
+type CurveProps = {
+  /** The picked point of this piece, if any. */
+  point: number | null;
+  hot: { index: number; dragging: boolean } | null;
+  onHover: (index: number | null) => void;
+  onPointDown: (e: React.PointerEvent, index: number, band: Band) => void;
+  /** Double click on the line: a new point at u (0..1 of the piece). */
+  onAdd: (u: number) => void;
+};
+
+const GRID_FONT = 7.5;
+
+/** Width of the timeline's trim handle at each edge of a piece (timeline.css). */
+const EDGE = 8;
+
+/** The band the curve uses inside a piece of height h: 10x at the top, 0.1x at the bottom. */
+const curveBand = (h: number): Band => ({ top: 4, height: Math.max(8, h - 8) });
+
+/** A piece with a curve, not selected: the shape, faint, so it reads as "this one ramps". */
+function MiniCurve({ points, w, h }: { points: readonly SpeedPoint[]; w: number; h: number }) {
+  const band = curveBand(h);
+  return (
+    <svg className="pointer-events-none absolute inset-0" width={w} height={h} data-testid="mini-curve">
+      <path d={curvePath(points, w, band)} fill="none" stroke="#fbbf24" strokeOpacity={0.55} strokeWidth={1} />
+    </svg>
+  );
+}
+
+/**
+ * The editable curve on the selected piece: log grid (1x stronger), the curve as it plays,
+ * draggable points (inner ones also sideways, the ends only up and down), the label of
+ * the point being touched. Only the points and the line take the mouse: the rest of the
+ * piece still moves and trims as usual.
+ */
+function CurveEditor({ item, w, h, point, hot, onHover, onPointDown, onAdd }: { item: EditItem; w: number; h: number } & CurveProps) {
+  const band = curveBand(h);
+  const pts = curveOf(item);
+  const last = pts.length - 1;
+  const clipId = `curve-hit-${item.id.replace(/[^\w-]/g, "_")}`;
+  const labelOf = (i: number) => {
+    const q = pts[i]!;
+    const x = Math.min(w - 30, Math.max(2, q.t * w - 14));
+    const y = speedToY(q.speed, band);
+    return { x, y: y < 18 ? y + 7 : y - 15, text: `${speedLabel(q.speed)}×` };
+  };
+  const shown = hot ? hot.index : point;
+  const lab = shown !== null && shown <= last ? labelOf(shown) : null;
+  return (
+    // Above the timeline's trim handles (z-index 2), but only the points and the line take
+    // the mouse: the edges still trim, the body still moves.
+    <div className="pointer-events-none absolute inset-0 z-[3]" data-testid="curve-editor" data-points={pts.length}>
+      <div className="pointer-events-none absolute inset-0 bg-black/45" />
+      <svg className="pointer-events-none absolute inset-0 overflow-visible" width={w} height={h}>
+        {CURVE_GRID.map((s) => {
+          const y = speedToY(s, band);
+          return (
+            <line key={s} x1={0} x2={w} y1={y} y2={y} stroke={s === 1 ? "#e8974a" : "#ffffff"}
+                  strokeOpacity={s === 1 ? 0.55 : 0.14} strokeDasharray={s === 1 ? undefined : "2 3"} />
+          );
+        })}
+        {/* On the right: the left holds the piece's name and the first point. */}
+        {w >= 70 && gridLabels(band, GRID_FONT).map(({ speed: s, y }) => (
+          <text key={s} x={w - 12} y={y} fontSize={GRID_FONT} textAnchor="end"
+                fill={s === 1 ? "#f5c08a" : "#d4d4d4"} fillOpacity={s === 1 ? 0.95 : 0.6}>{speedLabel(s)}×</text>
+        ))}
+        <path d={curvePath(pts, w, band)} fill="none" stroke="#fbbf24" strokeWidth={1.75} data-testid="curve-line" />
+        {/* Fat invisible copy of the line: the target of the double click that adds a point.
+            Clipped off the trim handles at the two edges. */}
+        <clipPath id={clipId}><rect x={EDGE} y={0} width={Math.max(0, w - 2 * EDGE)} height={h} /></clipPath>
+        <path d={curvePath(pts, w, band)} fill="none" stroke="transparent" strokeWidth={10} className="cursor-copy"
+              clipPath={`url(#${clipId})`} style={{ pointerEvents: "stroke" }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                const r = (e.currentTarget.ownerSVGElement ?? e.currentTarget).getBoundingClientRect();
+                onAdd(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)));
+              }}>
+          <title>doppio clic: aggiunge un punto</title>
+        </path>
+        {pts.map((q, i) => {
+          const cx = Math.min(w - 4, Math.max(4, q.t * w));
+          const cy = speedToY(q.speed, band);
+          const on = i === point || hot?.index === i;
+          return (
+            <g key={i} style={{ pointerEvents: "all" }} className={i === 0 || i === last ? "cursor-ns-resize" : "cursor-move"}
+               data-testid={`curve-point-${i}`} data-speed={q.speed} data-t={q.t}
+               onPointerDown={(e) => onPointDown(e, i, band)}
+               onPointerEnter={() => onHover(i)} onPointerLeave={() => onHover(null)}
+               onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+              <circle cx={cx} cy={cy} r={7} fill="transparent" />
+              <circle cx={cx} cy={cy} r={on ? 4.5 : 3.5} fill={i === point ? "#e8974a" : "#fde68a"} stroke="#1c1917" strokeWidth={1} />
+              <title>{`${speedLabel(q.speed)}× · trascina${i === 0 || i === last ? " su e giù" : ""} · ⌥-clic o canc: toglie`}</title>
+            </g>
+          );
+        })}
+      </svg>
+      {lab && (
+        <div className="pointer-events-none absolute px-1 rounded-sm bg-black/85 text-[10px] leading-[13px] tabular-nums text-amber-200"
+             style={{ left: lab.x, top: lab.y }} data-testid="curve-label">
+          {lab.text}
+        </div>
+      )}
     </div>
   );
 }

@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Bott, Checkbox, Field, NumberField } from "../../ui";
 import {
-  itemEndFrame, itemFrames, itemStartFrame, setSpeed, sourceKey, updateItem,
+  itemEndFrame, itemFrames, itemStartFrame, sourceKey, updateItem,
   type EditItem, type EditPlan, type Effects, type SourceInfo,
 } from "../../../../shared/editPlan";
-import { clampSpeed, setSourceWindow, srcFrame } from "./logic";
+import { setSourceWindow, srcFrame } from "./logic";
+import SpeedSection from "./SpeedSection";
 import { timecode } from "../video/time";
 
 /**
@@ -12,8 +13,6 @@ import { timecode } from "../video/time";
  * through a pure operation of `shared/editPlan.ts`; a value the plan refuses (an
  * overlap, a window outside the source) comes back as an error line, the plan stays.
  */
-
-const SPEED_PRESETS = [0.25, 0.5, 1, 2];
 
 type Apply = (plan: EditPlan, what: string) => void;
 
@@ -127,18 +126,7 @@ export default function EditInspector({ plan, item, sources, apply, onError, onD
                onEnter={() => run("rinominato", () => updateItem(plan, item.id, { label: label.trim() || undefined }))} />
       </Row>
 
-      <Row label="velocità" hint="da 0,1× a 4×: il pezzo si allunga o si accorcia e quello che segue scorre">
-        <NumberField value={item.speed} min={0.1} max={4} step={0.05} width={66}
-                     onChange={(v) => run(`velocità ${clampSpeed(v)}×`, () => setSpeed(plan, item.id, clampSpeed(v)))} />
-        {SPEED_PRESETS.map((s) => (
-          <button key={s} data-testid={`speed-${s}`}
-                  onClick={() => run(`velocità ${s}×`, () => setSpeed(plan, item.id, s))}
-                  className={`px-1.5 py-0.5 rounded-sm border text-[10.5px] tabular-nums ${
-                    item.speed === s ? "border-[#e8974a] text-orange-200" : "border-neutral-800 text-neutral-400 hover:text-neutral-100 hover:border-neutral-600"}`}>
-            {String(s).replace(".", ",")}×
-          </button>
-        ))}
-      </Row>
+      <SpeedSection plan={plan} item={item} isVideo={isVideo} run={run} />
 
       <Row label="ingresso" hint="fotogramma della sorgente da cui parte il pezzo">
         <NumberField value={srcFrame(item.in, fps)} min={0} max={100000} step={1} width={66}

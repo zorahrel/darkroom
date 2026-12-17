@@ -5,11 +5,11 @@ import type { OutletCtx } from "../../App";
 import { Bott, Title } from "../../ui";
 import { useHistory } from "../../lib/useHistory";
 import {
-  findItem, planDuration, rippleDelete, sourceKey,
+  findItem, planDuration, removeCurvePoint, rippleDelete, sourceKey,
   type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import { clipFileUrl, editApi, type Beats, type EditState, type LibraryClip, type RenderJob } from "./api";
-import EditTimeline from "./EditTimeline";
+import EditTimeline, { type CurvePoint } from "./EditTimeline";
 import EditLibrary, { clipName, clipPayload, type Marks } from "./EditLibrary";
 import EditInspector from "./EditInspector";
 import SourceMonitor, { type SourceApi } from "./SourceMonitor";
@@ -57,7 +57,11 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   }, []);
 
   const history = useHistory<EditPlan>(initial.plan);
+  /** The plan while a curve point is being dragged: what the screen shows, not yet history. */
+  const [draft, setDraft] = useState<EditPlan | null>(null);
   const plan = history.state;
+  /** What the timeline, the preview and the inspector draw: the draft during a drag. */
+  const view = draft ?? plan;
   const [sources, setSources] = useState<Record<string, SourceInfo | null>>(initial.sources);
   const [library, setLibrary] = useState(initial.library);
   const [beats, setBeats] = useState<Beats | null>(null);
@@ -65,6 +69,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const [rate, setRate] = useState(0);
   const playing = rate !== 0;
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [curvePoint, setCurvePoint] = useState<CurvePoint | null>(null);
   const [snap, setSnap] = useState(true);
   const [pps, setPps] = useState<number | null>(null);
   const [help, setHelp] = useState(false);
@@ -79,7 +84,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const [jobError, setJobError] = useState<string | null>(null);
 
   const fps = plan.fps;
-  const duration = planDuration(plan);
+  const duration = planDuration(view);
   const say = (text: string, error = false) => setStatus({ text, error });
 
   // ---- data that comes after the plan -----------------------------------------------
@@ -269,11 +274,13 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   // Timeline width (for "fit"): everything left of the side monitor.
   const timelineW = narrow ? shellW : side ? shellW - monitorW - 5 : shellW;
-  const zoomPps = pps ?? fitPps(duration, timelineW - 58);
+  // "Fit" follows the committed plan, not the draft: the zoom must not breathe under the
+  // hand while a curve point is dragged and the piece stretches.
+  const zoomPps = pps ?? fitPps(planDuration(plan), timelineW - 58);
 
   // ---- keys -----------------------------------------------------------------------------
-  const keyState = useRef({ run, plan, time, monitor, rate });
-  keyState.current = { run, plan, time, monitor, rate };
+  const keyState = useRef({ run, plan, time, monitor, rate, curvePoint, selectedId });
+  keyState.current = { run, plan, time, monitor, rate, curvePoint, selectedId };
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
@@ -308,7 +315,23 @@ export default function EditEditor({ initial }: { initial: EditState }) {
           if (src) { cmd.kind === "markIn" ? src.markIn() : src.markOut(); return; }
           s.run(cmd);
           return;
-        case "split": case "rippleTrimStart": case "rippleTrimEnd": case "rippleDelete":
+        case "rippleDelete": {
+          // A picked point of the curve: ⌫ takes the point away, never the piece.
+          const cp = s.curvePoint;
+          if (cp && cp.id === s.selectedId) {
+            try {
+              history.set(removeCurvePoint(s.plan, cp.id, cp.index), { merge: false });
+              say("tolto un punto della curva");
+              setCurvePoint(null);
+            } catch (err) {
+              say(err instanceof Error ? err.message : String(err), true);
+            }
+            return;
+          }
+          s.run(cmd);
+          return;
+        }
+        case "split": case "rippleTrimStart": case "rippleTrimEnd":
           s.run(cmd);
           return;
         case "zoom": setPps((p) => zoom(p ?? zoomPpsRef.current, cmd.dir)); return;
@@ -317,7 +340,12 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         case "undo": history.undo(); say("annullato"); return;
         case "redo": history.redo(); say("rifatto"); return;
         case "help": setHelp((h) => !h); return;
-        case "escape": setHelp(false); setSelectedId(null); return;
+        case "escape":
+          setHelp(false);
+          // First Esc lets go of the curve point, the second of the piece.
+          if (s.curvePoint) setCurvePoint(null);
+          else setSelectedId(null);
+          return;
         case "toggleMonitor": setMonitor((m) => (m === "source" || !sourceClip ? "program" : "source")); return;
       }
     };
@@ -329,8 +357,15 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   // A selection that the plan no longer has (undo, delete) is dropped.
   useEffect(() => { if (selectedId && !findItem(plan, selectedId)) setSelectedId(null); }, [plan, selectedId]);
+  // The curve point belongs to the selected piece, and must still exist (undo, preset).
+  useEffect(() => {
+    if (!curvePoint) return;
+    const it = curvePoint.id === selectedId ? findItem(plan, curvePoint.id) : null;
+    const n = it ? (it.speedCurve?.length ?? 2) : 0;
+    if (curvePoint.index >= n) setCurvePoint(null);
+  }, [plan, selectedId, curvePoint]);
 
-  const selected = selectedId ? findItem(plan, selectedId) : null;
+  const selected = selectedId ? findItem(view, selectedId) : null;
   const knownSources = useMemo(() => {
     const out: Record<string, SourceInfo> = {};
     for (const [k, v] of Object.entries(sources)) if (v) out[k] = v;
@@ -346,7 +381,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   );
   const inspectorPanel = (
     <aside className={`${side || narrow ? "flex-1" : "shrink-0"} min-w-0 overflow-y-auto`} style={side || narrow ? undefined : { width: wRight }}>
-      <EditInspector plan={plan} item={selected} sources={sources} apply={applyMerged} onError={(m) => say(m, true)}
+      <EditInspector plan={view} item={selected} sources={sources} apply={applyMerged} onError={(m) => say(m, true)}
                      onDelete={() => { if (selected) { apply(rippleDelete(plan, selected.id), "eliminato, buco chiuso"); setSelectedId(null); } }} />
     </aside>
   );
@@ -393,7 +428,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         <>
           <div className="flex-1 min-h-0 w-full flex items-center justify-center">
             <EditPreview
-              plan={plan} sources={knownSources} time={time} playing={playing} rate={rate || 1}
+              plan={view} sources={knownSources} time={time} playing={playing} rate={rate || 1}
               onTime={setTime} onEnded={() => setRate(0)}
               className="max-h-full max-w-full border border-neutral-800 rounded-sm h-full"
             />
@@ -407,8 +442,9 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const timelinePanel = (
     <div className="shrink-0 min-h-0" style={{ height: narrow ? 280 : hTimeline }}>
       <EditTimeline
-        plan={plan} sources={sources} beats={beats} time={time} playing={playing} pps={zoomPps} snap={snap}
-        selectedId={selectedId} onSelect={setSelectedId}
+        plan={view} sources={sources} beats={beats} time={time} playing={playing} pps={zoomPps} snap={snap}
+        selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setCurvePoint(null); }}
+        curvePoint={curvePoint} onCurvePoint={setCurvePoint} onDraft={setDraft}
         onSeek={(t) => { setRate(0); setTime(t); }}
         onChange={apply} onError={(m) => say(m, true)} onDropPayload={onDropPayload}
         onZoom={(dir) => setPps((p) => zoom(p ?? zoomPps, dir))}
@@ -477,7 +513,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
       <header ref={header} className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-neutral-800">
         <Title>Montaggio</Title>
         <span className="text-[12px] text-neutral-400 tabular-nums">
-          {plan.tracks.reduce((n, t) => n + t.items.length, 0)} pezzi · {timecode(duration, fps)} · {plan.width}×{plan.height} · {fps} fps
+          {view.tracks.reduce((n, t) => n + t.items.length, 0)} pezzi · {timecode(duration, fps)} · {plan.width}×{plan.height} · {fps} fps
           {plan.beats ? ` · ${plan.beats.bpm} BPM` : ""}
         </span>
         {saveBadge}
