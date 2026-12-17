@@ -12,6 +12,8 @@ import Timeline from "./video/Timeline";
 import Inspector from "./video/Inspector";
 import Library from "./video/Library";
 import Handle from "./video/Handle";
+import EditEditor from "./edit/EditEditor";
+import { editApi, type EditState } from "./edit/api";
 import { Bott, Field, Choose, Title } from "../ui";
 import { cutIndex, shuttle, timecode } from "./video/time";
 import { clampSize, monitorPlacement, sideMonitorMax, MIN_MONITOR, SIDE_RESERVE } from "./video/layout";
@@ -181,7 +183,28 @@ function Transport({ v, t, duration, cuts, vaiA }: {
 }
 
 
+/**
+ * The Montaggio view: a project with an `edit.json` (the drago) opens the montage
+ * editor in seconds; any other (lungomare) keeps the beat timeline below, unchanged.
+ * Until the answer arrives nothing is drawn, so neither view flashes in by mistake.
+ */
 export default function Video() {
+  const { pid } = useParams();
+  const [edit, setEdit] = useState<EditState | null | "loading">("loading");
+  useEffect(() => {
+    let gone = false;
+    setEdit("loading");
+    editApi.get()
+      .then((s) => { if (!gone) setEdit(s.exists ? s : null); })
+      .catch(() => { if (!gone) setEdit(null); });
+    return () => { gone = true; };
+  }, [pid]);
+  if (edit === "loading") return <div className="p-4 text-[11px] text-neutral-400">carico il montaggio…</div>;
+  if (edit) return <EditEditor key={pid} initial={edit} />;
+  return <BeatEditor />;
+}
+
+function BeatEditor() {
   const { pid } = useParams();
   const ctx = useOutletContext<OutletCtx>();
   const [shots, setShots] = useState<VideoShot[]>([]);

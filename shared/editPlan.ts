@@ -85,6 +85,24 @@ export type EditPlan = {
   beats?: Beats | null;
 };
 
+/**
+ * What the server knows about one source (ffprobe), as `GET /api/edit` returns it in
+ * `sources`, keyed by `sourceKey` ("clip:12" for a clip id, the relative path otherwise).
+ * null in that map means the source is missing from the project.
+ */
+export type SourceInfo = {
+  path: string;
+  duration: number;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  hasVideo: boolean;
+  hasAudio: boolean;
+};
+
+/** Key of a source in the `sources` map: the same rule on client and server. */
+export const sourceKey = (ref: SourceRef): string => (typeof ref === "number" ? `clip:${ref}` : ref);
+
 /** Duration in seconds of each source, looked up by its ref (for clamps and validation). */
 export type SourceDurations = (ref: SourceRef) => number | undefined;
 

@@ -1,0 +1,566 @@
+import { Download, Keyboard, Redo2, Undo2 } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useOutletContext } from "react-router-dom";
+import type { OutletCtx } from "../../App";
+import { Bott, Title } from "../../ui";
+import { useHistory } from "../../lib/useHistory";
+import {
+  findItem, planDuration, rippleDelete, sourceKey,
+  type EditPlan, type SourceInfo,
+} from "../../../../shared/editPlan";
+import { clipFileUrl, editApi, type Beats, type EditState, type LibraryClip, type RenderJob } from "./api";
+import EditTimeline from "./EditTimeline";
+import EditLibrary, { clipName, clipPayload, type Marks } from "./EditLibrary";
+import EditInspector from "./EditInspector";
+import SourceMonitor, { type SourceApi } from "./SourceMonitor";
+import { EditPreview } from "./preview/EditPreview";
+import Handle from "../video/Handle";
+import { timecode } from "../video/time";
+import { clampSize, monitorPlacement, sideMonitorMax, MIN_MONITOR } from "../video/layout";
+import {
+  KEY_HELP, addFromLibrary, applyCommand, fitPps, keyCommand, shuttle, transportTime, trackEnd, zoom,
+  type Command, type DragPayload,
+} from "./logic";
+
+/**
+ * The montage editor for projects with an `edit.json` (the drago): library, source and
+ * program monitors, inspector and a timeline in seconds. The plan lives in an undo
+ * history; every change is saved with a 400 ms debounce, and "Esporta" renders it on the
+ * server (ffmpeg) into a new clip of the project.
+ *
+ * The program time belongs to this component: the preview (track C) only advances it
+ * while playing, through `onTime`.
+ */
+
+const KEY_LEFT = "darkroom.edit.libraryWidth";
+const KEY_RIGHT = "darkroom.edit.inspectorWidth";
+const KEY_MONITOR = "darkroom.edit.side.monitorWidth";
+const KEY_HEIGHT = "darkroom.edit.timelineHeight";
+const SAVE_DEBOUNCE = 400;
+
+function read(key: string, fallback: number, min: number): number {
+  const v = Number(localStorage.getItem(key));
+  return Number.isFinite(v) && v >= min ? v : fallback;
+}
+
+/** The plan without the server-owned revision: what "changed" is measured on. */
+const body = (p: EditPlan) => JSON.stringify({ ...p, revision: undefined });
+
+type SaveState = { kind: "saved" | "pending" | "saving" | "error"; error?: string };
+
+export default function EditEditor({ initial }: { initial: EditState }) {
+  const ctx = useOutletContext<OutletCtx | undefined>();
+  useEffect(() => {
+    ctx?.setFlush?.(true);
+    return () => ctx?.setFlush?.(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const history = useHistory<EditPlan>(initial.plan);
+  const plan = history.state;
+  const [sources, setSources] = useState<Record<string, SourceInfo | null>>(initial.sources);
+  const [library, setLibrary] = useState(initial.library);
+  const [beats, setBeats] = useState<Beats | null>(null);
+  const [time, setTime] = useState(0);
+  const [rate, setRate] = useState(0);
+  const playing = rate !== 0;
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [snap, setSnap] = useState(true);
+  const [pps, setPps] = useState<number | null>(null);
+  const [help, setHelp] = useState(false);
+  const [status, setStatus] = useState<{ text: string; error?: boolean } | null>(null);
+  const [monitor, setMonitor] = useState<"program" | "source">("program");
+  const [sourceClip, setSourceClip] = useState<LibraryClip | null>(null);
+  const [marks, setMarks] = useState<Marks>({});
+  const sourceApi = useRef<SourceApi>(null);
+  const [save, setSave] = useState<SaveState>({ kind: "saved" });
+  const saved = useRef(body(initial.plan));
+  const [job, setJob] = useState<RenderJob | null>(null);
+  const [jobError, setJobError] = useState<string | null>(null);
+
+  const fps = plan.fps;
+  const duration = planDuration(plan);
+  const say = (text: string, error = false) => setStatus({ text, error });
+
+  // ---- data that comes after the plan -----------------------------------------------
+  const musicKey = plan.music ? `${String(plan.music.source)}@${plan.music.offset}@${Math.round(duration * fps)}` : "";
+  useEffect(() => {
+    if (!musicKey) { setBeats(null); return; }
+    let gone = false;
+    // The analysis reads the SAVED plan: wait for the save that carries this offset.
+    const t = setTimeout(() => { editApi.beats().then((b) => { if (!gone) setBeats(b); }).catch(() => {}); }, 700);
+    return () => { gone = true; clearTimeout(t); };
+  }, [musicKey]);
+
+  /** Sources a new piece brought in are measured by the server: ask for them again. */
+  const refreshSources = useCallback(async () => {
+    try {
+      const s = await editApi.get();
+      setSources(s.sources);
+      setLibrary(s.library);
+    } catch { /* the next save will try again */ }
+  }, []);
+
+  // ---- saving ------------------------------------------------------------------------
+  const inFlight = useRef<Promise<void> | null>(null);
+  const doSave = useCallback(async (p: EditPlan) => {
+    setSave({ kind: "saving" });
+    const run = (async () => {
+      try {
+        await editApi.save(p);
+        saved.current = body(p);
+        setSave((s) => (s.kind === "saving" ? { kind: "saved" } : s));
+        const known = (r: string | number) => sourceKey(r) in sourcesRef.current;
+        if (p.tracks.some((t) => t.items.some((i) => !known(i.source))) || (p.music && !known(p.music.source))) {
+          void refreshSources();
+        }
+      } catch (e) {
+        setSave({ kind: "error", error: e instanceof Error ? e.message : String(e) });
+      }
+    })();
+    inFlight.current = run;
+    await run;
+    inFlight.current = null;
+  }, [refreshSources]);
+  const sourcesRef = useRef(sources);
+  sourcesRef.current = sources;
+
+  useEffect(() => {
+    if (body(plan) === saved.current) {
+      setSave((s) => (s.kind === "pending" ? { kind: "saved" } : s));
+      return;
+    }
+    setSave({ kind: "pending" });
+    const t = setTimeout(() => void doSave(plan), SAVE_DEBOUNCE);
+    return () => clearTimeout(t);
+  }, [plan, doSave]);
+
+  /** Save now (before an export, on "Riprova"). */
+  const flush = useCallback(async () => {
+    if (inFlight.current) await inFlight.current;
+    if (body(history.state) !== saved.current) await doSave(history.state);
+  }, [history.state, doSave]);
+
+  // Leaving with unsaved edits: the browser asks.
+  useEffect(() => {
+    const h = (e: BeforeUnloadEvent) => { if (body(plan) !== saved.current) e.preventDefault(); };
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, [plan]);
+
+  // ---- export --------------------------------------------------------------------------
+  useEffect(() => {
+    if (!job || job.status === "done" || job.status === "error") return;
+    const t = setInterval(async () => {
+      try {
+        const r = await editApi.renderStatus();
+        const j = r.jobs.find((x) => x.id === job.id);
+        if (j) {
+          setJob(j);
+          if (j.status === "done") void refreshSources();
+        }
+      } catch { /* keep polling */ }
+    }, 700);
+    return () => clearInterval(t);
+  }, [job, refreshSources]);
+
+  const exportPlan = async () => {
+    setJobError(null);
+    try {
+      await flush();
+      if (body(history.state) !== saved.current) throw new Error("il piano non è salvato: correggi l'errore e riprova");
+      const r = await editApi.render();
+      setJob(r.job);
+    } catch (e) {
+      setJobError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // ---- edits ----------------------------------------------------------------------------
+  const apply = useCallback((next: EditPlan, what: string) => {
+    history.set(next);
+    say(what);
+  }, [history]);
+
+  const onDropPayload = (payload: DragPayload, t: number, trackId: string | null) => {
+    if (payload.kind === "audio" && trackId === "__music") {
+      const b = plan.beats;
+      apply({ ...plan, music: { source: payload.source, offset: 0, gain: plan.music?.gain ?? 1 }, beats: b }, `musica: ${payload.source.split("/").pop()}`);
+      return;
+    }
+    const r = addFromLibrary(plan, payload, t, trackId ?? undefined);
+    if (!r.ok) { say(r.error, true); return; }
+    apply(r.plan, `aggiunto «${findItem(r.plan, r.selectedId!)?.label}» a ${timecode(t, fps)}`);
+    setSelectedId(r.selectedId ?? null);
+  };
+
+  const insertFromSource = () => {
+    if (!sourceClip) return;
+    const payload = clipPayload(sourceClip, marks);
+    const v = plan.tracks.find((x) => x.kind === "video");
+    let r = addFromLibrary(plan, payload, time, v?.id);
+    // No room at the playhead: at the end of the track instead of nowhere.
+    if (!r.ok && v) r = addFromLibrary(plan, payload, trackEnd(plan, v.id), v.id);
+    if (!r.ok) { say(r.error, true); return; }
+    const it = findItem(r.plan, r.selectedId!)!;
+    apply(r.plan, `aggiunto «${it.label}» a ${timecode(it.start, fps)}`);
+    setSelectedId(r.selectedId ?? null);
+  };
+
+  const run = (cmd: Command) => {
+    const r = applyCommand(plan, cmd, {
+      time, selectedId, sourceDuration: (ref) => sources[sourceKey(ref)]?.duration,
+    });
+    if (!r.ok) { say(r.error, true); return; }
+    const label: Record<string, string> = {
+      split: "tagliato alla testina", rippleTrimStart: "tolto l'inizio fino alla testina",
+      rippleTrimEnd: "tolta la fine dalla testina", rippleDelete: "eliminato, buco chiuso",
+      markIn: "inizio del pezzo alla testina", markOut: "fine del pezzo alla testina",
+    };
+    apply(r.plan, label[cmd.kind] ?? cmd.kind);
+    if (r.time !== undefined) setTime(r.time);
+    if (r.selectedId !== undefined) setSelectedId(r.selectedId);
+  };
+
+  // ---- layout ----------------------------------------------------------------------------
+  const shell = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLElement>(null);
+  const [shellH, setShellH] = useState(700);
+  const [shellW, setShellW] = useState(1200);
+  const [headerH, setHeaderH] = useState(44);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = shell.current;
+      if (!el) return;
+      const parent = el.parentElement;
+      const below = parent ? parseFloat(getComputedStyle(parent).paddingBottom) || 0 : 0;
+      setShellH(Math.max(360, window.innerHeight - el.getBoundingClientRect().top - below));
+      setShellW(el.getBoundingClientRect().width);
+      if (header.current) setHeaderH(Math.ceil(header.current.getBoundingClientRect().height));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    const ro = new ResizeObserver(measure);
+    if (shell.current?.parentElement) ro.observe(shell.current.parentElement);
+    if (header.current) ro.observe(header.current);
+    return () => { window.removeEventListener("resize", measure); ro.disconnect(); };
+  }, []);
+
+  const narrow = shellW < 760;
+  const side = !narrow && monitorPlacement(plan.width, plan.height) === "side";
+  const aspect = plan.width / plan.height;
+  const [hTimeline, setHTimeline] = useState(() => read(KEY_HEIGHT, 250, 150));
+  const [wLeft, setWLeft] = useState(() => read(KEY_LEFT, 230, 160));
+  const [wRight, setWRight] = useState(() => read(KEY_RIGHT, 320, 240));
+  const [wMonitor, setWMonitor] = useState<number | null>(() => {
+    const v = Number(localStorage.getItem(KEY_MONITOR));
+    return Number.isFinite(v) && v >= MIN_MONITOR ? v : null;
+  });
+  const H_HANDLE = 6;
+  const bodyH = shellH - headerH;
+  const topH = Math.max(170, bodyH - H_HANDLE - hTimeline);
+  const timelineLimit = (v: number) => Math.max(150, Math.min(bodyH - H_HANDLE - 170, v));
+  const monitorMax = sideMonitorMax(bodyH, shellW, aspect);
+  const monitorW = clampSize(wMonitor ?? monitorMax, MIN_MONITOR, monitorMax);
+  const store = (k: string) => (v: number) => localStorage.setItem(k, String(Math.round(v)));
+
+  // Timeline width (for "fit"): everything left of the side monitor.
+  const timelineW = narrow ? shellW : side ? shellW - monitorW - 5 : shellW;
+  const zoomPps = pps ?? fitPps(duration, timelineW - 58);
+
+  // ---- keys -----------------------------------------------------------------------------
+  const keyState = useRef({ run, plan, time, monitor, rate });
+  keyState.current = { run, plan, time, monitor, rate };
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      const cmd = keyCommand(e);
+      if (!cmd) return;
+      e.preventDefault();
+      const s = keyState.current;
+      const src = s.monitor === "source" ? sourceApi.current : null;
+      switch (cmd.kind) {
+        case "playPause":
+          if (src) src.togglePlay();
+          else setRate((r) => (r === 0 ? 1 : 0));
+          return;
+        case "shuttle":
+          if (src) src.shuttle(cmd.key);
+          else setRate((r) => shuttle(r, cmd.key));
+          return;
+        case "step": case "cut": case "home": case "end": {
+          if (src) {
+            if (cmd.kind === "step") src.step(cmd.frames);
+            else if (cmd.kind === "home") src.home();
+            else if (cmd.kind === "end") src.end();
+            return;
+          }
+          setRate(0);
+          const t = transportTime(s.plan, cmd, s.time);
+          if (t !== null) setTime(t);
+          return;
+        }
+        case "markIn": case "markOut":
+          if (src) { cmd.kind === "markIn" ? src.markIn() : src.markOut(); return; }
+          s.run(cmd);
+          return;
+        case "split": case "rippleTrimStart": case "rippleTrimEnd": case "rippleDelete":
+          s.run(cmd);
+          return;
+        case "zoom": setPps((p) => zoom(p ?? zoomPpsRef.current, cmd.dir)); return;
+        case "fit": setPps(null); return;
+        case "toggleSnap": setSnap((v) => { say(v ? "aggancio spento" : "aggancio acceso"); return !v; }); return;
+        case "undo": history.undo(); say("annullato"); return;
+        case "redo": history.redo(); say("rifatto"); return;
+        case "help": setHelp((h) => !h); return;
+        case "escape": setHelp(false); setSelectedId(null); return;
+        case "toggleMonitor": setMonitor((m) => (m === "source" || !sourceClip ? "program" : "source")); return;
+      }
+    };
+    window.addEventListener("keydown", down);
+    return () => window.removeEventListener("keydown", down);
+  }, [history, sourceClip]);
+  const zoomPpsRef = useRef(zoomPps);
+  zoomPpsRef.current = zoomPps;
+
+  // A selection that the plan no longer has (undo, delete) is dropped.
+  useEffect(() => { if (selectedId && !findItem(plan, selectedId)) setSelectedId(null); }, [plan, selectedId]);
+
+  const selected = selectedId ? findItem(plan, selectedId) : null;
+  const knownSources = useMemo(() => {
+    const out: Record<string, SourceInfo> = {};
+    for (const [k, v] of Object.entries(sources)) if (v) out[k] = v;
+    return out;
+  }, [sources]);
+
+  // ---- pieces of the layout ---------------------------------------------------------
+  const libraryPanel = (
+    <aside className="shrink-0 min-w-0 border-r border-neutral-900" style={narrow ? { height: 320 } : { width: wLeft }}>
+      <EditLibrary library={library} plan={plan} marks={marks} sourceId={monitor === "source" ? sourceClip?.id ?? null : null}
+                   openClip={(c) => { setSourceClip(c); setMonitor("source"); say(`${clipName(c)} nel monitor sorgente: I e O per ingresso e uscita`); }} />
+    </aside>
+  );
+  const inspectorPanel = (
+    <aside className={`${side || narrow ? "flex-1" : "shrink-0"} min-w-0 overflow-y-auto`} style={side || narrow ? undefined : { width: wRight }}>
+      <EditInspector plan={plan} item={selected} sources={sources} apply={apply} onError={(m) => say(m, true)}
+                     onDelete={() => { if (selected) { apply(rippleDelete(plan, selected.id), "eliminato, buco chiuso"); setSelectedId(null); } }} />
+    </aside>
+  );
+
+  const B = "px-1.5 py-0.5 rounded-sm border border-neutral-800 text-neutral-400 hover:text-neutral-100 hover:border-neutral-600";
+  const seekTo = (t: number) => { setRate(0); setTime(Math.max(0, Math.min(duration, t))); };
+  const transport = (
+    <div className="mt-1.5 flex items-center gap-1 text-[10.5px] justify-center flex-wrap" data-testid="program-transport">
+      <button className={B} title="taglio prima  ⇧←" onClick={() => seekTo(transportTime(plan, { kind: "cut", dir: -1 }, time) ?? 0)}>⏮</button>
+      <button className={B} title="un fotogramma indietro  ←" onClick={() => seekTo(time - 1 / fps)}>◀|</button>
+      <button className={`${B} w-8`} title="spazio" onClick={() => setRate((r) => (r === 0 ? 1 : 0))}>{playing ? "❚❚" : "▶"}</button>
+      <button className={B} title="un fotogramma avanti  →" onClick={() => seekTo(time + 1 / fps)}>|▶</button>
+      <button className={B} title="taglio dopo  ⇧→" onClick={() => seekTo(transportTime(plan, { kind: "cut", dir: 1 }, time) ?? duration)}>⏭</button>
+      <span className="ml-1.5 tabular-nums text-neutral-100 text-[11.5px] tracking-tight" data-testid="program-time">{timecode(time, fps)}</span>
+      <span className="tabular-nums text-neutral-400">/ {timecode(duration, fps)}</span>
+      {rate !== 0 && rate !== 1 && <span className="text-sky-300 tabular-nums">{rate > 0 ? "▶▶" : "◀◀"} {Math.abs(rate)}x</span>}
+    </div>
+  );
+
+  const monitorSwitch = (
+    <div className="w-full flex items-center gap-1 mb-1.5 text-[10.5px]" role="tablist" aria-label="monitor">
+      <button role="tab" aria-selected={monitor === "program"} onClick={() => setMonitor("program")}
+              className={`px-2 py-0.5 rounded-sm border ${monitor === "program" ? "border-orange-500/70 text-orange-200 bg-orange-950/30" : "border-neutral-800 text-neutral-400 hover:text-neutral-100"}`}>
+        ● programma
+      </button>
+      <button role="tab" aria-selected={monitor === "source"} disabled={!sourceClip}
+              onClick={() => sourceClip && setMonitor("source")}
+              title={sourceClip ? "la clip aperta dalla libreria" : "doppio clic su una clip della libreria per aprirla qui"}
+              className={`px-2 py-0.5 rounded-sm border truncate ${monitor === "source" ? "border-sky-500/70 text-sky-200 bg-sky-950/40" : "border-neutral-800 text-neutral-400 hover:text-neutral-100 disabled:opacity-50"}`}>
+        ● sorgente{sourceClip ? `: ${clipName(sourceClip)}` : ""}
+      </button>
+    </div>
+  );
+
+  const monitorPanel = (
+    <main className={`${side ? "shrink-0" : "flex-1 min-w-0"} flex flex-col items-center justify-center px-2 py-1.5 min-h-0`}
+          style={side ? { width: monitorW } : narrow ? { height: Math.min(560, shellW / aspect + 110) } : undefined}
+          data-testid="edit-monitor" data-monitor={monitor}>
+      {monitorSwitch}
+      {monitor === "source" && sourceClip ? (
+        <SourceMonitor clip={sourceClip} fps={fps} marks={marks} setMarks={setMarks} onInsert={insertFromSource} api={sourceApi}
+                       aspect={sourceClip.width && sourceClip.height ? `${sourceClip.width} / ${sourceClip.height}` : "9 / 16"} />
+      ) : (
+        <>
+          <div className="flex-1 min-h-0 w-full flex items-center justify-center">
+            <EditPreview
+              plan={plan} sources={knownSources} time={time} playing={playing} rate={rate || 1}
+              onTime={setTime} onEnded={() => setRate(0)}
+              className="max-h-full max-w-full border border-neutral-800 rounded-sm h-full"
+            />
+          </div>
+          {transport}
+        </>
+      )}
+    </main>
+  );
+
+  const timelinePanel = (
+    <div className="shrink-0 min-h-0" style={{ height: narrow ? 280 : hTimeline }}>
+      <EditTimeline
+        plan={plan} sources={sources} beats={beats} time={time} playing={playing} pps={zoomPps} snap={snap}
+        selectedId={selectedId} onSelect={setSelectedId}
+        onSeek={(t) => { setRate(0); setTime(t); }}
+        onChange={apply} onError={(m) => say(m, true)} onDropPayload={onDropPayload}
+        onZoom={(dir) => setPps((p) => zoom(p ?? zoomPps, dir))}
+      />
+    </div>
+  );
+
+  const saveBadge = save.kind === "error" ? (
+    <span className="flex items-center gap-1.5 text-[11px] text-rose-300" data-testid="save-state" data-state="error" title={save.error}>
+      <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+      non salvato: <span className="max-w-[260px] truncate">{save.error}</span>
+      <Bott size="s" onClick={() => void flush()}>riprova</Bott>
+    </span>
+  ) : (
+    <span className="flex items-center gap-1.5 text-[11px] text-neutral-400" data-testid="save-state" data-state={save.kind}>
+      <span className={`w-1.5 h-1.5 rounded-full ${save.kind === "saved" ? "bg-emerald-500" : "bg-amber-400 animate-pulse"}`} />
+      {save.kind === "saved" ? "salvato" : "salvataggio…"}
+    </span>
+  );
+
+  const exportBox = job && (
+    <span className="flex items-center gap-1.5 text-[11px] tabular-nums" data-testid="export-state" data-state={job.status}>
+      {job.status === "done" && job.clipId !== null ? (
+        <a href={clipFileUrl(job.clipId)} target="_blank" rel="noreferrer" className="text-emerald-300 hover:text-emerald-200 underline-offset-2 hover:underline">
+          esportato: clip {job.clipId} ↗
+        </a>
+      ) : job.status === "error" ? (
+        <span className="text-rose-300" title={job.error ?? ""}>export fallito: {job.error}</span>
+      ) : (
+        <>
+          <span className="w-24 h-1.5 bg-neutral-800 rounded-full overflow-hidden">
+            <span className="block h-full bg-orange-400" style={{ width: `${job.frames ? (job.framesDone / job.frames) * 100 : 0}%` }} />
+          </span>
+          <span className="text-neutral-300">{job.status === "queued" ? "in coda" : `${job.framesDone}/${job.frames}`}</span>
+        </>
+      )}
+    </span>
+  );
+
+  if (narrow) {
+    return (
+      <div ref={shell} className="flex flex-col text-neutral-200 overflow-y-auto" style={{ height: shellH }}>
+        <header ref={header} className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-2 border-b border-neutral-800">
+          <Title>Montaggio</Title>
+          {saveBadge}
+          <div className="ml-auto flex items-center gap-1.5">
+            <Bott size="s" weight="quiet" disabled={!history.canUndo} onClick={history.undo} aria-label="annulla"><Undo2 aria-hidden /></Bott>
+            <Bott size="s" weight="primary" onClick={() => void exportPlan()} disabled={!!job && (job.status === "queued" || job.status === "running")}>
+              <Download aria-hidden />esporta
+            </Bott>
+          </div>
+          {exportBox}
+        </header>
+        {monitorPanel}
+        {timelinePanel}
+        {status && <div className={`px-3 py-1 text-[11px] ${status.error ? "text-rose-300" : "text-neutral-400"}`}>{status.text}</div>}
+        <div className="border-t border-neutral-900">{inspectorPanel}</div>
+        {libraryPanel}
+      </div>
+    );
+  }
+
+  return (
+    <div ref={shell} className="flex flex-col text-neutral-200 overflow-hidden" style={{ height: shellH }} data-testid="edit-editor">
+      <header ref={header} className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-neutral-800">
+        <Title>Montaggio</Title>
+        <span className="text-[12px] text-neutral-400 tabular-nums">
+          {plan.tracks.reduce((n, t) => n + t.items.length, 0)} pezzi · {timecode(duration, fps)} · {plan.width}×{plan.height} · {fps} fps
+          {plan.beats ? ` · ${plan.beats.bpm} BPM` : ""}
+        </span>
+        {saveBadge}
+        {status && (
+          <span className={`text-[11px] truncate max-w-[420px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
+                data-testid="edit-status" title={status.text}>
+            {status.error ? "⚠ " : ""}{status.text}
+          </span>
+        )}
+        <div className="ml-auto flex items-center gap-1.5">
+          <Bott size="s" weight="quiet" active={snap} onClick={() => setSnap((v) => !v)} title="aggancio a beat, marker, bordi e testina  n">
+            aggancio {snap ? "sì" : "no"}
+          </Bott>
+          <Bott size="s" weight="quiet" disabled={!history.canUndo} onClick={() => { history.undo(); say("annullato"); }} title="annulla  ⌘Z" aria-label="annulla">
+            <Undo2 aria-hidden />
+          </Bott>
+          <Bott size="s" weight="quiet" disabled={!history.canRedo} onClick={() => { history.redo(); say("rifatto"); }} title="rifai  ⇧⌘Z" aria-label="rifai">
+            <Redo2 aria-hidden />
+          </Bott>
+          <Bott size="s" weight="quiet" onClick={() => setHelp((h) => !h)}>
+            <Keyboard aria-hidden />tasti
+          </Bott>
+          {exportBox}
+          {jobError && <span className="text-[11px] text-rose-300 max-w-[260px] truncate" title={jobError}>{jobError}</span>}
+          <Bott size="m" weight="primary" onClick={() => void exportPlan()} data-testid="export"
+                disabled={!!job && (job.status === "queued" || job.status === "running")}
+                title="rende il piano con ffmpeg sul server: il video finisce fra le clip del progetto">
+            <Download aria-hidden />
+            {job && (job.status === "queued" || job.status === "running") ? "esporto…" : "esporta"}
+          </Bott>
+        </div>
+      </header>
+
+      {side ? (
+        <div className="flex flex-1 min-h-0">
+          <div className="flex-1 min-w-0 flex flex-col">
+            <div className="flex min-h-0" style={{ height: topH }}>
+              {libraryPanel}
+              <Handle toward="col" value={wLeft} title="larghezza della libreria"
+                      compute={(v0, d) => Math.max(160, Math.min(460, v0 + d))} onChange={setWLeft} onEnd={store(KEY_LEFT)} />
+              {inspectorPanel}
+            </div>
+            <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline"
+                    compute={(v0, d) => timelineLimit(v0 - d)} onChange={setHTimeline} onEnd={store(KEY_HEIGHT)} />
+            {timelinePanel}
+          </div>
+          <Handle toward="col" value={monitorW} title="larghezza del monitor"
+                  compute={(v0, d) => clampSize(v0 - d, MIN_MONITOR, monitorMax)} onChange={setWMonitor} onEnd={store(KEY_MONITOR)} />
+          {monitorPanel}
+        </div>
+      ) : (
+        <>
+          <div className="flex min-h-0" style={{ height: topH }}>
+            {libraryPanel}
+            <Handle toward="col" value={wLeft} title="larghezza della libreria"
+                    compute={(v0, d) => Math.max(160, Math.min(460, v0 + d))} onChange={setWLeft} onEnd={store(KEY_LEFT)} />
+            {monitorPanel}
+            <Handle toward="col" value={wRight} title="larghezza dell'ispettore"
+                    compute={(v0, d) => Math.max(240, Math.min(720, v0 - d))} onChange={setWRight} onEnd={store(KEY_RIGHT)} />
+            {inspectorPanel}
+          </div>
+          <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline"
+                  compute={(v0, d) => timelineLimit(v0 - d)} onChange={setHTimeline} onEnd={store(KEY_HEIGHT)} />
+          {timelinePanel}
+        </>
+      )}
+
+      {help && (
+        <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center" onClick={() => setHelp(false)}>
+          <div className="bg-neutral-950 border border-neutral-800 rounded-sm p-4 max-w-[760px]" onClick={(e) => e.stopPropagation()}
+               data-testid="keys-panel">
+            <div className="text-[12px] text-neutral-300 mb-2">tasti</div>
+            <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-[11.5px]">
+              {KEY_HELP.map(([k, v]) => (
+                <div key={k} className="flex gap-3">
+                  <span className="w-32 shrink-0 text-neutral-200">{k}</span>
+                  <span className="text-neutral-400">{v}</span>
+                </div>
+              ))}
+            </div>
+            <div className="mt-3 text-[10.5px] text-neutral-400">
+              Ogni modifica si salva da sola in edit.json; «esporta» lo rende in un video nuovo fra le clip del progetto.
+              Tutto cade sul fotogramma ({fps} fps).
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

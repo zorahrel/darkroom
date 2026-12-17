@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
-  EditError, itemFrames, itemStartFrame, planFrames, validatePlan, emptyPlan,
-  type EditItem, type EditPlan, type SourceRef,
+  EditError, itemFrames, itemStartFrame, planFrames, validatePlan, emptyPlan, sourceKey,
+  type EditItem, type EditPlan, type SourceRef, type SourceInfo,
 } from "../shared/editPlan.ts";
 import { getClip, importClip, listAllClips, type ClipRow } from "./clips.ts";
 import { songAnalysis, timelineGrid } from "./editBeats.ts";
@@ -18,15 +18,7 @@ export const editPath = (): string => join(dirs().ROOT, "edit.json");
 
 // ---- Sources ---------------------------------------------------------------
 
-export type MediaInfo = {
-  path: string;
-  duration: number;
-  width: number | null;
-  height: number | null;
-  fps: number | null;
-  hasVideo: boolean;
-  hasAudio: boolean;
-};
+export type MediaInfo = SourceInfo;
 
 const probeCache = new Map<string, { key: string; info: MediaInfo }>();
 
@@ -67,7 +59,7 @@ export function resolveSource(ref: SourceRef): string | null {
   return existsSync(abs) ? abs : null;
 }
 
-export const sourceKey = (ref: SourceRef): string => (typeof ref === "number" ? `clip:${ref}` : ref);
+export { sourceKey };
 
 /** Every source a plan names, resolved and probed. A missing one has `info: null`. */
 export function planSources(plan: EditPlan): Record<string, MediaInfo | null> {
