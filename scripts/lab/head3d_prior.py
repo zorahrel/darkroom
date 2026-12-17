@@ -120,3 +120,85 @@ def landmark_fit(depths, X, Ks, Rs, ts):
         out.append(d if r >= 0 else np.where(d != 0, -d, 0).astype(np.float32))
         rs.append(abs(r))
     return out, np.array(rs)
+
+
+# --- prior generativo di testa intera (FaceLift o un altro .ply di splat 3DGS) -------------------------
+
+def read_ply(path):
+    """Splat 3DGS standard (x y z, f_dc, opacity logit, scale log, rot wxyz) nel formato di read_splat."""
+    from plyfile import PlyData
+    v = PlyData.read(path)["vertex"]
+    xyz = np.stack([v["x"], v["y"], v["z"]], 1).astype(np.float64)
+    rgb = np.clip(0.5 + 0.28209479177387814 * np.stack([v[f"f_dc_{i}"] for i in range(3)], 1), 0, 1)
+    alpha = 1 / (1 + np.exp(-np.asarray(v["opacity"], np.float64)))
+    scale = np.exp(np.stack([v[f"scale_{i}"] for i in range(3)], 1).astype(np.float64))
+    q = np.stack([v[f"rot_{i}"] for i in range(4)], 1).astype(np.float64)
+    return xyz, scale, q / (np.linalg.norm(q, axis=1, keepdims=True) + 1e-12), rgb, alpha
+
+
+def umeyama(A, B):
+    """s, R, t con B ~= s R A + t (minimi quadrati)."""
+    A, B = np.asarray(A, np.float64), np.asarray(B, np.float64)
+    ma, mb = A.mean(0), B.mean(0)
+    a, b = A - ma, B - mb
+    U, S, Vt = np.linalg.svd(b.T @ a / len(A))
+    D = np.diag([1, 1, np.sign(np.linalg.det(U @ Vt))])
+    R = U @ D @ Vt
+    s = float(np.trace(np.diag(S) @ D) / (a ** 2).sum(1).mean())
+    return s, R, mb - s * R @ ma
+
+
+def transform_model(model, s, R, t):
+    xyz, scale, q, rgb, alpha = model
+    w, x, y, z = q.T
+    Rq = np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+                   2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+                   2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], 1).reshape(-1, 3, 3)
+    q2 = _mat_to_quat(R[None] @ Rq)
+    return xyz @ (s * R).T + t, scale * s, q2, rgb, alpha
+
+
+def _mat_to_quat(M):
+    import cv2 as _cv
+    out = []
+    for m in M:
+        r = _cv.Rodrigues(m)[0].ravel()
+        a = np.linalg.norm(r)
+        ax = r / a if a > 1e-12 else np.array([1.0, 0, 0])
+        out.append(np.r_[np.cos(a / 2), np.sin(a / 2) * ax])
+    return np.array(out)
+
+
+def render_depth(model, R, t, K, w, h):
+    """Colore (uint8), alpha e profondita' attesa di un modello splat, camera OpenCV."""
+    import torch
+    from gsplat import rasterization
+    xyz, scale, q, rgb, alpha = (torch.tensor(np.asarray(a), dtype=torch.float32, device="cuda") for a in model)
+    V = torch.eye(4, device="cuda")
+    V[:3, :3], V[:3, 3] = torch.tensor(R, dtype=torch.float32), torch.tensor(t, dtype=torch.float32)
+    out, a, _ = rasterization(xyz, q, scale, alpha.reshape(-1), rgb, V[None], torch.tensor(K, dtype=torch.float32, device="cuda")[None],
+                              w, h, render_mode="RGB+ED", packed=False)
+    o = out[0].cpu().numpy()
+    return (np.clip(o[..., :3], 0, 1) * 255).astype(np.uint8), a[0, ..., 0].cpu().numpy(), o[..., 3]
+
+
+def align_prior(model, cam, X, detect, log=print):
+    """Porta il prior nel riferimento della testa: render dalla sua camera frontale, punti MediaPipe sul render,
+    sollevati in 3D con la profondita' del render, similarita' sui 478 punti della scansione."""
+    w2c = np.asarray(cam["w2c"], np.float64)
+    w, h = int(cam.get("w", 512)), int(cam.get("h", 512))
+    K = np.array([[cam["fx"], 0, cam["cx"]], [0, cam["fy"], cam["cy"]], [0, 0, 1]], np.float64)
+    img, a, d = render_depth(model, w2c[:3, :3], w2c[:3, 3], K, w, h)
+    lm = detect(img)
+    if lm is None:
+        raise SystemExit("prior: nessun viso nel render frontale del prior")
+    uv = np.array([[x * w, y * h] for x, y, _ in lm])
+    ui, vi = np.clip(uv[:, 0].astype(int), 0, w - 1), np.clip(uv[:, 1].astype(int), 0, h - 1)
+    ok = a[vi, ui] > 0.5
+    z = d[vi, ui]
+    cpts = (np.c_[uv, np.ones(len(uv))] @ np.linalg.inv(K).T) * z[:, None]
+    P = (cpts - w2c[:3, 3]) @ w2c[:3, :3]
+    s, R, t = umeyama(P[ok], np.asarray(X)[ok])
+    res = np.linalg.norm((P[ok] @ (s * R).T + t) - np.asarray(X)[ok], axis=1)
+    log(f"prior allineato: {int(ok.sum())} punti, scarto mediano {np.median(res) * 1000:.1f} mm")
+    return transform_model(model, s, R, t), float(np.median(res))

@@ -101,6 +101,10 @@ def stage(scan, frames, video, video_frames, holdout, old, opts, dst, extra=(), 
     task = next((t for t in TASK_CANDIDATES if os.path.exists(t)), None)
     if task:
         shutil.copy(task, os.path.join(code, "face_landmarker.task"))
+    if opts.get("prior"):
+        shutil.copy(opts["prior"], os.path.join(dst, "prior.ply"))
+        shutil.copy(opts["prior_cam"], os.path.join(dst, "prior_cam.json"))
+        job.update(prior_splat="prior.ply", prior_cam="prior_cam.json")
     if old:
         shutil.copy(old[0], os.path.join(dst, "old.splat"))
         shutil.copy(old[1], os.path.join(dst, "old-landmarks.json"))
@@ -136,7 +140,9 @@ def cmd_head3d(a):
     opts = {"mode": mode, "keep": a.keep, "cut": a.cut, "iters": a.iters, "scale": a.scale, "pose_opt": not a.no_pose_opt,
             "neck_ratio": a.neck_ratio, "extra": len(extra), "shape": len(shape), "opacity_reg": a.opacity_reg, "max_scale": a.max_scale,
             "strategy": a.strategy, "sh_degree": a.sh_degree, "scale_reg": a.scale_reg, "cap_max": a.cap_max,
-            "poses": a.poses, "depth_reg": a.depth_reg, "depth_from": a.depth_from}
+            "poses": a.poses, "depth_reg": a.depth_reg, "depth_from": a.depth_from,
+            "prior": a.prior and os.path.abspath(os.path.expanduser(a.prior)), "prior_cam": a.prior_cam and os.path.abspath(os.path.expanduser(a.prior_cam)),
+            "prior_weight": a.prior_weight}
     tmp = tempfile.mkdtemp(prefix="head3d-")
     try:
         job = stage(scan, frames, video, a.frames_from_video, holdout, old, opts, os.path.join(tmp, name), extra, shape)
@@ -213,6 +219,9 @@ def add_parser(sub):
                    help="pose delle viste: bundle adjustment sui punti del viso, o VGGT sui fotogrammi con la sola testa (riportato nel riferimento dei punti)")
     p.add_argument("--depth-reg", type=float, default=0.0, help="peso della profondita' come prior (correlazione di Pearson sulla testa); 0 = spento")
     p.add_argument("--depth-from", choices=["sapiens", "vggt"], default="sapiens", help="da dove viene la profondita' del prior")
+    p.add_argument("--prior", help="testa intera da un prior generativo (.ply 3DGS, es. FaceLift): viste finte oltre la copertura delle foto")
+    p.add_argument("--prior-cam", help="json della camera frontale del prior (w2c, fx, fy, cx, cy, w, h) per allinearlo ai punti del viso")
+    p.add_argument("--prior-weight", type=float, default=0.2, help="peso delle viste del prior rispetto a una foto vera")
     p.add_argument("--no-media", action="store_true", help="niente video del giro e tavola delle pose")
     p.add_argument("--no-pose-opt", action="store_true")
     p.add_argument("--boards-dir", default="~/.topics/media/head3d")

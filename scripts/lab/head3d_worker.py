@@ -175,7 +175,7 @@ def skew_exp(w):
 
 
 def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters, ref, pose_opt, keep_fn=None, opacity_reg=0.0,
-          strategy="default", sh_degree=1, scale_reg=0.0, cap_max=0, depths=None, depth_reg=0.0):
+          strategy="default", sh_degree=1, scale_reg=0.0, cap_max=0, depths=None, depth_reg=0.0, weights=None, fixed=()):
     import torch
     from gsplat import rasterization
     from gsplat.strategy import DefaultStrategy
@@ -220,13 +220,15 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
     extra = torch.optim.Adam([{"params": [ca, cb], "lr": 1e-3}, {"params": [dr], "lr": 2e-4 if pose_opt else 0.0}, {"params": [dt], "lr": 2e-5 if pose_opt else 0.0}])
     frozen = torch.ones(N, 1, device=dev)
     frozen[ref] = 0
+    for k in fixed:  # viste del prior: posa esatta per costruzione, niente correzione ne' esposizione
+        frozen[k] = 0
     I = [torch.from_numpy(im).to(dev).float() / 255 for im in imgs]
     L = [torch.from_numpy(l).to(dev) for l in labs]
     V = [torch.tensor(np.r_[np.c_[R, t], [[0, 0, 0, 1]]], dtype=torch.float32, device=dev) for R, t in zip(Rs, ts)]
     KK = [torch.tensor(K, dtype=torch.float32, device=dev) for K in Ks]
     # profondita' monoculare/multivista come prior (FSGS, DNGaussian): correlazione di Pearson sulla testa,
     # indifferente alla scala del prior. Spinge via i veli davanti alla pelle anche nelle viste dove si vedono poco
-    D = [torch.from_numpy(d).to(dev) for d in depths] if depth_reg and depths is not None else None
+    D = [None if d is None else torch.from_numpy(d).to(dev) for d in depths] if depth_reg and depths is not None else None
     mode = "RGB+ED" if D is not None else "RGB"
     rng = np.random.default_rng(0)
     for step in range(iters):
@@ -251,12 +253,13 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
         m = (L[i] == 1).float()[..., None]
         ign = (L[i] == 2)[..., None]
         target = torch.where(ign, pred.detach(), I[i] * m + bgc * (1 - m))
-        loss = 0.8 * (pred - target).abs().mean() + 0.2 * (1 - ssim(pred, target))
-        loss = loss + 0.1 * ((a - m).abs() * (~ign)).mean() + 1e-2 * (dt ** 2).sum() + 1e-3 * (dr ** 2).sum()
+        wi = 1.0 if weights is None else float(weights[i])
+        loss = wi * (0.8 * (pred - target).abs().mean() + 0.2 * (1 - ssim(pred, target)) + 0.1 * ((a - m).abs() * (~ign)).mean())
+        loss = loss + 1e-2 * (dt ** 2).sum() + 1e-3 * (dr ** 2).sum()
         # spinge giu' l'opacita' di cio' che non serve: i veli semitrasparenti davanti alla pelle,
         # invisibili dalle viste di costruzione, diventano macchie scure da un angolo nuovo
         loss = loss + opacity_reg * torch.sigmoid(params["opacities"]).mean()
-        if D is not None:
+        if D is not None and D[i] is not None:
             sel = (L[i] == 1) & (D[i] > 0)
             if int(sel.sum()) > 100:
                 x, y = rd[sel], D[i][sel]
@@ -577,16 +580,42 @@ def run(job):
             k &= torch.from_numpy(geo_keep(xyz_t.detach().cpu().numpy(), X, cut, neck)).to(xyz_t.device)
         return k
 
+    # prior generativo (FaceLift): viste finte solo oltre la copertura delle foto, a peso basso; fuori dal visual hull
+    # e dai voti di potatura, cosi' dove le foto vedono decidono le foto
+    T_imgs, T_labs, T_K, T_R, T_t, T_w, fixed = list(imgs), list(labs), list(Kt), list(Rt), list(tt), [1.0] * len(imgs), []
+    if J.get("prior_splat"):
+        import head3d_prior as VG
+
+        def det(img):
+            tmp = os.path.join(out, "_prior_front.png")
+            cv2.imwrite(tmp, cv2.cvtColor(img, cv2.COLOR_RGB2BGR))
+            return detect_all([tmp])[tmp]
+        pm, pres = VG.align_prior(VG.read_ply(os.path.join(job, J["prior_splat"])), json.load(open(os.path.join(job, J["prior_cam"]))), X, det, log)
+        size = int(J.get("prior_size", 768))
+        yaws = [float(y) for y in J.get("prior_yaws", [-150, -115, -90, -75, -60, 60, 75, 90, 115, 150, 180])]
+        for R, tv_, f in turntable_views(X, yaws, size, 26.0):
+            K = np.array([[f, 0, size / 2], [0, f, size / 2], [0, 0, 1]], np.float64)
+            im, a, _ = VG.render_depth(pm, R, tv_, K, size, size)
+            fixed.append(len(T_imgs))
+            c3 = np.asarray(X) @ R.T + tv_
+            lm_px = np.c_[c3[:, 0] / c3[:, 2] * f + size / 2, c3[:, 1] / c3[:, 2] * f + size / 2]
+            # il prior ha anche spalle e giacca: sotto il taglio del mento si ignora, come nelle foto
+            lab = labels_for(a, lm_px, keep, cut) if keep == "head" else (a > 0.5).astype(np.uint8)
+            T_imgs.append(im); T_labs.append(lab); T_K.append(K); T_R.append(R); T_t.append(tv_)
+            T_w.append(float(J.get("prior_weight", 0.2)))
+        vinfo.update(prior_views=len(yaws), prior_align_mm=pres * 1000)
+        cv2.imwrite(os.path.join(out, "prior_views.jpg"), cv2.cvtColor(np.hstack([cv2.resize(T_imgs[k], (256, 256)) for k in fixed]), cv2.COLOR_RGB2BGR))
     splat = os.path.join(out, "model.splat")
     if J.get("reuse") and os.path.exists(splat):
         model, dr = G.read_splat(splat), np.zeros((1, 3))
         log("riuso lo splat gia' addestrato")
     else:
         import torch
-        params, (dr, dt, ca, cb) = train(imgs, labs, Kt, Rt, tt, pts, init_rgb, voxel, half, int(J.get("iters", 7000)), rt,
+        params, (dr, dt, ca, cb) = train(T_imgs, T_labs, T_K, T_R, T_t, pts, init_rgb, voxel, half, int(J.get("iters", 7000)), rt,
                                          bool(J.get("pose_opt", True)), keep_fn, float(J.get("opacity_reg", 0.0)),
                                          J.get("strategy", "default"), int(J.get("sh_degree", 1)), float(J.get("scale_reg", 0.0)),
-                                         int(J.get("cap_max", 0)), depths, depth_reg)
+                                         int(J.get("cap_max", 0)), (depths + [None] * len(fixed)) if depths else None, depth_reg,
+                                         T_w if fixed else None, fixed)
         with torch.no_grad():
             kf = keep_fn(params["means"], torch.exp(params["scales"])).cpu().numpy()
         rgb = np.clip(0.5 + G.C0 * params["sh0"][:, 0].cpu().numpy(), 0, 1)

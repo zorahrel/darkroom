@@ -200,3 +200,18 @@ def test_landmark_fit_flips_inverted_depth():
     d[v, u] = -c[:, 2] * 3 + 9  # prior col segno rovesciato e scala diversa
     out, r = VG.landmark_fit([d], X, [K], [R], [t])
     assert r[0] > 0.95 and np.corrcoef(out[0][v, u], c[:, 2])[0, 1] > 0.95
+
+
+def test_umeyama_and_transform_model_move_splats_rigidly():
+    from . import head3d_prior as VG
+    rng = np.random.default_rng(5)
+    A = rng.normal(0, 0.1, (50, 3))
+    R = cv2.Rodrigues(np.array([0.2, -0.7, 0.1]))[0]
+    s, R2, t = VG.umeyama(A, 0.3 * A @ R.T + [0.1, 0.2, 0.3])
+    assert abs(s - 0.3) < 1e-6 and np.allclose(R2, R) and np.allclose(t, [0.1, 0.2, 0.3])
+    q = np.array([[1.0, 0, 0, 0]])
+    xyz, sc, q2, _, _ = VG.transform_model((A[:1], np.ones((1, 3)), q, np.zeros((1, 3)), np.ones(1)), 2.0, R, np.zeros(3))
+    assert np.allclose(sc, 2.0) and np.allclose(xyz, 2.0 * A[:1] @ R.T)
+    w, x, y, z = q2[0]
+    Rq = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)], [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)], [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+    assert np.allclose(Rq, R, atol=1e-6)
