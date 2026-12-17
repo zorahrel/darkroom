@@ -223,3 +223,36 @@ def test_parse_labels_turn_clothing_into_background_even_below_the_cut():
     lab = np.array([[1, 1, 1, 2, 2, 2]], np.uint8)
     cls = np.array([[2, 22, 0, 2, 22, 0]], np.uint8)
     assert VG.parse_labels(lab, cls).tolist() == [[1, 0, 1, 2, 0, 0]]
+
+
+def test_flame_binding_roundtrip_and_frames():
+    from . import head3d_flame as HF
+    rng = np.random.default_rng(3)
+    V = rng.normal(0, 0.05, (60, 3))
+    F = np.array([rng.choice(60, 3, replace=False) for _ in range(80)])
+    B = HF.Binding(V, F)
+    # assi locali ortonormali e destrorsi, quaternione coerente con la matrice
+    assert np.allclose(np.einsum("nji,njk->nik", B.R, B.R), np.eye(3), atol=1e-9)
+    assert np.allclose(np.linalg.det(B.R), 1.0)
+    w, x, y, z = B.q.T
+    Rq = np.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+                   2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+                   2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1).reshape(-1, 3, 3)
+    assert np.allclose(Rq, B.R, atol=1e-6)
+    P = rng.normal(0, 0.05, (500, 3))
+    b = B.nearest(P, chunk=64)
+    assert np.array_equal(b, np.argmin(((P[:, None] - B.c[None]) ** 2).sum(-1), 1))
+    assert np.allclose(B.world(B.local(P, b), b), P)
+
+
+def test_flame_umeyama_and_chumpy_free_pickle():
+    from . import head3d_flame as HF
+    A = np.random.default_rng(4).normal(0, 1, (30, 3))
+    th = 0.7
+    R = np.array([[np.cos(th), -np.sin(th), 0], [np.sin(th), np.cos(th), 0], [0, 0, 1]])
+    s, R2, t = HF.umeyama(A, 1.3 * A @ R.T + [0.1, -0.2, 0.3])
+    assert s == pytest.approx(1.3) and np.allclose(R2, R) and np.allclose(t, [0.1, -0.2, 0.3])
+    # un oggetto "chumpy" finto: il pkl di FLAME si legge senza chumpy installato
+    stub = HF._Stub()
+    stub.__setstate__({"x": np.arange(6.0).reshape(2, 3)})
+    assert np.array_equal(HF._arr(stub), np.arange(6.0).reshape(2, 3))

@@ -175,7 +175,8 @@ def skew_exp(w):
 
 
 def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters, ref, pose_opt, keep_fn=None, opacity_reg=0.0,
-          strategy="default", sh_degree=1, scale_reg=0.0, cap_max=0, depths=None, depth_reg=0.0, weights=None, fixed=()):
+          strategy="default", sh_degree=1, scale_reg=0.0, cap_max=0, depths=None, depth_reg=0.0, weights=None, fixed=(),
+          bind=None, bind_regs=(0.01, 1.0)):
     import torch
     from gsplat import rasterization
     from gsplat.strategy import DefaultStrategy
@@ -183,9 +184,20 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
     N = len(imgs)
     n = len(init_xyz)
     rgb = torch.tensor(init_rgb, dtype=torch.float32, device=dev)
+    scale0 = torch.full((n, 3), math.log(voxel * 0.8), device=dev)
+    BT = None
+    if bind is not None:
+        # GaussianAvatars: ogni splat vive nel riferimento del suo triangolo FLAME (in lati di triangolo),
+        # anche la densificazione di gsplat lavora in quelle unita'
+        import head3d_flame as HF
+        b0 = bind.nearest(init_xyz)
+        init_xyz = bind.local(init_xyz, b0)
+        scale0 = torch.tensor(np.log(voxel * 0.8 / bind.k[b0]), dtype=torch.float32, device=dev)[:, None].repeat(1, 3)
+        scene_scale = scene_scale / float(np.median(bind.k))
+        BT = bind.torch(dev)
     params = torch.nn.ParameterDict({
         "means": torch.nn.Parameter(torch.tensor(init_xyz, dtype=torch.float32, device=dev)),
-        "scales": torch.nn.Parameter(torch.full((n, 3), math.log(voxel * 0.8), device=dev)),
+        "scales": torch.nn.Parameter(scale0),
         "quats": torch.nn.Parameter(torch.tensor([[1.0, 0, 0, 0]], device=dev).repeat(n, 1)),
         "opacities": torch.nn.Parameter(torch.full((n,), math.log(0.5 / 0.5), device=dev)),
         "sh0": torch.nn.Parameter(((rgb - 0.5) / G.C0)[:, None, :]),
@@ -195,6 +207,8 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
     # (render 8,2/23,1/22,8 px contro 6,5/11,9/15,9 col grado 1): il grado 1 fa da spugna per i riflessi
     if sh_degree > 0:
         params["shN"] = torch.nn.Parameter(torch.zeros(n, (sh_degree + 1) ** 2 - 1, 3, device=dev))
+    if BT is not None:  # indice del triangolo: segue cloni, split e potature come gli altri parametri, mai ottimizzato
+        params["binding"] = torch.nn.Parameter(torch.tensor(b0, dtype=torch.float32, device=dev), requires_grad=False)
     lrs = {"means": 1.6e-4 * scene_scale, "scales": 5e-3, "quats": 1e-3, "opacities": 5e-2, "sh0": 2.5e-3, "shN": 2.5e-3 / 20}
     lrs = {k: v for k, v in lrs.items() if k in params}
     opts = {k: torch.optim.Adam([{"params": params[k], "lr": lr, "name": k}], eps=1e-15) for k, lr in lrs.items()}
@@ -231,6 +245,12 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
     D = [None if d is None else torch.from_numpy(d).to(dev) for d in depths] if depth_reg and depths is not None else None
     mode = "RGB+ED" if D is not None else "RGB"
     rng = np.random.default_rng(0)
+
+    def world(p):
+        if BT is None:
+            return p["means"], p["quats"], torch.exp(p["scales"])
+        return HF.to_world(p, BT)
+
     for step in range(iters):
         i = int(rng.integers(N))
         h, w = labs[i].shape
@@ -239,7 +259,8 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
         E[:3, 3] = dt[i] * frozen[i]
         sd = 0 if step < 1000 else sh_degree
         col = torch.cat([params["sh0"], params["shN"]], 1) if "shN" in params else params["sh0"]
-        out, alpha, info = rasterization(params["means"], params["quats"], torch.exp(params["scales"]), torch.sigmoid(params["opacities"]),
+        wm, wq, ws = world(params)
+        out, alpha, info = rasterization(wm, wq, ws, torch.sigmoid(params["opacities"]),
                                          col, (E @ V[i])[None], KK[i][None], w, h, sh_degree=sd, packed=False,
                                          render_mode=mode)
         if strategy != "mcmc":
@@ -259,6 +280,9 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
         # spinge giu' l'opacita' di cio' che non serve: i veli semitrasparenti davanti alla pelle,
         # invisibili dalle viste di costruzione, diventano macchie scure da un angolo nuovo
         loss = loss + opacity_reg * torch.sigmoid(params["opacities"]).mean()
+        if BT is not None:  # GaussianAvatars: vicino al triangolo (posizione oltre 1 lato, scala oltre 0,6 lati)
+            loss = loss + bind_regs[0] * torch.relu(params["means"].norm(dim=-1) - 1.0).mean() \
+                + bind_regs[1] * torch.relu(torch.exp(params["scales"]) - 0.6).mean()
         if D is not None and D[i] is not None:
             sel = (L[i] == 1) & (D[i] > 0)
             if int(sel.sum()) > 100:
@@ -280,7 +304,7 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
             # in MCMC non si tolgono splat (lo stato ha forme fisse): si spengono, e la ricollocazione
             # li riusa dove servono nei passi che restano
             with torch.no_grad():
-                kk = keep_fn(params["means"], torch.exp(params["scales"]))
+                kk = keep_fn(*world(params)[::2])
                 params["opacities"][~kk] = -12.0
             log(f"spenti a meta' {int((~kk).sum())} splat smentiti dai fotogrammi")
         elif keep_fn is not None and step == int(iters * 0.72):
@@ -288,12 +312,17 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
             # il 28% dei passi per coprire i buchi (potare alla fine lasciava la pelle a chiazze)
             from gsplat.strategy.ops import remove
             with torch.no_grad():
-                kk = keep_fn(params["means"], torch.exp(params["scales"]))
+                kk = keep_fn(*world(params)[::2])
             remove(params, opts, state, ~kk)
             log(f"potati a meta' {int((~kk).sum())} splat smentiti dai fotogrammi")
         if step % 1000 == 0 or step == iters - 1:
             log(f"step {step} loss {loss.item():.4f} splat {len(params['means'])}")
     p = {k: v.detach() for k, v in params.items()}
+    if BT is not None:
+        with torch.no_grad():
+            wm, wq, ws = world(params)
+        p = {**p, "local_means": p["means"], "local_scales": p["scales"], "local_quats": p["quats"],
+             "means": wm.detach(), "quats": wq.detach(), "scales": torch.log(ws).detach()}
     return p, (dr.detach().cpu().numpy(), dt.detach().cpu().numpy(), ca.detach().cpu().numpy(), cb.detach().cpu().numpy())
 
 
@@ -623,6 +652,14 @@ def run(job):
                 T_labs[k] = subl[j]
         vinfo.update(prior_views=len(yaws), prior_align_mm=pres * 1000)
         cv2.imwrite(os.path.join(out, "prior_views.jpg"), cv2.cvtColor(np.hstack([cv2.resize(T_imgs[k], (256, 256)) for k in fixed]), cv2.COLOR_RGB2BGR))
+    bind, flame_fit = None, None
+    if J.get("flame"):
+        import head3d_flame as HF
+        flame_fit = HF.fit(HF.load_flame(J.get("flame_dir", r"C:\Users\zorah\flame")), X, T_labs, T_K, T_R, T_t, log,
+                           T_w if fixed else None, lap_w=float(J.get("flame_lap", 0.1)))
+        bind = HF.Binding(flame_fit["V"], flame_fit["F"])
+        HF.write_obj(os.path.join(out, "flame.obj"), flame_fit["V"], flame_fit["F"])
+        vinfo["flame"] = flame_fit["info"]
     splat = os.path.join(out, "model.splat")
     if J.get("reuse") and os.path.exists(splat):
         model, dr = G.read_splat(splat), np.zeros((1, 3))
@@ -633,7 +670,8 @@ def run(job):
                                          bool(J.get("pose_opt", True)), keep_fn, float(J.get("opacity_reg", 0.0)),
                                          J.get("strategy", "default"), int(J.get("sh_degree", 1)), float(J.get("scale_reg", 0.0)),
                                          int(J.get("cap_max", 0)), (depths + [None] * len(fixed)) if depths else None, depth_reg,
-                                         T_w if fixed else None, fixed)
+                                         T_w if fixed else None, fixed, bind,
+                                         (float(J.get("flame_pos_reg", 0.01)), float(J.get("flame_scale_reg", 1.0))))
         with torch.no_grad():
             kf = keep_fn(params["means"], torch.exp(params["scales"])).cpu().numpy()
         rgb = np.clip(0.5 + G.C0 * params["sh0"][:, 0].cpu().numpy(), 0, 1)
@@ -643,6 +681,14 @@ def run(job):
         iso = outliers(model[0])
         model = tuple(a[~iso] for a in model)
         log(f"ultima potatura: {int((~kf).sum())} smentiti, {int(iso.sum())} isolati")
+        if bind is not None:
+            # avatar animabile: splat nel riferimento dei triangoli + FLAME (forma, espressione, spostamenti, similarita')
+            sel = np.flatnonzero(kf)[~iso]
+            np.savez_compressed(os.path.join(out, "avatar.npz"), binding=params["binding"].cpu().numpy()[sel].astype(np.int32),
+                                means=params["local_means"].cpu().numpy()[sel], scales=params["local_scales"].cpu().numpy()[sel],
+                                quats=params["local_quats"].cpu().numpy()[sel], rgb=rgb[sel] if len(rgb) == len(kf) else rgb,
+                                opacity=1 / (1 + np.exp(-params["opacities"].cpu().numpy()[sel])),
+                                **{k: np.asarray(flame_fit[k]) for k in ("V", "F", "beta", "psi", "offsets_mm", "scale", "R", "t")})
         G.write_splat(splat, *model)
     n = len(model[0])
     json.dump({"points": X.tolist(), "center": X.mean(0).tolist(), "mirror": False, "units": "m"}, open(os.path.join(out, "landmarks.json"), "w"))

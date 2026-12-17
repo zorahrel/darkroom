@@ -16,7 +16,7 @@ import glob, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 REMOTE = r"C:\Users\zorah\head3d"
-CODE = [os.path.join(HERE, "head3d_worker.py"), os.path.join(HERE, "head3d_geom.py"), os.path.join(HERE, "head3d_prior.py"),
+CODE = [os.path.join(HERE, "head3d_worker.py"), os.path.join(HERE, "head3d_geom.py"), os.path.join(HERE, "head3d_prior.py"), os.path.join(HERE, "head3d_flame.py"),
         os.path.join(REPO, "scripts", "face_pose.py"), os.path.join(REPO, "scripts", "face_landmarks.py")]
 TASK_CANDIDATES = [os.path.join(REPO, "tmp-lab", "seg", "face_landmarker.task"), os.path.join(REPO, "tmp-lab", "profile-3d", "face_landmarker.task")]
 SSH = ["-o", "ControlPath=none", "-o", "ConnectTimeout=10"]
@@ -143,6 +143,8 @@ def cmd_head3d(a):
             "poses": a.poses, "depth_reg": a.depth_reg, "depth_from": a.depth_from,
             "prior": a.prior and os.path.abspath(os.path.expanduser(a.prior)), "prior_cam": a.prior_cam and os.path.abspath(os.path.expanduser(a.prior_cam)),
             "prior_weight": a.prior_weight, "parse": a.parse}
+    if a.flame:
+        opts.update(flame=True, flame_lap=a.flame_lap, flame_pos_reg=a.flame_pos_reg, flame_scale_reg=a.flame_scale_reg)
     tmp = tempfile.mkdtemp(prefix="head3d-")
     try:
         job = stage(scan, frames, video, a.frames_from_video, holdout, old, opts, os.path.join(tmp, name), extra, shape)
@@ -222,6 +224,11 @@ def add_parser(sub):
     p.add_argument("--prior", help="testa intera da un prior generativo (.ply 3DGS, es. FaceLift): viste finte oltre la copertura delle foto")
     p.add_argument("--prior-cam", help="json della camera frontale del prior (w2c, fx, fy, cx, cy, w, h) per allinearlo ai punti del viso")
     p.add_argument("--prior-weight", type=float, default=0.2, help="peso delle viste del prior rispetto a una foto vera")
+    p.add_argument("--flame", action="store_true", help="FLAME agganciato (punti del viso + silhouette, come VHAP) e splat legati ai "
+                   "suoi triangoli (GaussianAvatars): avatar animabile in out/avatar.npz, posa neutra nel .splat")
+    p.add_argument("--flame-lap", type=float, default=0.1, help="quanto restano lisci gli spostamenti del FLAME (capelli, collo)")
+    p.add_argument("--flame-pos-reg", type=float, default=0.01, help="GaussianAvatars: spinta sugli splat oltre 1 lato di triangolo dalla superficie; 0 = spenta")
+    p.add_argument("--flame-scale-reg", type=float, default=1.0, help="GaussianAvatars: spinta sugli splat piu' grandi di 0,6 lati; 0 = spenta")
     p.add_argument("--parse", choices=["none", "sapiens"], default="none",
                    help="parsing della testa (Sapiens): vestiti e sfondo diventano sfondo anche sotto il mento, gli splat li' vengono smentiti e potati")
     p.add_argument("--no-media", action="store_true", help="niente video del giro e tavola delle pose")
