@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   EditError, beatTimes, canPlace, closeGap, findItem, itemFrames, itemStartFrame, liftItem, move,
-  parsePlan, planFrames, rippleDelete, setSpeed, slip, slipItem, snapTargets, snapTime, splitAt,
+  parsePlan, planFrames, rippleDelete, setSpeed, slip, slipItem, snapTargets, snapTime, sourceAtFrame, splitAt,
   timelineFrameToSource, timelineToSource, trimEnd, trimStart, updateItem, validatePlan,
   type EditPlan,
 } from "../shared/editPlan.ts";
@@ -70,17 +70,17 @@ describe("edit.json: validation", () => {
     expect(errorsOf(mutate((d) => (d.tracks[0].items[0].in = 2))).join()).toContain("l'ingresso (2) deve venire prima dell'uscita (2)");
   });
 
-  test("speed is 0.1..4", () => {
-    expect(errorsOf(mutate((d) => (d.tracks[0].items[0].speed = 0.05))).join()).toContain("velocita' va da 0.1 a 4");
-    expect(errorsOf(mutate((d) => (d.tracks[0].items[0].speed = 4.5))).join()).toContain("velocita' va da 0.1 a 4");
-    expect(errorsOf(mutate((d) => (d.tracks[0].items[3].speed = 4)))).toEqual([]);
+  test("speed is 0.1..10", () => {
+    expect(errorsOf(mutate((d) => (d.tracks[0].items[0].speed = 0.05))).join()).toContain("velocita' va da 0.1 a 10");
+    expect(errorsOf(mutate((d) => (d.tracks[0].items[0].speed = 10.5))).join()).toContain("velocita' va da 0.1 a 10");
+    expect(errorsOf(mutate((d) => (d.tracks[0].items[3].speed = 10)))).toEqual([]);
     expect(errorsOf(mutate((d) => (d.tracks[0].items[3].speed = 0.1)))).toEqual([]); // last piece: room to grow
   });
 
   test("every error is reported at once, readable", () => {
     const errs = errorsOf(mutate((d) => {
       d.fps = 0;
-      d.tracks[0].items[0].speed = 9;
+      d.tracks[0].items[0].speed = 11;
       d.tracks[0].items[1].effects = { sparkle: 1 };
       d.markers.push({ t: -1, label: "x", kind: "boom" });
     }));
@@ -114,16 +114,20 @@ describe("timeline -> source", () => {
   test("speed maps timeline seconds to source seconds", () => {
     const p = plan();
     const carezza = findItem(p, "carezza")!;
-    expect(timelineToSource(carezza, 5, 24)).toBeCloseTo(5.1, 9); // 1 s in at 0.5x = 0.5 s of source
+    // The piece lasts round(1.6 / 0.5 * 24) = 77 frames and plays its window exactly: in at
+    // frame 0, out at frame 77. So 24 frames in = 24/77 of the 1.6 s window, not 0.5 s flat.
+    expect(timelineToSource(carezza, 5, 24)).toBeCloseTo(4.6 + (1.6 * 24) / 77, 9);
+    expect(sourceAtFrame(carezza, 77, 24)).toBeCloseTo(6.2, 12);
     const attacco = findItem(p, "attacco")!;
-    expect(timelineToSource(attacco, 250 / 24 + 1, 24)).toBeCloseTo(11.45, 9);
+    // 5.58 s at 1x = 133.92 frames, rounded to 134: effective speed 5.58 * 24 / 134.
+    expect(timelineToSource(attacco, 250 / 24 + 1, 24)).toBeCloseTo(10.45 + (5.58 * 24) / 134, 9);
     expect(timelineToSource(attacco, 10, 24)).toBeNull();
     expect(timelineToSource(attacco, 16, 24)).toBeNull();
   });
 
   test("frame-exact: frame 256 of the dragon is attacco's 7th frame", () => {
     const attacco = findItem(plan(), "attacco")!;
-    expect(timelineFrameToSource(attacco, 256, 24)).toBeCloseTo(10.45 + 6 / 24, 9);
+    expect(timelineFrameToSource(attacco, 256, 24)).toBeCloseTo(10.45 + (5.58 * 6) / 134, 9);
     expect(timelineFrameToSource(attacco, 249, 24)).toBeNull();
   });
 });
@@ -136,8 +140,10 @@ describe("pure operations", () => {
     expect(p).toEqual(before);
     const left = findItem(q, "carezza")!;
     const right = findItem(q, "carezza-2")!;
-    expect(left.out).toBeCloseTo(5.1, 9);
-    expect(right.in).toBeCloseTo(5.1, 9);
+    // The cut is where the playhead shows: frame 24 of 77 on the 1.6 s window.
+    const cut = 4.6 + (1.6 * 24) / 77;
+    expect(left.out).toBeCloseTo(cut, 6);
+    expect(right.in).toBe(left.out);
     expect(frames(q, "carezza") + frames(q, "carezza-2")).toBe(77);
     expect(startF(q, "carezza-2")).toBe(120);
     expect(planFrames(q)).toBe(384);
@@ -245,7 +251,8 @@ describe("pure operations", () => {
     const q = setSpeed(plan(), "carezza", 1);
     expect(frames(q, "carezza")).toBe(38);
     expect(startF(q, "arrivo")).toBe(134);
-    expect(() => setSpeed(plan(), "carezza", 5)).toThrow(EditError);
+    expect(frames(setSpeed(plan(), "carezza", 10), "carezza")).toBe(Math.round((1.6 / 10) * 24));
+    expect(() => setSpeed(plan(), "carezza", 10.5)).toThrow(EditError);
     expect(() => updateItem(plan(), "carezza", { speed: 0 })).toThrow(EditError);
   });
 

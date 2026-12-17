@@ -133,15 +133,32 @@ export function scaleCurve(points: readonly SpeedPoint[], k: number): SpeedPoint
   return points.map((p) => ({ t: p.t, speed: round4(p.speed * k) }));
 }
 
-/** The stretch u0..u1 of a curve, renormalized to 0..1 (points inside kept, ends sampled). */
+/**
+ * The stretch u0..u1 of a curve, renormalized to 0..1: points inside kept as they are, ends
+ * sampled. Where a cut lands inside a segment, one more sample halfway to the nearest kept
+ * point: the curve's ends are flat (zero slope), so the cut end alone would redraw that
+ * segment with a different shape and area, and the fit that follows would rescale the whole
+ * piece (measured: a 7% speed jump at a split, 1.5 source frames of drift). With it the
+ * shape holds to a third of a source frame.
+ */
 export function sliceCurve(points: readonly SpeedPoint[], u0: number, u1: number): SpeedPoint[] {
   const w = u1 - u0;
-  const out: SpeedPoint[] = [{ t: 0, speed: round4(curveSpeedAt(points, u0)) }];
-  for (const p of points) {
-    if (p.t > u0 + 1e-9 && p.t < u1 - 1e-9) out.push({ t: round6((p.t - u0) / w), speed: p.speed });
+  const inner = points.filter((p) => p.t > u0 + 1e-9 && p.t < u1 - 1e-9);
+  const ts = [u0, ...inner.map((p) => p.t), u1];
+  const extra: number[] = [];
+  if (u0 > 1e-9) extra.push((ts[0]! + ts[1]!) / 2);
+  if (u1 < 1 - 1e-9) extra.push((ts[ts.length - 2]! + ts[ts.length - 1]!) / 2);
+  const out: SpeedPoint[] = [
+    { t: 0, speed: round4(curveSpeedAt(points, u0)) },
+    ...inner.map((p) => ({ t: round6((p.t - u0) / w), speed: p.speed })),
+    { t: 1, speed: round4(curveSpeedAt(points, u1)) },
+  ];
+  for (const u of extra) {
+    const t = round6((u - u0) / w);
+    if (out.length >= CURVE_MAX_POINTS || out.some((p) => Math.abs(p.t - t) < 1e-6)) continue;
+    out.push({ t, speed: round4(curveSpeedAt(points, u)) });
   }
-  out.push({ t: 1, speed: round4(curveSpeedAt(points, u1)) });
-  return out;
+  return out.sort((a, b) => a.t - b.t);
 }
 
 const round4 = (x: number) => Math.round(x * 1e4) / 1e4;

@@ -7,7 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { buildRenderArgs } from "../server/edit";
 import {
-  coverSize, frameState, sourceFrameIndex, videoSegments, zoomedSize,
+  coverSize, frameAtSource, frameState, sourceAtFrame, sourceFrameIndex, videoSegments, zoomedSize,
   type EditPlan, type FrameLayer,
 } from "../shared/editPlan";
 
@@ -39,6 +39,13 @@ function pieceChain(i: number): string {
   const line = filter.find((l) => l.endsWith(`[v${i}]`));
   if (!line) throw new Error(`segmento ${i} non trovato nel grafo`);
   return line;
+}
+
+/** The remap's `setpts` (an if/lt tree on N) of a piece chain, as a function of N, in ticks. */
+function setptsOf(chain: string): (n: number) => number {
+  const expr = /setpts='([^']+)'/.exec(chain)![1]!;
+  const f = Function("N", "IF", "LT", `return (${expr.replace(/\bif\(/g, "IF(").replace(/\blt\(/g, "LT(")});`);
+  return (n) => f(n, (c: boolean, a: number, b: number) => (c ? a : b), (a: number, b: number) => a < b) as number;
 }
 
 function layerAt(f: number, which: "base" | "over" = "base"): FrameLayer {
@@ -97,18 +104,57 @@ describe("frameState = grafo ffmpeg del render", () => {
     expect(frameState(plan, 130 / fps).base).toBeNull(); // the gap is black
   });
 
-  test("tempo sorgente con la velocità (rallenty ripete, 2× salta)", () => {
-    // Input seek: ffmpeg keeps the first frame at or after `in` (measured: -ss 4.6 at 24 fps -> frame 111).
-    expect(graph.join(" ")).toContain("-ss 4.6");
+  test("tempo sorgente con la velocità: la mappa del pezzo è quella dell'anteprima", () => {
+    // Piece b: 1.6 s of source at 0.5x = round(76.8) = 77 frames, in at frame 0, out at 77.
     const b = layerAt(48 + 20);
-    expect(b.sourceTime).toBeCloseTo(4.6 + (20 / fps) * 0.5, 9);
-    expect(b.sourceFrame).toBe(111 + 10);
-    expect(layerAt(48 + 21).sourceFrame).toBe(111 + 10); // repeated: the render interpolates this one
-    expect(pieceChain(1)).toContain("minterpolate=fps=48");
+    expect(b.sourceTime).toBeCloseTo(4.6 + (1.6 * 20) / 77, 9);
+    // The preview shows the NEAREST source frame; the render interpolates around it.
+    expect(b.sourceFrame).toBe(Math.round((4.6 + (1.6 * 20) / 77) * 24));
+    expect(layerAt(48 + 21).sourceFrame).toBe(Math.round((4.6 + (1.6 * 21) / 77) * 24));
+    // Piece c: 4 s at 2x = 48 frames exactly, so the map is the plain one.
     const c = layerAt(144 + 10);
     expect(c.sourceTime).toBeCloseTo(3 + (10 / fps) * 2, 9);
     expect(c.sourceFrame).toBe(72 + 20);
-    expect(pieceChain(3)).toContain("setpts=PTS/2,fps=24");
-    expect(sourceFrameIndex(plan.tracks[0]!.items[0]!, 7, 1, 24, 24)).toBe(7);
+    expect(sourceFrameIndex(plan.tracks[0]!.items[0]!, 7, 24, 24)).toBe(7);
+  });
+
+  test("grafo del render: ogni fotogramma sorgente cade dove l'anteprima lo mostra (remapInput)", () => {
+    const items = plan.tracks[0]!.items;
+    // One input per piece, in order: -ss X -t Y -i path.
+    const seeks = graph.flatMap((a, i) => (a === "-ss" ? [Number(graph[i + 1])] : []));
+    const cases = [
+      { i: 0, item: items[0]!, len: 60 }, // 48 + 12 of dissolve tail
+      { i: 1, item: items[1]!, len: 77 },
+      { i: 3, item: items[2]!, len: 48 },
+    ];
+    cases.forEach(({ i, item, len }, input) => {
+      const chain = pieceChain(i);
+      // No rate filter after the remap: the old `setpts=PTS/2,fps=24` and
+      // `minterpolate=fps=48,...,fps=24` duplicated frames.
+      expect(chain).not.toMatch(/setpts=PTS\/|,fps=\d/);
+      expect(chain).toContain(`settb=1/${fps * 1000}`);
+      expect(chain).toContain(`minterpolate=fps=${fps}:mi_mode=mci`);
+      expect(chain).toContain(`trim=end_frame=${len}`);
+      // The seek lands half a frame before the first frame read (that one decodes first);
+      // a piece that reads from the source's 0 seeks to 0.
+      const first = seeks[input]! > 0 ? Math.round(seeks[input]! * 24 + 0.5) : 0;
+      const pre = Number(/tpad=start=(\d+):start_mode=clone/.exec(chain)![1]);
+      const pts = setptsOf(chain);
+      const span = Math.ceil(sourceAtFrame(item, len, fps) * 24) - first + 4;
+      const covered = { head: false, tail: false };
+      for (let n = pre; n < pre + span; n++) {
+        const want = frameAtSource(item, (first + n - pre) / 24, fps);
+        expect(Math.abs(pts(n) / 1000 - want)).toBeLessThanOrEqual(0.5001 / 1000); // ticks are whole
+        expect(pts(n)).toBeGreaterThan(pts(n - 1));
+        if (pts(n) <= 0) covered.head = true;
+        if (pts(n) >= (len - 1) * 1000) covered.tail = true;
+      }
+      // The interpolator holds a source frame at or before output frame 0 and at or after the last.
+      expect(covered).toEqual({ head: true, tail: true });
+    });
+    // 0.5x: each source frame spans 77 / (1.6 * 24) output frames; 2x: half a frame.
+    const step = (i: number, n: number) => setptsOf(pieceChain(i))(n + 1) - setptsOf(pieceChain(i))(n);
+    expect(Math.abs(step(1, 10) - (1000 * 77) / (1.6 * 24))).toBeLessThanOrEqual(1);
+    expect(step(3, 10)).toBe(500);
   });
 });

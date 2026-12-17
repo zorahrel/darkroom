@@ -758,13 +758,33 @@ const lerp = (a: number, b: number, x: number) => a + (b - a) * x;
 const round6 = (x: number) => Math.round(x * 1e6) / 1e6;
 
 /**
- * Scale a curve so that a source window of `span` seconds lasts exactly `frames` frames.
- * Speeds are rounded to 4 decimals, so the mean is checked after rounding.
+ * Fit a curve so that a source window of `span` seconds lasts exactly `frames` frames.
+ * The END speeds stay put and the inner points are scaled together: the ends are what a
+ * neighbour cut from the same curve continues from, so a split or a trim keeps the speed
+ * continuous across the cut. Without inner points, or when the inner points alone cannot
+ * reach the length (they hit 0.1x or 10x), the whole curve is scaled instead. Speeds are
+ * rounded to 4 decimals, so the frame count is checked after rounding.
  */
-function fitCurve(points: SpeedPoint[], span: number, frames: number, fps: number): SpeedPoint[] {
+function fitCurve(points: SpeedPoint[], span: number, frames: number, fps: number, keepEnds = true): SpeedPoint[] {
   const want = (span * fps) / frames;
+  const lasts = (c: SpeedPoint[]) => Math.round((span / curveMean(c)) * fps) === frames;
+  if (keepEnds && points.length > 2) {
+    const last = points.length - 1;
+    const at = (k: number) =>
+      points.map((p, i) => (i === 0 || i === last ? p : { t: p.t, speed: Math.min(MAX_SPEED, Math.max(MIN_SPEED, p.speed * k)) }));
+    // Bisection on log k: the mean grows with k.
+    let lo = Math.log(1e-3);
+    let hi = Math.log(1e3);
+    for (let i = 0; i < 48; i++) {
+      const mid = (lo + hi) / 2;
+      if (curveMean(at(Math.exp(mid))) < want) lo = mid;
+      else hi = mid;
+    }
+    const kept = at(Math.exp((lo + hi) / 2)).map((p) => ({ t: p.t, speed: Math.round(p.speed * 1e4) / 1e4 }));
+    if (lasts(kept)) return kept;
+  }
   let c = scaleCurve(points, want / curveMean(points));
-  for (let i = 0; i < 4 && Math.round((span / curveMean(c)) * fps) !== frames; i++) {
+  for (let i = 0; i < 4 && !lasts(c); i++) {
     c = c.map((p) => ({ t: p.t, speed: p.speed * (want / curveMean(c)) }));
   }
   return c;
@@ -1066,9 +1086,12 @@ export function applySpeedPreset(plan: EditPlan, itemId: string, preset: SpeedPr
 /**
  * "Lisci": the run of pieces around `itemId` that play the same source back to back
  * (each one starts where the previous ends, on the timeline and in the source) becomes ONE
- * piece with a speed curve instead of steps. The total length is kept to the frame; the
- * speed passes through each old piece's speed at its middle. The later pieces' head flash
- * and zoom hit become hits at their first source second, so they stay on the same action.
+ * piece with a speed curve instead of steps. The total length is kept to the frame, and so
+ * is every old cut: each old piece still plays its own source window over its own frames,
+ * so the action that was on a cut (the leap on the drop) stays on that frame. Each old
+ * constant piece keeps its speed away from the cuts and ramps into the next one around the
+ * cut; the speeds are nudged (a few %) so that the windows still hold. The later pieces'
+ * head flash and zoom hit become hits at their first source second, on the same action.
  */
 export function smoothRun(plan: EditPlan, itemId: string): EditPlan {
   const { ti, track } = locate(plan, itemId);
@@ -1085,22 +1108,52 @@ export function smoothRun(plan: EditPlan, itemId: string): EditPlan {
   if (a === b) throw new EditError("non ci sono gradini da lisciare: il pezzo non continua la stessa ripresa di un vicino");
   const run = items.slice(a, b + 1);
   const total = run.reduce((acc, it) => acc + itemFrames(it, fps), 0);
-  const pts: SpeedPoint[] = [];
+  let pts: SpeedPoint[] = [];
+  /** Which old piece each point belongs to. */
+  const owner: number[] = [];
+  /** Each old piece's stretch of the merged piece, as u = 0..1. */
+  const spans: [number, number][] = [];
   let at = 0;
-  for (const it of run) {
+  run.forEach((it, j) => {
     const n = itemFrames(it, fps);
-    for (const p of curveOf(it)) {
-      // Each old piece contributes its own points (constant: one in its middle).
-      if (!it.speedCurve && p.t !== 0) continue;
-      const t = it.speedCurve ? (at + p.t * n) / total : (at + n / 2) / total;
-      const speed = it.speedCurve ? p.speed : it.speed;
-      if (!pts.length || t > pts[pts.length - 1]!.t + 1e-6) pts.push({ t: round6(t), speed });
+    // A curved piece brings its points; a constant one holds its speed up to half a second
+    // (a quarter of a short piece) from each cut: the ramps sit on the cuts, the rest stays
+    // at the speed that was chosen. One point in the middle instead spread the ramps over
+    // whole pieces (drago: the flight slowed from 0.78x to 0.51x, the attack to 0.77x).
+    const inset = Math.min(n / 4, fps * 0.5);
+    const own = it.speedCurve
+      ? it.speedCurve.map((p) => ({ t: (at + p.t * n) / total, speed: p.speed }))
+      : [inset, n - inset].map((x) => ({ t: (at + x) / total, speed: it.speed }));
+    for (const p of own) {
+      if (!pts.length || p.t > pts[pts.length - 1]!.t + 1e-6) {
+        pts.push({ t: round6(p.t), speed: p.speed });
+        owner.push(j);
+      }
     }
+    spans.push([at / total, (at + n) / total]);
     at += n;
+  });
+  // A constant first piece puts its point in its middle: the curve still starts at t = 0.
+  if (pts[0]!.t > 0) {
+    pts.unshift({ t: 0, speed: pts[0]!.speed });
+    owner.unshift(0);
   }
-  pts[0] = { t: 0, speed: pts[0]!.speed };
-  if (pts[pts.length - 1]!.t < 1) pts.push({ t: 1, speed: pts[pts.length - 1]!.speed });
+  if (pts[pts.length - 1]!.t < 1) {
+    pts.push({ t: 1, speed: pts[pts.length - 1]!.speed });
+    owner.push(run.length - 1);
+  }
   if (pts.length > 32) throw new EditError("troppi punti: lisciare meno pezzi alla volta");
+  // Smoothing moves area across the old cuts (a fast piece lends speed to its slow
+  // neighbours): measured on the drago, the leap drifted 2 frames off the drop. Scale each
+  // old piece's points until it plays its own window again; the shares are scale-free, so
+  // the final fit to the total length does not undo this.
+  const span = run[run.length - 1]!.out - run[0]!.in;
+  for (let iter = 0; iter < 60; iter++) {
+    const cur = pts;
+    const k = run.map((it, j) => (it.out - it.in) / (span * (curveProgress(cur, spans[j]![1]) - curveProgress(cur, spans[j]![0]))));
+    if (Math.max(...k.map((x) => Math.abs(Math.log(x)))) < 1e-6) break;
+    pts = cur.map((p, i) => ({ t: p.t, speed: Math.min(MAX_SPEED, Math.max(MIN_SPEED, p.speed * k[owner[i]!]!)) }));
+  }
   const first = run[0]!;
   const last = run[run.length - 1]!;
   const hits: Hit[] = [...(first.effects.hits ?? [])];
@@ -1113,7 +1166,7 @@ export function smoothRun(plan: EditPlan, itemId: string): EditPlan {
   const effects: Effects = { ...headFx };
   if (last.effects.fadeOut) effects.fadeOut = last.effects.fadeOut;
   if (hits.length) effects.hits = hits;
-  const curve = fitCurve(pts, last.out - first.in, total, fps);
+  const curve = fitCurve(pts, last.out - first.in, total, fps, false);
   const merged: EditItem = {
     ...first, out: last.out, speedCurve: curve, speed: round6(curveMean(curve)), effects,
     ...(run.some((x) => x.label) ? { label: run.map((x) => x.label ?? x.id).join(" + ") } : {}),

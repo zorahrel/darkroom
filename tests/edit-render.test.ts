@@ -156,13 +156,15 @@ describe("render through the API (synthetic plan)", () => {
     expect(JSON.parse(clip.params!).tracks[0].items.length).toBe(3);
   }, 120_000);
 
-  test("the graph follows the plan: interpolation only under 1x, xfade only where asked", () => {
+  test("the graph follows the plan: one remap per piece on the plan's grid, xfade only where asked", () => {
     const p = parsePlan(plan());
     const { args, frames } = buildRenderArgs(p, () => ({ path: "/x.mp4", width: 128, height: 224, duration: 3 }), "/out.mp4");
     const g = args[args.indexOf("-filter_complex") + 1]!;
     expect(frames).toBe(96);
-    expect(g.match(/minterpolate/g)?.length).toBe(1);
-    expect(g).toContain("minterpolate=fps=48:");
+    // Every speed takes the same road: per-frame timestamps, then minterpolate at the plan's fps.
+    expect(g.match(/minterpolate/g)?.length).toBe(3);
+    expect(g.match(/minterpolate=fps=24:/g)?.length).toBe(3);
+    expect(g).not.toMatch(/,fps=\d/);
     expect(g.match(/xfade/g)?.length).toBe(1);
     expect(g).toContain("color=white");
     expect(g).toContain("adelay=500:all=1");
