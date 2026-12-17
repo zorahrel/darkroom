@@ -166,22 +166,6 @@ export function itemAt(track: EditTrack, t: number, fps: number): EditItem | nul
   return track.items.find((it) => f >= itemStartFrame(it, fps) && f < itemEndFrame(it, fps)) ?? null;
 }
 
-// ---- Sources ---------------------------------------------------------------
-
-/** One source as GET /api/edit returns it (ffprobe of the file), keyed by `sourceKey`. */
-export type SourceInfo = {
-  path: string;
-  duration: number;
-  width: number | null;
-  height: number | null;
-  fps: number | null;
-  hasVideo: boolean;
-  hasAudio: boolean;
-};
-
-/** Key of a source in the `sources` map: `clip:<id>` for a clip, the path for a file. */
-export const sourceKey = (ref: SourceRef): string => (typeof ref === "number" ? `clip:${ref}` : ref);
-
 // ---- Frame state: what the picture is at a timeline instant -----------------
 // The render (ffmpeg, server/edit.ts) and the preview (canvas, client) both draw from
 // these numbers: the segment list, the cover size, the zoom curves, the flash and fade
