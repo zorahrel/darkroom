@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "fps": 24,
+  "width": 1080,
+  "height": 1920,
+  "markers": [],
+  "music": null,
+  "tracks": [
+    {
+      "id": "v1",
+      "kind": "video",
+      "items": [
+        { "id": "volo", "source": 7, "in": 3, "out": 5, "start": 0, "speed": 0.777143, "effects": {} },
+        {
+          "id": "curva", "source": 7, "in": 5, "out": 9, "start": 2.583333, "speed": 1, "effects": {},
+          "speedCurve": [
+            { "t": 0, "speed": 1.5 }, { "t": 0.35, "speed": 1.5 }, { "t": 0.5, "speed": 0.3 }, { "t": 0.65, "speed": 1.5 }, { "t": 1, "speed": 1.5 }
+          ]
+        }
+      ]
+    }
+  ]
+}
