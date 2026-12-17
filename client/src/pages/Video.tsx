@@ -14,6 +14,7 @@ import Library from "./video/Library";
 import Handle from "./video/Handle";
 import { Bott, Field, Choose, Title } from "../ui";
 import { cutIndex, shuttle, timecode } from "./video/time";
+import { clampSize, monitorPlacement, sideMonitorMax, MIN_MONITOR, SIDE_RESERVE } from "./video/layout";
 
 /**
  * A video project's editor.
@@ -38,6 +39,10 @@ const FPS = 24;
 const KEY_HEIGHT = "darkroom.video.altezzaTimeline";
 const KEY_LEFT = "darkroom.video.larghezzaLibreria";
 const KEY_RIGHT = "darkroom.video.larghezzaIspettore";
+/** With a vertical preview the monitor is a side column: its width, and the
+ *  timeline height next to it, are remembered apart from the horizontal layout. */
+const KEY_MONITOR_SIDE = "darkroom.video.side.monitorWidth";
+const KEY_HEIGHT_SIDE = "darkroom.video.side.timelineHeight";
 
 function read(key: string, defect: number, min: number): number {
   const v = Number(localStorage.getItem(key));
@@ -224,7 +229,19 @@ export default function Video() {
   // ---- shell measurements --------------------------------------------------
   const shell = useRef<HTMLDivElement>(null);
   const [shellHeight, setShellHeight] = useState(700);
+  const [shellWidth, setShellWidth] = useState(1200);
+  /** The preview's real size, known once its metadata has loaded. */
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const side = monitorPlacement(natural?.w ?? 0, natural?.h ?? 0) === "side";
+  const keyHeight = side ? KEY_HEIGHT_SIDE : KEY_HEIGHT;
   const [hTimeline, setHTimeline] = useState(() => read(KEY_HEIGHT, 300, 140));
+  useEffect(() => { setHTimeline(read(keyHeight, 300, 140)); }, [keyHeight]);
+  /** null = never dragged: the column is as wide as the picture needs to fill
+   *  its height. */
+  const [wMonitor, setWMonitor] = useState<number | null>(() => {
+    const v = Number(localStorage.getItem(KEY_MONITOR_SIDE));
+    return Number.isFinite(v) && v >= MIN_MONITOR ? v : null;
+  });
   const [wSx, setWSx] = useState(() => read(KEY_LEFT, 218, 150));
   const [wDx, setWDx] = useState(() => read(KEY_RIGHT, 336, 220));
 
@@ -243,6 +260,7 @@ export default function Video() {
       const parent = el.parentElement;
       const below = parent ? parseFloat(getComputedStyle(parent).paddingBottom) || 0 : 0;
       setShellHeight(Math.max(360, window.innerHeight - top - below));
+      setShellWidth(el.getBoundingClientRect().width);
     };
     measure();
     window.addEventListener("resize", measure);
@@ -266,6 +284,10 @@ export default function Video() {
   const H_GATE = gateHeight;
   const topHeight = Math.max(180, shellHeight - H_GATE - H_HANDLE - hTimeline);
   const timelineLimit = (v: number) => Math.max(140, Math.min(shellHeight - H_GATE - H_HANDLE - 180, v));
+  // Clamped at render too, so a smaller window never leaves the column too wide.
+  const monitorMax = sideMonitorMax(shellHeight - H_GATE, shellWidth,
+                                    natural && natural.h ? natural.w / natural.h : 9 / 16);
+  const monitorWidth = clampSize(wMonitor ?? monitorMax, MIN_MONITOR, monitorMax);
 
   const save = (k: string) => (v: number) => localStorage.setItem(k, String(Math.round(v)));
 
@@ -640,6 +662,211 @@ export default function Video() {
     catch (e) { alert(e instanceof Error ? e.message : String(e)); }
   };
 
+  const library = (
+    <aside className="shrink-0 min-w-0" style={{ width: wSx }}>
+      <Library shots={shots} inEdit={inEdit} setShots={setShots} open={openShot} />
+    </aside>
+  );
+
+  const libraryHandle = (
+    <Handle toward="col" value={wSx} title="larghezza della libreria"
+              compute={(v0, d) => Math.max(150, Math.min(460, v0 + d))}
+              onChange={setWSx} onEnd={save(KEY_LEFT)} />
+  );
+
+  /* The monitor owns its width (flex-1 in the strip, a set width in the side
+     column): a handle can only resize a panel whose size it controls. */
+  const monitor = (
+    <main className={`${side ? "shrink-0" : "flex-1 min-w-0"} flex flex-col items-center justify-center px-2 py-1.5 gap-0 relative`}
+          style={side ? { width: monitorWidth } : undefined}>
+      {src ? (
+        <video
+          ref={(el) => { video.current = el; setVEl(el); }}
+          src={pq(`/api/video/asset/${src}`)}
+          playsInline loop preload="metadata"
+          /* A video stopped at 0 is a black rectangle: the first frame is
+             night over the sea, so the page opened on a hole. Half a second
+             in, the metadata is loaded and the poster is a real frame. */
+          onLoadedMetadata={(e) => {
+            const v = e.currentTarget;
+            // The orientation decides where the monitor sits.
+            setNatural({ w: v.videoWidth, h: v.videoHeight });
+            v.currentTime = 0.5;
+          }}
+          onClick={(e) => { const v = e.currentTarget; v.paused ? void v.play() : v.pause(); }}
+          onTimeUpdate={(e) => setT((e.target as HTMLVideoElement).currentTime)}
+          className={`${side ? "w-full" : "max-h-[calc(100%-40px)] max-w-full"} object-contain bg-black
+                     border border-neutral-800 rounded-sm cursor-pointer`}
+          style={{
+            aspectRatio: natural ? `${natural.w} / ${natural.h}` : "9 / 16",
+            ...(side ? { maxHeight: `calc(100% - ${SIDE_RESERVE}px)` } : {}),
+          }}
+        />
+      ) : (
+        <div className="h-[70%] aspect-[9/16] bg-black border border-neutral-800 rounded-sm
+                        grid place-items-center text-neutral-400 text-xs">nessun montaggio ancora</div>
+      )}
+      <Transport v={vEl} t={t} duration={duration} cuts={cuts} vaiA={vaiA} />
+      {active && (
+        <div className="text-[10px] text-neutral-400 tabular-nums">
+          {active.shot} · {active.dur.toFixed(2)}s · {active.speed.toFixed(2)}x
+          {active.reversed ? " · rovescio" : ""}{active.act ? ` · ${active.act}` : ""}
+        </div>
+      )}
+
+      {note && (
+        <div className="absolute inset-x-6 bottom-4 border border-amber-900/70 bg-neutral-950 rounded-sm p-2">
+          <div className="text-[10px] text-amber-400/80 tabular-nums mb-1">
+            appunto a {mmss(note.t)} — f{Math.round(note.t * FPS)}
+          </div>
+          <Field
+            autoFocus value={note.text}
+            onChange={(v) => setNote({ ...note, text: v })}
+            onEsc={() => setNote(null)}
+            onEnter={async () => {
+              if (!note.text.trim()) return;
+              const r = await api.videoMarker(note.t, note.text.trim()).catch(() => null);
+              if (r) setMarkers(r.markers);
+              setNote(null);
+            }}
+            placeholder="cosa non va — invio per segnarlo, esc per lasciar perdere"
+            className="w-full text-[11.5px]"
+          />
+        </div>
+      )}
+    </main>
+  );
+
+  const inspectorHandle = (
+    <Handle toward="col" value={wDx} title="larghezza dell'ispettore"
+              compute={(v0, d) => Math.max(240, Math.min(720, v0 - d))}
+              onChange={setWDx} onEnd={save(KEY_RIGHT)} />
+  );
+
+  const inspector = (
+    <aside className={`${side ? "flex-1" : "shrink-0"} min-w-0 overflow-y-auto`}
+           style={side ? undefined : { width: wDx }}>
+      {multi.length > 1 ? (
+        <div className="p-2.5 space-y-2.5">
+          <div className="flex items-baseline gap-2">
+            <span className="text-[12px] text-neutral-100">{multi.length} tagli scelti</span>
+            <button onClick={() => setSelection(new Set())}
+                    className="ml-auto text-[10.5px] text-neutral-400 hover:text-neutral-100">
+              lascia
+            </button>
+          </div>
+          {span && (
+            <div className="text-[11px] text-neutral-400">
+              da {timecode(span[0])} a {timecode(span[1])} · {(span[1] - span[0]).toFixed(1)}s ·{" "}
+              {selectedShots.length} {selectedShots.length === 1 ? "ripresa" : "riprese"}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-1">
+            {span && (
+              <Bott onClick={() => setFramed({ da: span[0], a: span[1], n: Date.now() })}>
+                <ZoomIn  aria-hidden />
+        guarda da vicino
+              </Bott>
+            )}
+            {span && <Bott onClick={() => setInOut(span)}><SquareDashed  aria-hidden />
+        segna il tratto</Bott>}
+            <Bott weight="danger" onClick={discardSelection}>
+              <X  aria-hidden />
+        scarta {selectedShots.length === 1 ? "la ripresa" : `le ${selectedShots.length} riprese`}
+            </Bott>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10.5px] text-neutral-400">durata di tutti:</span>
+            {[0.5, 1, 2, 4].map((b) => (
+              <Bott key={b} onClick={() => selectionDuration(b)}>{b}</Bott>
+            ))}
+            <span className="text-[10.5px] text-neutral-400">battute</span>
+          </div>
+          <div className="border-t border-neutral-900 pt-2 space-y-0.5">
+            {multi.map((i) => {
+              const c = shownCuts[i]!;
+              return (
+                <button key={i} onClick={() => openCut(i)}
+                        className="flex w-full items-baseline gap-1.5 text-[10.5px] text-left
+                                   hover:bg-neutral-900 rounded-sm px-1 py-0.5">
+                  <span className="text-neutral-400 tabular-nums w-11 shrink-0">{mmss(c.t)}</span>
+                  <span className="text-neutral-100 truncate">{c.shot}</span>
+                  <span className="ml-auto text-neutral-400 tabular-nums shrink-0">{c.dur.toFixed(2)}s</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : sel ? (
+        <Inspector sel={sel} shots={shots} candidates={candidates} close={() => setPicked(null)}
+                   onForced={readOverrides} />
+      ) : (
+        <div className="p-2.5 space-y-2.5">
+          <div className="text-[11px] text-neutral-400 leading-relaxed">
+            clicca un taglio sulla timeline per vedere perché sta lì — e per metterne un
+            altro al suo posto, allungarlo o toglierlo.
+          </div>
+          {!!markers.length && (
+            <div>
+              <div className="text-[10px] text-neutral-400 mb-1">appunti</div>
+              <div className="space-y-1">
+                {markers.map((m) => (
+                  <div key={m.t} className="flex items-start gap-1.5 text-[11px]">
+                    <button onClick={() => vaiA(m.t, true)} className="text-amber-500/70 tabular-nums shrink-0 hover:text-amber-300">
+                      {mmss(m.t)}
+                    </button>
+                    <span className="text-neutral-400 leading-tight">{m.note}</span>
+                    <button onClick={() => void api.videoMarker(m.t, null).then((r) => setMarkers(r.markers))}
+                            className="ml-auto text-neutral-400 hover:text-neutral-300">×</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+          {ric && (ric.active || ric.finishedAt) && (
+            <div>
+              <div className="text-[10px] text-neutral-400 mb-1">
+                ricostruzione {ric.output !== null && `(uscita ${ric.output})`}
+              </div>
+              <pre className="max-h-52 overflow-auto bg-neutral-950 border border-neutral-900 rounded-sm
+                              p-1.5 text-[9.5px] leading-tight text-neutral-400 whitespace-pre-wrap">
+                {ric.log.slice(-3000) || "…"}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+
+  const timelineHandle = (
+    <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline"
+              compute={(v0, d) => timelineLimit(v0 - d)}
+              onChange={setHTimeline} onEnd={save(keyHeight)} />
+  );
+
+  const monitorHandle = (
+    <Handle toward="col" value={monitorWidth} title="larghezza del monitor"
+              compute={(v0, d) => clampSize(v0 - d, MIN_MONITOR, monitorMax)}
+              onChange={setWMonitor} onEnd={save(KEY_MONITOR_SIDE)} />
+  );
+
+  const timeline = (
+    <div className="shrink-0 min-h-0" style={{ height: hTimeline }}>
+      <Timeline
+        cuts={shownCuts} acts={acts} wave={wave} duration={duration} t={t}
+        poster={poster} picked={picked} selection={selection} framed={framed}
+        inOut={inOut} setInOut={setInOut}
+        playing={playing} vaiA={vaiA} markers={markers}
+        removeMarker={(m) => { void api.videoMarker(m, null).then((r) => setMarkers(r.markers)); }}
+        open={openCut}
+        pinned={new Set((forz?.pin ?? []).map((f) => f.bar))}
+        onSwap={swap} onDuration={changeDuration} onPose={pose}
+        forcedDuration={forcedDuration}
+      />
+    </div>
+  );
+
   return (
     <div ref={shell} className="flex flex-col text-neutral-200 overflow-hidden" style={{ height: shellHeight }}>
       {/* ---- barra ---- */}
@@ -693,180 +920,36 @@ export default function Video() {
         </div>
       </header>
 
-      {/* ---- tall row: library · monitor · inspector ---- */}
-      <div className="flex min-h-0 overflow-x-auto" style={{ height: topHeight }}>
-        <aside className="shrink-0 min-w-0" style={{ width: wSx }}>
-          <Library shots={shots} inEdit={inEdit} setShots={setShots} open={openShot} />
-        </aside>
-        <Handle toward="col" value={wSx} title="larghezza della libreria"
-                  compute={(v0, d) => Math.max(150, Math.min(460, v0 + d))}
-                  onChange={setWSx} onEnd={save(KEY_LEFT)} />
-
-        <main className="shrink-0 flex flex-col items-center justify-center px-2 py-1.5 gap-0 relative">
-          {src ? (
-            <video
-              ref={(el) => { video.current = el; setVEl(el); }}
-              src={pq(`/api/video/asset/${src}`)}
-              playsInline loop preload="metadata"
-              /* A video stopped at 0 is a black rectangle: the first frame is
-                 night over the sea, so the page opened on a hole. Half a second
-                 in, the metadata is loaded and the poster is a real frame. */
-              onLoadedMetadata={(e) => { e.currentTarget.currentTime = 0.5; }}
-              onClick={(e) => { const v = e.currentTarget; v.paused ? void v.play() : v.pause(); }}
-              onTimeUpdate={(e) => setT((e.target as HTMLVideoElement).currentTime)}
-              className="max-h-[calc(100%-40px)] max-w-full aspect-[9/16] object-contain bg-black
-                         border border-neutral-800 rounded-sm cursor-pointer"
-            />
-          ) : (
-            <div className="h-[70%] aspect-[9/16] bg-black border border-neutral-800 rounded-sm
-                            grid place-items-center text-neutral-400 text-xs">nessun montaggio ancora</div>
-          )}
-          <Transport v={vEl} t={t} duration={duration} cuts={cuts} vaiA={vaiA} />
-          {active && (
-            <div className="text-[10px] text-neutral-400 tabular-nums">
-              {active.shot} · {active.dur.toFixed(2)}s · {active.speed.toFixed(2)}x
-              {active.reversed ? " · rovescio" : ""}{active.act ? ` · ${active.act}` : ""}
+      {side ? (
+        /* ---- vertical preview: everything else on the left, the monitor in a
+           tall column on the right, as high as the editor ---- */
+        <div className="flex flex-1 min-h-0">
+          <div className="flex-1 min-w-0 flex flex-col">
+            <div className="flex min-h-0 overflow-x-auto" style={{ height: topHeight }}>
+              {library}
+              {libraryHandle}
+              {inspector}
             </div>
-          )}
-
-          {note && (
-            <div className="absolute inset-x-6 bottom-4 border border-amber-900/70 bg-neutral-950 rounded-sm p-2">
-              <div className="text-[10px] text-amber-400/80 tabular-nums mb-1">
-                appunto a {mmss(note.t)} — f{Math.round(note.t * FPS)}
-              </div>
-              <Field
-                autoFocus value={note.text}
-                onChange={(v) => setNote({ ...note, text: v })}
-                onEsc={() => setNote(null)}
-                onEnter={async () => {
-                  if (!note.text.trim()) return;
-                  const r = await api.videoMarker(note.t, note.text.trim()).catch(() => null);
-                  if (r) setMarkers(r.markers);
-                  setNote(null);
-                }}
-                placeholder="cosa non va — invio per segnarlo, esc per lasciar perdere"
-                className="w-full text-[11.5px]"
-              />
-            </div>
-          )}
-        </main>
-
-        <Handle toward="col" value={wDx} title="larghezza dell'ispettore"
-                  compute={(v0, d) => Math.max(240, Math.min(720, v0 - d))}
-                  onChange={setWDx} onEnd={save(KEY_RIGHT)} />
-        <aside className="flex-1 min-w-0 overflow-y-auto" style={{ minWidth: Math.min(wDx, 720) }}>
-          {multi.length > 1 ? (
-            <div className="p-2.5 space-y-2.5">
-              <div className="flex items-baseline gap-2">
-                <span className="text-[12px] text-neutral-100">{multi.length} tagli scelti</span>
-                <button onClick={() => setSelection(new Set())}
-                        className="ml-auto text-[10.5px] text-neutral-400 hover:text-neutral-100">
-                  lascia
-                </button>
-              </div>
-              {span && (
-                <div className="text-[11px] text-neutral-400">
-                  da {timecode(span[0])} a {timecode(span[1])} · {(span[1] - span[0]).toFixed(1)}s ·{" "}
-                  {selectedShots.length} {selectedShots.length === 1 ? "ripresa" : "riprese"}
-                </div>
-              )}
-              <div className="flex flex-wrap gap-1">
-                {span && (
-                  <Bott onClick={() => setFramed({ da: span[0], a: span[1], n: Date.now() })}>
-                    <ZoomIn  aria-hidden />
-            guarda da vicino
-                  </Bott>
-                )}
-                {span && <Bott onClick={() => setInOut(span)}><SquareDashed  aria-hidden />
-            segna il tratto</Bott>}
-                <Bott weight="danger" onClick={discardSelection}>
-                  <X  aria-hidden />
-            scarta {selectedShots.length === 1 ? "la ripresa" : `le ${selectedShots.length} riprese`}
-                </Bott>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-[10.5px] text-neutral-400">durata di tutti:</span>
-                {[0.5, 1, 2, 4].map((b) => (
-                  <Bott key={b} onClick={() => selectionDuration(b)}>{b}</Bott>
-                ))}
-                <span className="text-[10.5px] text-neutral-400">battute</span>
-              </div>
-              <div className="border-t border-neutral-900 pt-2 space-y-0.5">
-                {multi.map((i) => {
-                  const c = shownCuts[i]!;
-                  return (
-                    <button key={i} onClick={() => openCut(i)}
-                            className="flex w-full items-baseline gap-1.5 text-[10.5px] text-left
-                                       hover:bg-neutral-900 rounded-sm px-1 py-0.5">
-                      <span className="text-neutral-400 tabular-nums w-11 shrink-0">{mmss(c.t)}</span>
-                      <span className="text-neutral-100 truncate">{c.shot}</span>
-                      <span className="ml-auto text-neutral-400 tabular-nums shrink-0">{c.dur.toFixed(2)}s</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ) : sel ? (
-            <Inspector sel={sel} shots={shots} candidates={candidates} close={() => setPicked(null)}
-                       onForced={readOverrides} />
-          ) : (
-            <div className="p-2.5 space-y-2.5">
-              <div className="text-[11px] text-neutral-400 leading-relaxed">
-                clicca un taglio sulla timeline per vedere perché sta lì — e per metterne un
-                altro al suo posto, allungarlo o toglierlo.
-              </div>
-              {!!markers.length && (
-                <div>
-                  <div className="text-[10px] text-neutral-400 mb-1">appunti</div>
-                  <div className="space-y-1">
-                    {markers.map((m) => (
-                      <div key={m.t} className="flex items-start gap-1.5 text-[11px]">
-                        <button onClick={() => vaiA(m.t, true)} className="text-amber-500/70 tabular-nums shrink-0 hover:text-amber-300">
-                          {mmss(m.t)}
-                        </button>
-                        <span className="text-neutral-400 leading-tight">{m.note}</span>
-                        <button onClick={() => void api.videoMarker(m.t, null).then((r) => setMarkers(r.markers))}
-                                className="ml-auto text-neutral-400 hover:text-neutral-300">×</button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-              {ric && (ric.active || ric.finishedAt) && (
-                <div>
-                  <div className="text-[10px] text-neutral-400 mb-1">
-                    ricostruzione {ric.output !== null && `(uscita ${ric.output})`}
-                  </div>
-                  <pre className="max-h-52 overflow-auto bg-neutral-950 border border-neutral-900 rounded-sm
-                                  p-1.5 text-[9.5px] leading-tight text-neutral-400 whitespace-pre-wrap">
-                    {ric.log.slice(-3000) || "…"}
-                  </pre>
-                </div>
-              )}
-            </div>
-          )}
-        </aside>
-      </div>
-
-      {/* ---- maniglia ---- */}
-      <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline"
-                compute={(v0, d) => timelineLimit(v0 - d)}
-                onChange={setHTimeline} onEnd={save(KEY_HEIGHT)} />
-
-      {/* ---- timeline ---- */}
-      <div className="shrink-0 min-h-0" style={{ height: hTimeline }}>
-        <Timeline
-          cuts={shownCuts} acts={acts} wave={wave} duration={duration} t={t}
-          poster={poster} picked={picked} selection={selection} framed={framed}
-          inOut={inOut} setInOut={setInOut}
-          playing={playing} vaiA={vaiA} markers={markers}
-          removeMarker={(m) => { void api.videoMarker(m, null).then((r) => setMarkers(r.markers)); }}
-          open={openCut}
-          pinned={new Set((forz?.pin ?? []).map((f) => f.bar))}
-          onSwap={swap} onDuration={changeDuration} onPose={pose}
-          forcedDuration={forcedDuration}
-        />
-      </div>
+            {timelineHandle}
+            {timeline}
+          </div>
+          {monitorHandle}
+          {monitor}
+        </div>
+      ) : (
+        <>
+          {/* ---- tall row: library · monitor · inspector ---- */}
+          <div className="flex min-h-0 overflow-x-auto" style={{ height: topHeight }}>
+            {library}
+            {libraryHandle}
+            {monitor}
+            {inspectorHandle}
+            {inspector}
+          </div>
+          {timelineHandle}
+          {timeline}
+        </>
+      )}
 
       {/* Everything set by hand, in one place and with its × beside it. It is
           the answer to "did I touch something by mistake?": that question used
