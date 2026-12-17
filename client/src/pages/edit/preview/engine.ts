@@ -9,7 +9,7 @@ import {
 } from "../../../../../shared/editPlan";
 import { PreviewAudio } from "./audio";
 import { composeFrame } from "./compose";
-import { hasWebCodecs, VideoElementFrames, WebCodecsFrames, type FrameSource } from "./frames";
+import { hasWebCodecs, VideoElementFrames, WebCodecsFrames, type FrameSource, type Wanted } from "./frames";
 
 export type EngineMode = "webcodecs" | "video";
 
@@ -29,7 +29,10 @@ export type EngineStats = {
   avFrames: number;
 };
 
-type Opened = { key: string; src: Promise<FrameSource>; resolved: FrameSource | null; fallback: boolean };
+type Opened = { key: string; src: Promise<FrameSource>; resolved: FrameSource | null; fallback: boolean; failed: boolean };
+
+/** Why the preview is on <video>: no WebCodecs at all, or a source WebCodecs cannot read. */
+export type FallbackReason = "no-webcodecs" | "source" | null;
 
 export class PreviewEngine {
   private ctx: CanvasRenderingContext2D;
@@ -39,11 +42,15 @@ export class PreviewEngine {
   private opened = new Map<string, Opened>();
   private seekToken = 0;
   private lastT = 0;
+  private seeking = 0;
   private raf = 0;
   private audio: PreviewAudio | null = null;
   private play: { t0: number; perf0: number; rate: number; onTime: (t: number) => void; onEnded: () => void; lastFrame: number; lastPrefetch: number } | null = null;
   private inflight = false;
+  private disposed = false;
+  private webcodecs: boolean;
   mode: EngineMode;
+  fallbackReason: FallbackReason = null;
   stats: EngineStats = { lastSeekMs: 0, drawn: 0, skipped: 0, playSeconds: 0, avOffset: 0, avMean: 0, avWorst: 0, avFrames: 0 };
   /** Called when the mode changes (a source fell back to <video>). */
   onMode?: (m: EngineMode) => void;
@@ -56,7 +63,9 @@ export class PreviewEngine {
     const ctx = canvas.getContext("2d", { alpha: false, desynchronized: false });
     if (!ctx) throw new Error("canvas 2D non disponibile");
     this.ctx = ctx;
-    this.mode = opts.forceFallback || !hasWebCodecs() ? "video" : "webcodecs";
+    this.webcodecs = !opts.forceFallback && hasWebCodecs();
+    this.mode = this.webcodecs ? "webcodecs" : "video";
+    if (!this.webcodecs) this.fallbackReason = "no-webcodecs";
   }
 
   get duration(): number {
@@ -86,25 +95,39 @@ export class PreviewEngine {
   private open(key: string, ref: SourceRef) {
     const url = this.mediaUrl(ref);
     const fps = this.infos[key]?.fps ?? null;
-    const o: Opened = { key, src: Promise.resolve(null as unknown as FrameSource), resolved: null, fallback: this.mode === "video" };
+    const o: Opened = { key, src: Promise.resolve(null as unknown as FrameSource), resolved: null, fallback: !this.webcodecs, failed: false };
     o.src = (async () => {
-      if (this.mode === "webcodecs") {
+      if (this.webcodecs) {
         try {
           return await WebCodecsFrames.open(url, fps);
         } catch (e) {
+          // Only this source goes to <video>; the others stay on WebCodecs.
           console.warn("[preview] WebCodecs non apre la sorgente, uso <video>", key, e);
           o.fallback = true;
           this.mode = "video";
+          this.fallbackReason = "source";
           this.onMode?.("video");
         }
       }
       return VideoElementFrames.open(url, fps);
     })();
     void o.src.then((s) => {
+      if (this.disposed || this.opened.get(key) !== o) return s.dispose();
       o.resolved = s;
       this.prefetchFrom(this.play ? this.clockTime() : this.lastT);
-    }, (e) => console.error("[preview] sorgente non apribile", key, e));
+      this.redrawIfIdle();
+    }, (e) => {
+      // Drawn as black from now on, rather than holding every frame hostage.
+      o.failed = true;
+      console.error("[preview] sorgente non apribile", key, e);
+      this.redrawIfIdle();
+    });
     this.opened.set(key, o);
+  }
+
+  /** A source finished opening: show the frame under the playhead, unless a seek is on it. */
+  private redrawIfIdle() {
+    if (!this.play && this.seeking === 0 && !this.disposed) void this.seek(this.lastT);
   }
 
   /** Source frame index a layer needs from its source. */
@@ -127,33 +150,41 @@ export class PreviewEngine {
   }
 
   /** Draw synchronously if every layer's frame is decoded; false otherwise. */
-  private tryDraw(state: ReturnType<PreviewEngine["stateAt"]>): boolean {
+  /**
+   * Draw synchronously if every layer's frame is ready: "exact" when all are the frames
+   * asked for, "loose" when a <video> source stood in with the nearest it had (playback
+   * only), null (nothing drawn, canvas untouched) when something must be decoded first.
+   */
+  private tryDraw(state: ReturnType<PreviewEngine["stateAt"]>, loose = false): "exact" | "loose" | null {
+    if (this.disposed) return "exact";
+    let result: "exact" | "loose" = "exact";
     for (const l of this.layersOf(state)) {
       const o = this.opened.get(sourceKey(l.sourceRef));
-      // A source that failed to open draws as black, it does not hold the picture hostage.
-      if (o && !o.resolved) return false;
+      if (!o || o.failed) continue; // failed to open: drawn as black, it does not hold the picture
+      if (!o.resolved) return null;
+      const idx = this.indexFor(l, o.resolved);
+      if (o.resolved.has(idx)) continue;
+      if (loose && o.resolved.has(idx, true)) result = "loose";
+      else return null;
     }
     // peek() hands out frames that live until the next peek on the same source, so each
     // layer is fetched right when compose draws it.
-    let ok = true;
     composeFrame(this.ctx, this.plan!, state, (l) => {
       const src = this.opened.get(sourceKey(l.sourceRef))?.resolved;
-      if (!src) return null;
-      const d = src.peek(this.indexFor(l, src));
-      if (!d) ok = false;
-      return d;
+      return src ? src.peek(this.indexFor(l, src), loose) : null;
     });
-    return ok;
+    return result;
   }
 
   /** Decode what a frame needs (no drawing). */
-  private async fetch(state: ReturnType<PreviewEngine["stateAt"]>) {
-    await Promise.all(this.layersOf(state).map(async (l) => {
+  private async fetch(state: ReturnType<PreviewEngine["stateAt"]>, stale?: () => boolean) {
+    // One layer after the other: two layers of the same source share its decoder.
+    for (const l of this.layersOf(state)) {
       const o = this.opened.get(sourceKey(l.sourceRef));
-      if (!o) return;
+      if (!o) continue;
       const src = await o.src.catch(() => null);
-      if (src) await src.frame(this.indexFor(l, src));
-    }));
+      if (src) await src.frame(this.indexFor(l, src), stale).catch((e) => console.warn("[preview]", e));
+    }
   }
 
   /**
@@ -167,8 +198,13 @@ export class PreviewEngine {
     const t0 = performance.now();
     const state = this.stateAt(Math.min(t, Math.max(0, this.duration - 1e-6)));
     if (!this.tryDraw(state)) {
-      await this.fetch(state);
-      if (token !== this.seekToken) return;
+      this.seeking++;
+      try {
+        await this.fetch(state, () => token !== this.seekToken || this.disposed);
+      } finally {
+        this.seeking--;
+      }
+      if (token !== this.seekToken || this.disposed) return;
       this.tryDraw(state);
     }
     this.stats.lastSeekMs = performance.now() - t0;
@@ -185,7 +221,8 @@ export class PreviewEngine {
     const fps = this.plan.fps;
     const total = Math.round(this.duration * fps);
     const from = Math.min(total, Math.max(0, Math.floor(t * fps)));
-    const want = new Map<string, number[]>();
+    const want = new Map<string, Wanted[]>();
+    let order = 0;
     const push = (f: number) => {
       const st = this.stateAt(f / fps);
       for (const l of this.layersOf(st)) {
@@ -193,9 +230,10 @@ export class PreviewEngine {
         const src = this.opened.get(k)?.resolved;
         if (!src) continue;
         const arr = want.get(k) ?? [];
-        arr.push(this.indexFor(l, src));
+        arr.push({ index: this.indexFor(l, src), order });
         want.set(k, arr);
       }
+      order++;
     };
     for (let f = from; f < total; f++) push(f);
     for (let f = 0; f < from; f++) push(f);
@@ -242,7 +280,8 @@ export class PreviewEngine {
       const f = Math.floor(now * fps + 1e-6);
       if (f !== token.lastFrame) {
         const state = this.stateAt(now);
-        if (this.tryDraw(state)) {
+        const drawn = this.tryDraw(state, true);
+        if (drawn) {
           if (token.lastFrame >= 0 && f > token.lastFrame + 1) this.stats.skipped += f - token.lastFrame - 1;
           token.lastFrame = f;
           this.stats.drawn++;
@@ -256,7 +295,8 @@ export class PreviewEngine {
             st.avFrames++;
             if (Math.abs(off) > Math.abs(st.avWorst)) st.avWorst = off;
           }
-        } else if (!this.inflight) {
+        }
+        if (drawn !== "exact" && !this.inflight) {
           this.inflight = true;
           void this.fetch(state).finally(() => {
             this.inflight = false;
@@ -286,6 +326,8 @@ export class PreviewEngine {
   }
 
   dispose() {
+    this.disposed = true;
+    this.seekToken++;
     this.stop();
     this.audio?.dispose();
     this.audio = null;

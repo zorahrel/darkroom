@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import type { EditPlan, SourceInfo, SourceRef } from "../../../../../shared/editPlan";
 import { pq } from "../../../api/http";
-import { PreviewEngine, type EngineMode } from "./engine";
+import { PreviewEngine, type EngineMode, type FallbackReason } from "./engine";
 
 export const mediaUrl = (ref: SourceRef): string => pq(`/api/edit/media?source=${encodeURIComponent(String(ref))}`);
 
@@ -25,6 +25,7 @@ export function EditPreview(props: {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<PreviewEngine | null>(null);
   const [mode, setMode] = useState<EngineMode>("webcodecs");
+  const [reason, setReason] = useState<FallbackReason>(null);
   // Callbacks through refs: a new closure from the parent must not restart playback.
   const onTime = useRef(props.onTime);
   const onEnded = useRef(props.onEnded);
@@ -32,11 +33,17 @@ export function EditPreview(props: {
   onEnded.current = props.onEnded;
   const timeRef = useRef(time);
   timeRef.current = time;
+  // Times we reported through onTime: when the parent hands one back it is an echo, not a jump.
+  const emitted = useRef<number[]>([]);
 
   useEffect(() => {
     const engine = new PreviewEngine(canvasRef.current!, mediaUrl);
-    engine.onMode = setMode;
+    engine.onMode = (m) => {
+      setMode(m);
+      setReason(engine.fallbackReason);
+    };
     setMode(engine.mode);
+    setReason(engine.fallbackReason);
     engineRef.current = engine;
     if (import.meta.env.DEV) (window as unknown as { __editPreview?: PreviewEngine }).__editPreview = engine;
     return () => {
@@ -53,8 +60,15 @@ export function EditPreview(props: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [plan, sources]);
 
-  const start = (e: PreviewEngine, t: number) =>
-    void e.start(t, rate, (x) => onTime.current(x), () => onEnded.current());
+  const start = (e: PreviewEngine, t: number) => {
+    emitted.current = [];
+    void e.start(t, rate, (x) => {
+      const list = emitted.current;
+      list.push(x);
+      if (list.length > 120) list.splice(0, list.length - 120);
+      onTime.current(x);
+    }, () => onEnded.current());
+  };
 
   // Play / pause and rate: a rate change keeps the position, it does not jump.
   useEffect(() => {
@@ -77,8 +91,10 @@ export function EditPreview(props: {
       void e.seek(time);
       return;
     }
+    if (emitted.current.includes(time)) return;
+    // A real jump while playing (or a seek after the end, with `playing` still true).
     const pos = e.position;
-    if (pos !== null && Math.abs(pos - time) > 0.25) start(e, time);
+    if (pos === null || Math.abs(pos - time) > 1 / plan.fps) start(e, time);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [time]);
 
@@ -93,7 +109,9 @@ export function EditPreview(props: {
       />
       {mode === "video" && (
         <div className="absolute left-2 top-2 rounded bg-black/70 px-2 py-1 text-[11px] text-amber-300">
-          Anteprima lenta: questo browser non ha WebCodecs
+          {reason === "source"
+            ? "Anteprima lenta: una sorgente non si decodifica con WebCodecs"
+            : "Anteprima lenta: questo browser non ha WebCodecs"}
         </div>
       )}
     </div>

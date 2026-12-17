@@ -97,13 +97,37 @@ const api = {
     return { ratio: over / n, meanAbs: sum / n, heat: c.toDataURL("image/png") };
   },
 
+  /** Cost of drawing `n` consecutive frames from `from` with the raster forced (ms each). */
+  async drawCost(from: number, n: number): Promise<number[]> {
+    const ctx = canvas.getContext("2d")!;
+    const out: number[] = [];
+    for (let f = from; f < from + n; f++) {
+      const t0 = performance.now();
+      await engine.seek((f + 0.5) / plan.fps);
+      ctx.getImageData(0, 0, 1, 1);
+      out.push(performance.now() - t0);
+    }
+    return out;
+  },
+
   /** Play `seconds` from `from` at `rate`; returns fps and the picture/sound offset. */
   async playFor(from: number, seconds: number, rate: number) {
     const times: number[] = [];
+    // Headless Chrome only ticks requestAnimationFrame fast while something on the page
+    // changes; a real window ticks at the display rate. A 1 px pulse stands in for it.
+    const pulse = document.body.appendChild(Object.assign(document.createElement("div"), { style: "position:fixed;width:1px;height:1px" }));
+    let pulsing = true;
+    const beat = (n: number) => {
+      pulse.style.background = n % 2 ? "#010101" : "#000";
+      if (pulsing) requestAnimationFrame(() => beat(n + 1));
+    };
+    beat(0);
     await new Promise<void>((res) => {
       void engine.start(from, rate, (t) => times.push(t), () => res());
       setTimeout(res, seconds * 1000);
     });
+    pulsing = false;
+    pulse.remove();
     const s = { ...engine.stats };
     engine.stop();
     return { ...s, fps: s.drawn / Math.max(1e-6, s.playSeconds), ticks: times.length, last: times[times.length - 1] ?? from };

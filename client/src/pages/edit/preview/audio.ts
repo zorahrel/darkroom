@@ -3,6 +3,9 @@
  * fades, plus the pieces of the audio tracks. Only the stretch the plan uses is decoded.
  * While playing, the AudioContext clock is the master clock of the preview (the picture
  * follows the sound, never the other way); scrubbing is silent.
+ *
+ * Known difference: an audio piece at speed != 1 plays with its pitch shifted here
+ * (playbackRate), while the render keeps the pitch (atempo).
  */
 import { ALL_FORMATS, AudioBufferSink, Input, UrlSource } from "mediabunny";
 import { itemFrames, itemStartFrame, planDuration, type EditPlan, type SourceRef } from "../../../../../shared/editPlan";
@@ -72,6 +75,8 @@ export class PreviewAudio {
   private voices: Voice[] = [];
   private playing: { nodes: AudioScheduledSourceNode[]; ctxStart: number; t0: number; rate: number } | null = null;
   private loadKey = "";
+  /** Bumped by every start/stop: a start that resumes the context late must not sound. */
+  private generation = 0;
   ready: Promise<void> = Promise.resolve();
 
   constructor() {
@@ -122,7 +127,9 @@ export class PreviewAudio {
    */
   async start(at: () => number, rate: number) {
     this.stop();
+    const gen = this.generation;
     if (this.ctx.state !== "running") await this.ctx.resume();
+    if (gen !== this.generation) return; // paused or restarted while the context woke up
     const lead = 0.03;
     const ctxStart = this.ctx.currentTime + lead;
     const t0 = at() + (lead + this.latency) * rate;
@@ -159,6 +166,7 @@ export class PreviewAudio {
   }
 
   stop() {
+    this.generation++;
     if (!this.playing) return;
     for (const n of this.playing.nodes) {
       try {

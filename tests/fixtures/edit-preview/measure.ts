@@ -29,9 +29,11 @@ for (const fallback of [false, true]) {
     for (let f = 100; f < 130; f++) drag.push(await seek((f + 0.5) / fps));
     console.log(`[${mode}] scrub: freddo ${cold.toFixed(1)} ms, casuale mediana ${median(warm).toFixed(1)} ms (max ${Math.max(...warm).toFixed(1)}), trascinamento mediana ${median(drag).toFixed(1)} ms`);
     if (fallback) continue;
+    const cost: number[] = await h.page.evaluate(() => (window as any).harness.drawCost(260, 40));
+    console.log(`[${mode}] disegno di un fotogramma in cache con raster forzato: mediana ${median(cost).toFixed(1)} ms, max ${Math.max(...cost).toFixed(1)} ms`);
     for (const rate of [1, 2, 0.5]) {
       const r = await h.page.evaluate(([rate]) => (window as any).harness.playFor(0.5, 3, rate), [rate] as const);
-      console.log(`[${mode}] play ${rate}×: ${r.fps.toFixed(1)} fps disegnati (attesi ${(fps * rate).toFixed(0)}), saltati ${r.skipped}, scarto immagine-suono medio ${(r.avMean * 1000).toFixed(1)} ms, peggiore ${(r.avWorst * 1000).toFixed(1)} ms su ${r.avFrames} fotogrammi a clock audio`);
+      console.log(`[${mode}] play ${rate}×: ${r.fps.toFixed(1)} fps disegnati (attesi ${(fps * rate).toFixed(0)}), saltati ${r.skipped}, rAF ${(r.ticks / r.playSeconds).toFixed(0)} Hz, scarto immagine-suono medio ${(r.avMean * 1000).toFixed(1)} ms, peggiore ${(r.avWorst * 1000).toFixed(1)} ms su ${r.avFrames} fotogrammi a clock audio`);
     }
   } finally {
     await h.close();
