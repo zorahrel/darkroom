@@ -30,7 +30,9 @@ export async function startIsolated(opts: {
 }): Promise<Isolated> {
   const source = opts.source ?? DRAGO_CLIP;
   if (!existsSync(source)) throw new Error(`sorgente mancante: ${source}`);
-  if (!existsSync(join(REPO, "dist/index.html"))) throw new Error("manca dist/: bun run build:client");
+  // E2E_DIST: another build to serve (a mutation run builds into its own folder).
+  const dist = process.env.E2E_DIST ?? "dist";
+  if (!existsSync(join(REPO, dist, "index.html"))) throw new Error(`manca ${dist}/: bun run build:client`);
   const root = mkdtempSync(join(tmpdir(), `darkroom-${opts.project}-`));
   const projectDir = join(root, opts.project);
   mkdirSync(join(projectDir, "media"), { recursive: true });
@@ -56,7 +58,7 @@ export async function startIsolated(opts: {
   };
   const server = spawn(bun, ["run", "server/index.ts"], { cwd: REPO, env, stdio: ["ignore", "pipe", "pipe"] });
   server.stderr?.on("data", (d) => process.stderr.write(`[server] ${d}`));
-  const web = spawn(bun, ["run", "tests/e2e/serve.ts", "--port", String(opts.webPort), "--backend", api], { cwd: REPO, stdio: "ignore" });
+  const web = spawn(bun, ["run", "tests/e2e/serve.ts", "--dir", dist, "--port", String(opts.webPort), "--backend", api], { cwd: REPO, stdio: "ignore" });
   const stop = () => {
     server.kill();
     web.kill();

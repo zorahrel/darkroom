@@ -44,14 +44,18 @@ function Strip({ plan }: { plan: EditPlan }) {
   );
 }
 
-export default function HistoryPanel({ line, dropped, onJump, onRestore, onClose, top }: {
+export default function HistoryPanel({ line, dropped, onJump, onRestore, onClose, top, height, width }: {
   line: PlanLine;
   /** The dropped steps as the server lists them (without plans). */
   dropped: Dropped[];
   onJump: (id: string) => void;
   onRestore: (id: string, label: string) => void;
   onClose: () => void;
+  /** Where it sits: over the library, above the timeline, so the monitor and the pieces
+   *  stay in sight while a click on a step shows what that step was. */
   top: number;
+  height?: number;
+  width: number;
 }) {
   const hi = headIndex(line);
   const list = useRef<HTMLOListElement>(null);
@@ -114,8 +118,8 @@ export default function HistoryPanel({ line, dropped, onJump, onRestore, onClose
   };
 
   return (
-    <section className="absolute right-0 bottom-0 z-40 w-[340px] max-w-full flex flex-col bg-neutral-950 border-l border-neutral-800 shadow-[-12px_0_24px_rgba(0,0,0,0.35)]"
-             style={{ top }} data-testid="history-panel" aria-label="cronologia">
+    <section className="absolute left-0 z-40 max-w-full flex flex-col bg-neutral-950 border-r border-b border-neutral-800 shadow-[12px_0_24px_rgba(0,0,0,0.35)]"
+             style={height ? { top, height, width } : { top, bottom: 0, width }} data-testid="history-panel" aria-label="cronologia">
       <header className="shrink-0 flex items-center gap-2 px-3 py-2 border-b border-neutral-800">
         <span className="text-[12px] text-neutral-100">Cronologia</span>
         <span className="text-[10.5px] text-neutral-400 tabular-nums">

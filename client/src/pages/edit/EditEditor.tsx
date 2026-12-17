@@ -502,6 +502,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   });
   const historyPanel = historyOpen && (
     <HistoryPanel line={history.line} dropped={droppedList} top={headerH} onJump={jump}
+                  height={narrow ? undefined : topH} width={narrow ? Math.min(360, shellW) : Math.max(wLeft, 320)}
                   onRestore={(id, label) => void restore(id, label)} onClose={() => setHistoryOpen(false)} />
   );
 
