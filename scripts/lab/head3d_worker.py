@@ -44,8 +44,12 @@ def extract_video(video, n, out_dir):
             best[win] = (sharp, fr)
         k += 1
     names = []
-    for win, (_, fr) in sorted(best.items()):
-        name = f"video-{win:03d}.jpg"
+    # una finestra tutta mossa (la testa gira veloce) porta solo sbavature: fuori sotto meta' della nitidezza tipica
+    floor = 0.5 * float(np.median([b[0] for b in best.values()])) if best else 0.0
+    for win, (sharp, fr) in sorted(best.items()):
+        if sharp < floor:
+            continue
+        name = f"video-{win:04d}.jpg"
         cv2.imwrite(os.path.join(out_dir, name), fr, [cv2.IMWRITE_JPEG_QUALITY, 95])
         names.append(name)
     return names
@@ -170,7 +174,8 @@ def skew_exp(w):
     return torch.linalg.matrix_exp(S)
 
 
-def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters, ref, pose_opt, keep_fn=None, opacity_reg=0.0):
+def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters, ref, pose_opt, keep_fn=None, opacity_reg=0.0,
+          strategy="default", sh_degree=1, scale_reg=0.0, cap_max=0):
     import torch
     from gsplat import rasterization
     from gsplat.strategy import DefaultStrategy
@@ -184,14 +189,28 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
         "quats": torch.nn.Parameter(torch.tensor([[1.0, 0, 0, 0]], device=dev).repeat(n, 1)),
         "opacities": torch.nn.Parameter(torch.full((n,), math.log(0.5 / 0.5), device=dev)),
         "sh0": torch.nn.Parameter(((rgb - 0.5) / G.C0)[:, None, :]),
-        "shN": torch.nn.Parameter(torch.zeros(n, 3, 3, device=dev)),
     })
+    # il .splat del visore tiene un colore solo per splat e la parte che cambia con la vista (SH>0) si butta.
+    # Prova del 17/12 (insieme a 360 fotogrammi dal video): col grado 0 i riflessi della fronte entrano nel colore base e rigano le sopracciglia
+    # (render 8,2/23,1/22,8 px contro 6,5/11,9/15,9 col grado 1): il grado 1 fa da spugna per i riflessi
+    if sh_degree > 0:
+        params["shN"] = torch.nn.Parameter(torch.zeros(n, (sh_degree + 1) ** 2 - 1, 3, device=dev))
     lrs = {"means": 1.6e-4 * scene_scale, "scales": 5e-3, "quats": 1e-3, "opacities": 5e-2, "sh0": 2.5e-3, "shN": 2.5e-3 / 20}
+    lrs = {k: v for k, v in lrs.items() if k in params}
     opts = {k: torch.optim.Adam([{"params": params[k], "lr": lr, "name": k}], eps=1e-15) for k, lr in lrs.items()}
     sched = torch.optim.lr_scheduler.ExponentialLR(opts["means"], gamma=0.01 ** (1.0 / iters))
-    strat = DefaultStrategy(refine_start_iter=300, refine_stop_iter=int(iters * 0.7), reset_every=3000, refine_every=100, verbose=False)
-    strat.check_sanity(params, opts)
-    state = strat.initialize_state(scene_scale=scene_scale)
+    if strategy == "mcmc":
+        # MCMC (Kheradmand et al. 2024): niente cloni e split, gli splat spenti vengono ricollocati su quelli vivi;
+        # con la spinta su opacita' e scala lascia meno frammenti volanti della densificazione di default
+        from gsplat.strategy import MCMCStrategy
+        strat = MCMCStrategy(cap_max=int(cap_max or max(3 * n, 200000)), refine_start_iter=500,
+                             refine_stop_iter=int(iters * 0.9), refine_every=100, verbose=False)
+        strat.check_sanity(params, opts)
+        state = strat.initialize_state()
+    else:
+        strat = DefaultStrategy(refine_start_iter=300, refine_stop_iter=int(iters * 0.7), reset_every=3000, refine_every=100, verbose=False)
+        strat.check_sanity(params, opts)
+        state = strat.initialize_state(scene_scale=scene_scale)
     # esposizione per fotogramma (l'iPhone la cambia mentre la testa gira) e correzione delle pose:
     # il fotogramma di riferimento resta fermo, cosi' modello e punti 3D restano nello stesso riferimento
     ca = torch.nn.Parameter(torch.ones(N, 3, device=dev))
@@ -212,11 +231,12 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
         E = torch.eye(4, device=dev)
         E[:3, :3] = skew_exp(dr[i] * frozen[i])
         E[:3, 3] = dt[i] * frozen[i]
-        sd = 0 if step < 1000 else 1
-        col = torch.cat([params["sh0"], params["shN"]], 1)
+        sd = 0 if step < 1000 else sh_degree
+        col = torch.cat([params["sh0"], params["shN"]], 1) if "shN" in params else params["sh0"]
         out, alpha, info = rasterization(params["means"], params["quats"], torch.exp(params["scales"]), torch.sigmoid(params["opacities"]),
                                          col, (E @ V[i])[None], KK[i][None], w, h, sh_degree=sd, packed=False)
-        strat.step_pre_backward(params, opts, state, step, info)
+        if strategy != "mcmc":
+            strat.step_pre_backward(params, opts, state, step, info)
         a = alpha[0]
         pred_fg = out[0] * (1 + (ca[i] - 1) * frozen[i]) + a * cb[i] * frozen[i]
         bgc = torch.rand(3, device=dev)
@@ -229,13 +249,25 @@ def train(imgs, labs, Ks, Rs, ts, init_xyz, init_rgb, voxel, scene_scale, iters,
         # spinge giu' l'opacita' di cio' che non serve: i veli semitrasparenti davanti alla pelle,
         # invisibili dalle viste di costruzione, diventano macchie scure da un angolo nuovo
         loss = loss + opacity_reg * torch.sigmoid(params["opacities"]).mean()
+        if scale_reg:  # scala in voxel, non in metri: stesso peso su una testa piccola o grande
+            loss = loss + scale_reg * (torch.exp(params["scales"]) / voxel).mean()
         loss.backward()
         for o in list(opts.values()) + [extra]:
             o.step()
             o.zero_grad(set_to_none=True)
         sched.step()
-        strat.step_post_backward(params, opts, state, step, info, packed=False)
-        if keep_fn is not None and step == int(iters * 0.72):
+        if strategy == "mcmc":
+            strat.step_post_backward(params, opts, state, step, info, lr=sched.get_last_lr()[0])
+        else:
+            strat.step_post_backward(params, opts, state, step, info, packed=False)
+        if keep_fn is not None and strategy == "mcmc" and step == int(iters * 0.72):
+            # in MCMC non si tolgono splat (lo stato ha forme fisse): si spengono, e la ricollocazione
+            # li riusa dove servono nei passi che restano
+            with torch.no_grad():
+                kk = keep_fn(params["means"], torch.exp(params["scales"]))
+                params["opacities"][~kk] = -12.0
+            log(f"spenti a meta' {int((~kk).sum())} splat smentiti dai fotogrammi")
+        elif keep_fn is not None and step == int(iters * 0.72):
             # potatura dopo la densificazione e prima della fine: gli splat rimasti hanno ancora
             # il 28% dei passi per coprire i buchi (potare alla fine lasciava la pelle a chiazze)
             from gsplat.strategy.ops import remove
@@ -518,7 +550,9 @@ def run(job):
     else:
         import torch
         params, (dr, dt, ca, cb) = train(imgs, labs, Kt, Rt, tt, pts, init_rgb, voxel, half, int(J.get("iters", 7000)), rt,
-                                         bool(J.get("pose_opt", True)), keep_fn, float(J.get("opacity_reg", 0.01)))
+                                         bool(J.get("pose_opt", True)), keep_fn, float(J.get("opacity_reg", 0.01)),
+                                         J.get("strategy", "default"), int(J.get("sh_degree", 1)), float(J.get("scale_reg", 0.0)),
+                                         int(J.get("cap_max", 0)))
         with torch.no_grad():
             kf = keep_fn(params["means"], torch.exp(params["scales"])).cpu().numpy()
         rgb = np.clip(0.5 + G.C0 * params["sh0"][:, 0].cpu().numpy(), 0, 1)
@@ -603,5 +637,132 @@ def eval_(job):
     json.dump(res, open(os.path.join(out, "eval.json"), "w"), indent=1)
 
 
+# --- video e tavola per l'occhio di Attilio ---------------------------------------------------
+
+def head_frame(pts):
+    """Riferimento della testa dai punti del viso: x fra gli angoli esterni degli occhi, y dalla fronte al mento,
+    z verso la nuca (la camera guarda il viso da davanti). Torna R (mondo -> camera frontale), centro, altezza viso."""
+    P = np.asarray(pts, dtype=np.float64)
+    c = P.mean(0)
+    x = P[263] - P[33]
+    x /= np.linalg.norm(x)
+    fy = P[152] - P[10]
+    y = fy - x * (x @ fy)
+    y /= np.linalg.norm(y)
+    R = np.stack([x, y, np.cross(x, y)])
+    if (R @ (P[1] - c))[2] > 0:  # la punta del naso deve stare verso la camera
+        R = np.diag([-1.0, 1.0, -1.0]) @ R
+    return R, c, float(np.linalg.norm(fy))
+
+
+def turntable_views(pts, yaws, size, f35=50.0):
+    """Pose (R, t, f) di una camera che gira attorno alla testa sul suo asse verticale, alla stessa distanza."""
+    R0, c, fh = head_frame(pts)
+    f = size * f35 / 36.0
+    # asse del giro dentro la testa, non sulla superficie del viso (la media dei punti): girando attorno
+    # al viso la nuca viene verso la camera e a 75 gradi la testa esce dal quadro. In altezza il centro del viso:
+    # i capelli ricci salgono quanto il collo scende
+    aim = c + R0[2] * 0.55 * fh
+    d = f * 2.8 * fh / size      # nel quadro stanno 2,8 altezze del viso: capelli, collo e colletto
+    out = []
+    for th in yaws:
+        a = np.radians(th)
+        Ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+        R = Ry @ R0
+        out.append((R, -R @ aim + np.array([0, 0, d]), f))
+    return out
+
+
+def turntable_yaws(seconds=9.0, fps=30, amp=75.0):
+    """Da -amp a +amp e ritorno, rallentando agli estremi."""
+    n = int(seconds * fps)
+    return [-amp * math.cos(2 * math.pi * k / n) for k in range(n)]
+
+
+def write_mp4(path, frames, fps=30):
+    import imageio_ffmpeg
+    h, w = frames[0].shape[:2]
+    wr = imageio_ffmpeg.write_frames(path, (w, h), fps=fps, codec="libx264", pix_fmt_out="yuv420p", quality=8, macro_block_size=8)
+    wr.send(None)
+    for fr in frames:
+        wr.send(np.ascontiguousarray(fr))
+    wr.close()
+
+
+def label(img, text, scale=1.3):
+    out = img.copy()
+    cv2.putText(out, text, (24, 54), cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), 5)
+    cv2.putText(out, text, (24, 54), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 2)
+    return out
+
+
+def media(job):
+    """giro-nuovo.mp4, giro-affiancato.mp4 (sinistra il modello da battere), tavola-pose.jpg in out/media."""
+    from face_pose import estimate
+    J = json.load(open(os.path.join(job, "job.json")))
+    out = os.path.join(job, "out")
+    mdir = os.path.join(out, "media")
+    os.makedirs(mdir, exist_ok=True)
+    new = (G.read_splat(os.path.join(out, "model.splat")), json.load(open(os.path.join(out, "landmarks.json")))["points"])
+    old = None
+    if J.get("old_splat"):
+        old = (G.read_splat(os.path.join(job, J["old_splat"])), json.load(open(os.path.join(job, J["old_landmarks"])))["points"])
+    size, grey = 1080, (0.5, 0.5, 0.5)
+    yaws = turntable_yaws()
+    views = {"nuovo": turntable_views(new[1], yaws, size)}
+    if old:
+        views["predefinito"] = turntable_views(old[1], yaws, size)
+    solo, pair = [], []
+    for k, th in enumerate(yaws):
+        R, t, f = views["nuovo"][k]
+        a, _ = render(new[0], R, t, f, size, size, bg=grey)
+        solo.append(a)
+        if old:
+            R, t, f = views["predefinito"][k]
+            b, _ = render(old[0], R, t, f, size, size, bg=grey)
+            pair.append(np.hstack([label(b, f"predefinito  {th:+.0f}"), label(a, "nuovo")]))
+    write_mp4(os.path.join(mdir, "giro-nuovo.mp4"), solo)
+    if pair:
+        write_mp4(os.path.join(mdir, "giro-affiancato.mp4"), pair)
+    # tavola: fotogramma vero | predefinito | nuovo alla posa stimata dai punti del vero, 1x, senza schiarire
+    ev = json.load(open(os.path.join(out, "eval.json"))) if os.path.exists(os.path.join(out, "eval.json")) else {}
+    paths = [os.path.join(job, "frames", n) for n in J.get("holdout", [])]
+    lms = detect_all(paths)
+    rows = []
+    for p in paths:
+        if lms[p] is None:
+            continue
+        name = os.path.basename(p)
+        real = cv2.cvtColor(cv2.imread(p), cv2.COLOR_BGR2RGB)
+        h, w = real.shape[:2]
+        lm2 = np.array([[x * w, y * h] for x, y, _ in lms[p]])
+        cx, cy = lm2.mean(0)
+        half = int(0.95 * max(np.ptp(lm2[:, 0]), np.ptp(lm2[:, 1])))
+        cy += 0.25 * half  # scende un po': mento e collo
+        x0, y0 = int(max(0, cx - half)), int(max(0, cy - half))
+        x1, y1 = int(min(w, cx + half)), int(min(h, cy + half))
+        panels = [label(real[y0:y1, x0:x1], name.rsplit(".", 1)[0], 1.0)]
+        for key, tag, m in (("vecchio", "predefinito", old), ("nuovo", "nuovo", new)):
+            if m is None:
+                continue
+            o = estimate(lm2.tolist(), m[1], w, h)
+            im, _ = render(m[0], np.array(o["R"]).reshape(3, 3), np.array(o["t"]), o["f_px"], w, h, bg=grey)
+            e = ev.get(name, {}).get(key, {})
+            rr = e.get("render_rms_px")
+            txt = "render -" if rr is None else f"render {rr:.1f} px ({e['render_pct_iod']:.1f}% IPD)"
+            panels.append(label(im[y0:y1, x0:x1], tag, 1.0))
+            panels[-1] = np.vstack([panels[-1], np.full((70, panels[-1].shape[1], 3), 255, np.uint8)])
+            cv2.putText(panels[-1], txt, (16, panels[-1].shape[0] - 22), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
+        panels[0] = np.vstack([panels[0], np.full((70, panels[0].shape[1], 3), 255, np.uint8)])
+        cv2.putText(panels[0], "fotogramma vero (tenuto fuori)", (16, panels[0].shape[0] - 22), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
+        hh = min(x.shape[0] for x in panels)
+        rows.append(np.hstack([x[:hh] for x in panels]))
+    if rows:
+        W = max(r.shape[1] for r in rows)
+        rows = [np.hstack([r, np.full((r.shape[0], W - r.shape[1], 3), 255, np.uint8)]) for r in rows]
+        cv2.imwrite(os.path.join(mdir, "tavola-pose.jpg"), cv2.cvtColor(np.vstack(rows), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
+    log("media:", sorted(os.listdir(mdir)))
+
+
 if __name__ == "__main__":
-    {"run": run, "eval": eval_}[sys.argv[1]](sys.argv[2])
+    {"run": run, "eval": eval_, "media": media}[sys.argv[1]](sys.argv[2])

@@ -134,7 +134,8 @@ def cmd_head3d(a):
     mode = a.mode if a.mode != "auto" else scan_mode(scan)
     extra, shape = expand(a.extra, refs), expand(a.shape_only, refs)
     opts = {"mode": mode, "keep": a.keep, "cut": a.cut, "iters": a.iters, "scale": a.scale, "pose_opt": not a.no_pose_opt,
-            "neck_ratio": a.neck_ratio, "extra": len(extra), "shape": len(shape), "opacity_reg": a.opacity_reg, "max_scale": a.max_scale}
+            "neck_ratio": a.neck_ratio, "extra": len(extra), "shape": len(shape), "opacity_reg": a.opacity_reg, "max_scale": a.max_scale,
+            "strategy": a.strategy, "sh_degree": a.sh_degree, "scale_reg": a.scale_reg, "cap_max": a.cap_max}
     tmp = tempfile.mkdtemp(prefix="head3d-")
     try:
         job = stage(scan, frames, video, a.frames_from_video, holdout, old, opts, os.path.join(tmp, name), extra, shape)
@@ -152,6 +153,8 @@ def cmd_head3d(a):
         sh(["ssh", *SSH, host, f"set PYTHONIOENCODING=utf-8&& {py} {rjob}\\code\\head3d_worker.py run {rjob}"], 3600)
         if holdout:
             sh(["ssh", *SSH, host, f"set PYTHONIOENCODING=utf-8&& {py} {rjob}\\code\\head3d_worker.py eval {rjob}"], 1200)
+        if not a.no_media:
+            sh(["ssh", *SSH, host, f"set PYTHONIOENCODING=utf-8&& {py} {rjob}\\code\\head3d_worker.py media {rjob}"], 1800)
         local = os.path.join(tmp, "out")
         sh(["scp", "-q", "-r", *SSH, f"{host}:head3d/jobs/{name}/out", local], 600)
         result = {"report": json.load(open(os.path.join(local, "report.json")))}
@@ -162,9 +165,10 @@ def cmd_head3d(a):
         for f in ("report.json", "eval.json", "train_preview.jpg", "frontal.png"):
             if os.path.exists(os.path.join(local, f)):
                 shutil.copy(os.path.join(local, f), boards)
-        if os.path.isdir(os.path.join(local, "boards")):
-            for f in os.listdir(os.path.join(local, "boards")):
-                shutil.copy(os.path.join(local, "boards", f), boards)
+        for sub in ("boards", "media"):
+            if os.path.isdir(os.path.join(local, sub)):
+                for f in os.listdir(os.path.join(local, sub)):
+                    shutil.copy(os.path.join(local, sub, f), boards)
         result["boards"] = boards
         if not a.no_install:
             shutil.copy(os.path.join(local, "model.splat"), os.path.join(refs, f"3d-{name}.splat"))
@@ -198,6 +202,11 @@ def add_parser(sub):
     p.add_argument("--opacity-reg", type=float, default=0.01, help="peso che spinge giu' l'opacita' superflua (veli davanti alla pelle)")
     p.add_argument("--max-scale", type=float, default=0.02, help="splat piu' grandi di cosi' (metri) vengono potati")
     p.add_argument("--scale", type=float, default=0.5, help="scala dei fotogrammi per l'addestramento")
+    p.add_argument("--strategy", choices=["default", "mcmc"], default="default", help="densificazione di gsplat (mcmc: meno frammenti)")
+    p.add_argument("--sh-degree", type=int, default=1, help="colore che cambia con la vista (il .splat ne tiene solo la base: col grado 1 i riflessi della fronte finiscono li' e si buttano)")
+    p.add_argument("--scale-reg", type=float, default=0.0, help="spinta verso splat piccoli (in voxel); con mcmc tipico 0,01")
+    p.add_argument("--cap-max", type=int, default=0, help="tetto di splat per mcmc (0 = 3 volte l'inizio, almeno 200 mila)")
+    p.add_argument("--no-media", action="store_true", help="niente video del giro e tavola delle pose")
     p.add_argument("--no-pose-opt", action="store_true")
     p.add_argument("--boards-dir", default="~/.topics/media/head3d")
     p.add_argument("--no-install", action="store_true", help="non scrive nei refs")

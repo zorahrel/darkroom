@@ -103,3 +103,51 @@ def test_frame_kinds_and_neck_clip():
     # dentro il collo; fuori di lato sotto il mento; di lato ma sopra il mento (mascella); sotto il taglio
     assert W.geo_keep(pts, X, cut=0.3, neck_ratio=0.77).tolist() == [True, False, True, False]
     assert W.geo_keep(pts, X, cut=0.3, neck_ratio=None).tolist() == [True, True, True, False]
+
+
+def _face_points():
+    """Punti minimi del viso (metri, camera OpenCV: il viso guarda verso -z)."""
+    P = np.zeros((478, 3))
+    P[33], P[263] = (-0.045, 0, 0), (0.045, 0, 0)
+    P[10], P[152] = (0, -0.09, 0), (0, 0.09, 0)
+    P[1] = (0, 0.01, -0.04)
+    return P
+
+
+def test_turntable_faces_camera_and_turns():
+    P = _face_points()
+    yaws = W.turntable_yaws()
+    assert len(yaws) == 270 and yaws[0] == pytest.approx(-75) and max(yaws) == pytest.approx(75, abs=0.1)
+    (R0, t0, f), (Rl, tl, _), (Rr, tr, _) = W.turntable_views(P, [0, -75, 75], 1080)
+    nose = R0 @ P[1] + t0
+    chin = R0 @ P[152] + t0
+    assert nose[2] < chin[2]                       # di fronte il naso e' piu' vicino alla camera
+    assert 0.3 < chin[2] < 1.5 and chin[1] > 0     # testa a distanza da ritratto, mento sotto il centro
+    xl, xr = (Rl @ P[1] + tl)[0], (Rr @ P[1] + tr)[0]
+    assert xl * xr < 0                             # a -75 e +75 il naso va da parti opposte
+    # il giro e' attorno al centro della testa: ne' la fronte ne' la nuca (20 cm dietro) si avvicinano troppo
+    for X in (P[10], np.array([0, 0, 0.2])):
+        dz = [(R @ X + t)[2] for R, t in ((R0, t0), (Rl, tl), (Rr, tr))]
+        assert max(dz) - min(dz) < 0.09
+
+
+def test_video_drops_blurred_windows(tmp_path):
+    v = str(tmp_path / "v.avi")
+    wr = cv2.VideoWriter(v, cv2.VideoWriter_fourcc(*"MJPG"), 10, (320, 240))
+    rng = np.random.default_rng(0)
+    sharp = (rng.random((240, 320, 3)) * 255).astype(np.uint8)
+    for k in range(8):
+        wr.write(cv2.GaussianBlur(sharp, (0, 0), 12) if k in (2, 3) else sharp)
+    wr.release()
+    names = W.extract_video(v, 4, str(tmp_path))
+    assert names == ["video-0000.jpg", "video-0002.jpg", "video-0003.jpg"]
+
+
+def test_cli_training_options():
+    import argparse
+    ap = argparse.ArgumentParser()
+    head3d.add_parser(ap.add_subparsers(dest="cmd"))
+    a = ap.parse_args(["head3d", "p", "scan-x"])
+    assert (a.strategy, a.sh_degree, a.scale_reg, a.no_media) == ("default", 1, 0.0, False)
+    a = ap.parse_args(["head3d", "p", "scan-x", "--strategy", "mcmc", "--scale-reg", "0.01", "--cap-max", "150000"])
+    assert (a.strategy, a.scale_reg, a.cap_max) == ("mcmc", 0.01, 150000)
