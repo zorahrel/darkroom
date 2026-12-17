@@ -125,6 +125,12 @@ export function listClips(photoId: string): ClipRow[] {
     .all(photoId);
 }
 
+/** Every clip of the project, newest first (the montage editor's library). */
+export function listAllClips(): ClipRow[] {
+  ensure();
+  return db().query<ClipRow, []>("SELECT * FROM clips ORDER BY created_at DESC, id DESC").all();
+}
+
 export function getClip(id: number): ClipRow | null {
   ensure();
   return db().query<ClipRow, [number]>("SELECT * FROM clips WHERE id = ?").get(id) ?? null;
