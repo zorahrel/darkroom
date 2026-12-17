@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { app } from "../server/app.ts";
 import { db } from "../server/db.ts";
-import { findModel, model3dFor, similarity, type FacePoints, type Pt } from "../server/model3d.ts";
+import { findModel, frameOptics, listModels, listScans, model3dFor, nominalPose, similarity, type FacePoints, type Optics, type Pt } from "../server/model3d.ts";
 import { currentProjectId, dirs, refsDir } from "../server/project.ts";
 import { importVersion } from "../server/lab.ts";
 
@@ -17,6 +17,10 @@ afterAll(() => {
   rmSync(join(refsDir(), "3d-prova-landmarks.json"), { force: true });
   rmSync(join(refsDir(), "3d-prova-vecchio-frontale.png"), { force: true });
   rmSync(join(dirs().DATA_DIR, "model3d", PHOTO), { recursive: true, force: true });
+  rmSync(join(refsDir(), "scan-29990101-0000"), { recursive: true, force: true });
+  rmSync(join(refsDir(), "3d-visore-prova.splat"), { force: true });
+  rmSync(join(refsDir(), "3d-visore-prova-landmarks.json"), { force: true });
+  rmSync(join(dirs().DATA_DIR, "model3d", "_frames", "visore-prova"), { recursive: true, force: true });
 });
 
 describe("similarity", () => {
@@ -114,5 +118,48 @@ describe("/api/model3d", () => {
     const r3 = model3dFor(PHOTO, version, { align: true, detect, pose: () => { throw new Error("cv2"); } });
     expect(r3).toMatchObject({ optics: null });
     expect((r3 as { transform?: unknown }).transform).toBeDefined();
+  });
+});
+
+describe("visore 3D a schermo intero", () => {
+  const SCAN = "scan-29990101-0000";
+  const setup = () => {
+    mkdirSync(join(refsDir(), SCAN, "frames"), { recursive: true });
+    writeFileSync(join(refsDir(), SCAN, "frames", "01-frontale.jpg"), "jpg finto");
+    writeFileSync(join(refsDir(), SCAN, "frames", "09-girato-sx-45-su-12.jpg"), "jpg finto");
+    writeFileSync(join(refsDir(), "3d-visore-prova.splat"), "splat finto");
+    writeFileSync(join(refsDir(), "3d-visore-prova-landmarks.json"), JSON.stringify({ points: [], center: [0.1, 0.2, 0.3] }));
+  };
+
+  test("la posa nominale si legge dal nome del fotogramma", () => {
+    expect(nominalPose("09-girato-sx-45-su-12.jpg")).toEqual({ yaw: 45, pitch: 12 });
+    expect(nominalPose("17-girato-dx-45-giu-12.jpg")).toEqual({ yaw: -45, pitch: -12 });
+    expect(nominalPose("01-frontale.jpg")).toEqual({ yaw: 0, pitch: 0 });
+  });
+
+  test("elenca modelli e scansioni, e serve i fotogrammi", async () => {
+    setup();
+    const m = listModels().find((x) => x.name === "visore-prova");
+    expect(m).toMatchObject({ splatUrl: "/refs/3d-visore-prova.splat", center: [0.1, 0.2, 0.3], poseable: true });
+    const s = listScans().find((x) => x.name === SCAN)!;
+    expect(s.frames.map((f) => f.file)).toEqual(["01-frontale.jpg", "09-girato-sx-45-su-12.jpg"]);
+    const r = await app.request(s.frames[0]!.url);
+    expect(r.status).toBe(200);
+    expect(await r.text()).toBe("jpg finto");
+    expect((await app.request(`/api/model3d/frame/${SCAN}/..%2F..%2Fx`)).status).toBe(404);
+    const v = await (await app.request("/api/model3d/viewer")).json();
+    expect(v.models.some((x: { name: string }) => x.name === "visore-prova")).toBe(true);
+  });
+
+  test("la posa di una foto si calcola una volta e poi viene dalla cache", () => {
+    setup();
+    const optics: Optics = { ok: true, reason: null, f35: 24, f_px: 1200, R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0.4], rms_px: 3, w: 1080, h: 1920 };
+    let calls = 0;
+    const pose = () => (calls++, optics);
+    expect(frameOptics("visore-prova", SCAN, "01-frontale.jpg", pose)).toEqual({ optics });
+    expect(frameOptics("visore-prova", SCAN, "01-frontale.jpg", pose)).toEqual({ optics });
+    expect(calls).toBe(1);
+    expect(frameOptics("../x", SCAN, "01-frontale.jpg", pose).error).toBe("modello non valido");
+    expect(frameOptics("visore-prova", SCAN, "manca.jpg", pose).error).toBe("fotogramma non trovato");
   });
 });
