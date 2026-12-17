@@ -216,11 +216,11 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
     console.log(`render del drago: ${renderSec.toFixed(1)} s -> ${out}`);
   }, 1_200_000);
 
-  test("lasts 16.000 s, 384 frames, with audio", () => {
+  test("lasts 16.250 s, 390 frames, with audio", () => {
     const m = videoFrames(out);
-    expect(m.frames).toBe(384);
-    expect(Math.abs(m.duration - 16)).toBeLessThanOrEqual(1 / 24);
-    expect(Math.abs(m.formatDuration - 16)).toBeLessThanOrEqual(1 / 24);
+    expect(m.frames).toBe(390);
+    expect(Math.abs(m.duration - 16.25)).toBeLessThanOrEqual(1 / 24);
+    expect(Math.abs(m.formatDuration - 16.25)).toBeLessThanOrEqual(1 / 24);
     expect(m.hasAudio).toBe(true);
   });
 
@@ -229,13 +229,13 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
     expect(mean(renderFrame(249))).toBeLessThan(200);
   });
 
-  test("frame 256 is attacco: source A at 10.45 + 6/24 (punch-in at 1.025), frame-exact", () => {
+  test("frame 256 is attacco: source A at 10.33 + 6/24 (punch-in at 1.025), frame-exact", () => {
     const A = paths["clip:1"]!;
     const B = paths["clip:2"]!;
     // Same geometry as the render: cover 1088x1920 times the zoom, centre crop.
     const geom = (z: number) => `scale=w=trunc(1088*${z}/2)*2:h=trunc(1920*${z}/2)*2:flags=lanczos,crop=1080:1920`;
     const zoomAt = (k: number) => 1 + 0.15 * Math.max(0, 1 - k / 24 / 0.3);
-    const srcFrame = (k: number) => grey(["-ss", String(10.45 + k / 24), "-i", A], geom(zoomAt(k)));
+    const srcFrame = (k: number) => grey(["-ss", String(10.33 + k / 24), "-i", A], geom(zoomAt(k)));
     // Frame 256 is the 7th of attacco: of the source frames around it, the 7th must be the
     // closest. An off-by-one in the cut or in the seek picks a neighbour instead.
     const f256 = renderFrame(256);
@@ -267,6 +267,23 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
     }
     console.log(`musica: ritardo misurato ${((best.lag / SR) * 1000).toFixed(2)} ms`);
     expect(Math.abs(best.lag / SR)).toBeLessThan(0.005);
+  }, 60_000);
+
+  // Attilio, 17/12: «alla fine non dovrebbe sfumare ma fermarsi» on the bass hit near 16 s.
+  // A fade-out would bring the last 50 ms down to near silence; a hard stop keeps them loud.
+  test("the end is a hard stop on the bass hit, not a fade", async () => {
+    const SR = 11025;
+    const rendered = await decodeMono(out, SR);
+    const rms = (a: number, b: number) => {
+      let s = 0;
+      for (let i = a; i < b; i++) s += rendered[i]! ** 2;
+      return Math.sqrt(s / Math.max(1, b - a));
+    };
+    const end = Math.min(rendered.length, Math.round(16.25 * SR));
+    const tail = rms(end - Math.round(0.08 * SR), end - Math.round(0.03 * SR));
+    const fight = rms(Math.round(11 * SR), Math.round(15 * SR));
+    console.log(`fine: rms ultimi 80-30 ms ${tail.toFixed(3)} contro combattimento ${fight.toFixed(3)}`);
+    expect(tail / fight).toBeGreaterThan(0.5);
   }, 60_000);
 
   test("beats from the song: 150 BPM, drop at 2:46.42, grid on the timeline", async () => {
