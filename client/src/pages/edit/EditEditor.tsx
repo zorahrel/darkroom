@@ -347,6 +347,9 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const [shellH, setShellH] = useState(700);
   const [shellW, setShellW] = useState(1200);
   const [headerH, setHeaderH] = useState(44);
+  /** The status line under the header: its own height, kept out of the monitor's sizing. */
+  const statusBox = useRef<HTMLDivElement>(null);
+  const [statusH, setStatusH] = useState(0);
   /** Bottom padding of the page this editor takes for itself (see measure). */
   const [claim, setClaim] = useState(0);
   useLayoutEffect(() => {
@@ -362,12 +365,14 @@ export default function EditEditor({ initial }: { initial: EditState }) {
       setShellH(Math.max(360, window.innerHeight - el.getBoundingClientRect().top - below));
       setShellW(el.getBoundingClientRect().width);
       if (header.current) setHeaderH(Math.ceil(header.current.getBoundingClientRect().height));
+      setStatusH(statusBox.current ? Math.ceil(statusBox.current.getBoundingClientRect().height) : 0);
     };
     measure();
     window.addEventListener("resize", measure);
     const ro = new ResizeObserver(measure);
     if (shell.current?.parentElement) ro.observe(shell.current.parentElement);
     if (header.current) ro.observe(header.current);
+    if (statusBox.current) ro.observe(statusBox.current);
     return () => { window.removeEventListener("resize", measure); ro.disconnect(); };
   }, []);
 
@@ -383,7 +388,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     return Number.isFinite(v) && v >= MIN_MONITOR ? v : null;
   });
   const H_HANDLE = 6;
-  const bodyH = shellH - headerH;
+  const bodyH = shellH - headerH - statusH;
   const topH = Math.max(170, bodyH - H_HANDLE - hTimeline);
   const timelineLimit = (v: number) => Math.max(MIN_TIMELINE, Math.min(bodyH - H_HANDLE - 170, v));
   // The side column runs the whole height of the editor; its tabs sit in the header row, on
@@ -755,12 +760,6 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         {plan.beats ? ` · ${plan.beats.bpm} BPM` : ""}
       </span>
       {saveBadge}
-      {status && (
-        <span className={`text-[11px] truncate min-w-0 shrink-[2] max-w-[640px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
-              data-testid="edit-status" title={status.text}>
-          {status.error ? "⚠ " : ""}{status.text}
-        </span>
-      )}
       <div className="ml-auto shrink-0 flex items-center gap-1.5">
         <Bott size="s" weight="quiet" active={snap} onClick={() => setSnap((v) => !v)} title="aggancio a beat, marker, bordi e testina  n">
           aggancio {snap ? "sì" : "no"}
@@ -779,6 +778,20 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         </Bott>
       </div>
     </header>
+  );
+
+  // The status gets a line of its own under the header and wraps there: in the header it was
+  // cut to a third of its length. Its height counts for the body only, never for the side
+  // monitor, so a wrap cannot move the monitor and loop back into the header.
+  const statusStrip = (
+    <div ref={statusBox} className="shrink-0">
+      {status && (
+        <div className={`px-3 py-1 text-[11px] leading-snug border-b border-neutral-800 ${status.error ? "text-rose-300" : "text-neutral-300"}`}
+             data-testid="edit-status" role="status">
+          {status.error ? "⚠ " : ""}{status.text}
+        </div>
+      )}
+    </div>
   );
 
   const helpPanel = help && (
@@ -821,6 +834,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
            data-testid="edit-editor" data-layout="side">
         <div className="flex-1 min-w-0 flex flex-col">
           {headerBar}
+          {statusStrip}
           <div className="flex min-h-0" style={{ height: topH }}>
             {libraryPanel}
             <Handle toward="col" value={row.inspector} title="larghezza dell'ispettore (la libreria prende il resto)" testId="handle-inspector"
@@ -845,6 +859,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     <div ref={shell} className="relative flex flex-col text-neutral-200 overflow-hidden" style={{ height: shellH, marginBottom: -claim }}
          data-testid="edit-editor" data-layout="top">
       {headerBar}
+      {statusStrip}
       <div className="flex min-h-0" style={{ height: topH }}>
         {libraryPanel}
         {libraryHandle}
