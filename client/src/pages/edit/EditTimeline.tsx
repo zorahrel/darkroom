@@ -17,12 +17,15 @@ import type { CurveEditing } from "./curve/useCurveEditing";
 import type { Beats } from "./api";
 import {
   DRAG_TYPE, START_LEFT, clientXToTime, maxScrollLeft, rulerLabel, rulerStep, snapEdge, snapMove,
-  timeToPx, timelineContentWidth, videoGaps,
+  followScroll, timelineContentWidth, videoGaps,
   type DragPayload,
 } from "./logic";
 import Filmstrip from "./Filmstrip";
 import EffectMarks, { videoLanes } from "./effects/EffectMarks";
 import type { EffectRef } from "../../../../shared/editEffects";
+import type { MarkRef } from "../../../../shared/editMarks";
+import type { SourceDurations } from "../../../../shared/editPlan";
+import TimelineMarks from "./marks/TimelineMarks";
 
 /**
  * The timeline: `@xzdarcy/react-timeline-editor` draws the rows, the ruler, the playhead
@@ -32,7 +35,7 @@ import type { EffectRef } from "../../../../shared/editEffects";
  * actions it is given, so every render hands it fresh ones built from the plan, and a
  * refused drag (overlap) simply snaps back.
  *
- * Drawn on top, in our own overlay: markers (the drop in orange), the snap guide while
+ * Drawn on top, in our own overlay: the marks (marks/TimelineMarks), the snap guide while
  * dragging, the drop indicator for pieces coming from the library, and the holes of the
  * video in black (what the preview and the render show there).
  *
@@ -91,6 +94,10 @@ type Props = {
   /** The effect picked on the timeline or in the inspector (effects/EffectMarks). */
   effect: EffectRef | null;
   onEffect: (ref: EffectRef) => void;
+  /** The mark picked on the timeline or in the mark bar (marks/). */
+  mark: MarkRef | null;
+  onMark: (ref: MarkRef) => void;
+  sourceDuration: SourceDurations;
 };
 
 export type CurvePoint = { id: string; index: number };
@@ -277,9 +284,9 @@ export default function EditTimeline(p: Props) {
   useEffect(() => {
     ref.current?.setTime(time);
     if (!p.playing) return;
-    const x = timeToPx(time, pps) - scrollLeft;
-    if (x < 0 || x > width - HEAD_W - 40) ref.current?.setScrollLeft(Math.max(0, timeToPx(time, pps) - 80));
-  }, [time, pps, p.playing, scrollLeft, width]);
+    const to = followScroll(time, pps, scrollLeft, width, width - HEAD_W - 40, contentWidth);
+    if (to !== null) ref.current?.setScrollLeft(to);
+  }, [time, pps, p.playing, scrollLeft, width, contentWidth]);
 
   const done = useCallback(() => { setGesture(null); setGen((g) => g + 1); }, []);
 
@@ -544,21 +551,6 @@ export default function EditTimeline(p: Props) {
                  className="absolute bg-black rounded-[3px] border border-neutral-800/80"
                  style={{ left: x(g.start), width: (g.end - g.start) * pps, top: top + 2, height: ROW_H.video! - 4 }} />
           )))}
-          {plan.markers.map((m) => {
-            const isDrop = m.kind === "drop";
-            const left = x(m.t);
-            if (left < -20 || left > width) return null;
-            return (
-              <div key={`${m.t}-${m.label}`} className="absolute top-0" style={{ left, height: H_TIME + H_GAP + rowsHeight }}
-                   data-testid={`marker-${m.kind}`}>
-                <div className={`absolute top-0 bottom-0 -ml-px ${isDrop ? "w-[2px] bg-orange-400/80" : "w-px bg-amber-400/60"}`} />
-                <div className={`absolute top-[1px] ml-1 px-1 rounded-sm text-[9.5px] leading-[13px] whitespace-nowrap ${
-                  isDrop ? "bg-orange-500 text-neutral-950 font-medium" : "bg-amber-400/80 text-neutral-950"}`}>
-                  {m.label}
-                </div>
-              </div>
-            );
-          })}
           {guide !== null && (
             <div className="absolute w-px bg-sky-300" style={{ left: x(guide), top: H_TIME, height: H_GAP + rowsHeight }} />
           )}
@@ -566,6 +558,10 @@ export default function EditTimeline(p: Props) {
             <div className="absolute w-[2px] -ml-px bg-emerald-400" style={{ left: x(drop.t), top: H_TIME, height: H_GAP + rowsHeight }} />
           )}
         </div>
+        <TimelineMarks plan={plan} pps={pps} scrollLeft={scrollLeft} width={width} height={H_TIME + H_GAP + rowsHeight} rulerH={H_TIME}
+                       lanes={videoLanes(rows.map((r) => ({ id: r.id, kind: r.kind, height: ROW_H[r.kind]! })), H_TIME + H_GAP)}
+                       time={time} snap={p.snap} selected={p.mark} sourceDuration={p.sourceDuration} onSelect={p.onMark}
+                       onSeek={p.onSeek} onDraft={p.onDraft} onChange={p.onChange} onError={p.onError} />
         <EffectMarks plan={plan} pps={pps} scrollLeft={scrollLeft} width={width} time={time} snap={p.snap}
                      lanes={videoLanes(rows.map((r) => ({ id: r.id, kind: r.kind, height: ROW_H[r.kind]! })), H_TIME + H_GAP)}
                      selected={p.effect} onSelect={p.onEffect} onDraft={p.onDraft} onChange={p.onChange} />
