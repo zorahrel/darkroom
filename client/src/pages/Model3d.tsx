@@ -275,7 +275,7 @@ export default function Model3dPage() {
             {model.kind === "splat" && effLayout === "overlay" && photoImg && <div className="pointer-events-none absolute inset-0" style={{ opacity: opacity / 100 }}>{photoImg}</div>}
             {limitShown && (
               <p data-testid="model3d-limit" role="status" className="pointer-events-none absolute inset-x-0 bottom-3 mx-auto w-fit max-w-[90%] rounded bg-amber-500/90 px-3 py-1.5 text-center text-xs font-medium text-neutral-950">
-                Oltre qui le tue foto non arrivano: il modello inventa
+                {model.kind === "image-grid" ? "Qui finiscono le tue foto" : "Oltre qui le tue foto non arrivano: il modello inventa"}
               </p>
             )}
             {comparing && <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-neutral-200">{effLayout === "overlay" ? "modello + foto" : "modello"}</span>}

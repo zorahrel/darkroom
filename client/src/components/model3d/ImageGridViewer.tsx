@@ -25,8 +25,11 @@ export default function ImageGridViewer({
 }) {
   const angles = useMemo(() => forcedView ?? view ?? { yaw: 0, pitch: 0 }, [forcedView?.yaw, forcedView?.pitch, view?.yaw, view?.pitch]);
   const [drag, setDrag] = useState<Angles>(angles);
-  const [lowReady, setLowReady] = useState(false);
-  const [fullReady, setFullReady] = useState(false);
+  // Pronto = l'URL che ha finito di caricare e' quello della vista corrente. Un booleano azzerato in un effetto
+  // perdeva la gara con le immagini gia' in cache (precaricate): il load arrivava prima dell'azzeramento e la
+  // piena non veniva piu' montata, il visore restava sulla bassa risoluzione.
+  const [loadedLow, setLoadedLow] = useState("");
+  const [loadedFull, setLoadedFull] = useState("");
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const lastTap = useRef(0);
   const root = useRef<HTMLDivElement>(null);
@@ -45,10 +48,9 @@ export default function ImageGridViewer({
   const key = `y${yaw}_p${pitch}`;
   const lowUrl = grid?.lowUrl ? pq(template(grid.lowUrl, yaw, pitch)) : "";
   const fullUrl = grid?.viewsUrl ? pq(template(grid.viewsUrl, yaw, pitch)) : "";
+  const fullReady = !!fullUrl && loadedFull === fullUrl;
 
   useEffect(() => {
-    setLowReady(false);
-    setFullReady(false);
     if (!grid?.lowUrl || !grid.viewsUrl || !grid.yaw || !grid.pitch) return;
     const nearby: Angles[] = [];
     for (const [dy, dp] of [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, 1]] as const) {
@@ -106,8 +108,11 @@ export default function ImageGridViewer({
       onPointerUp={(ev) => pointers.current.delete(ev.pointerId)}
       onPointerCancel={(ev) => pointers.current.delete(ev.pointerId)}
     >
-      <img src={lowUrl} alt="" draggable={false} onLoad={() => setLowReady(true)} className="pointer-events-none absolute inset-0 h-full w-full select-none object-fill" />
-      {lowReady && <img src={fullUrl} alt="" draggable={false} onLoad={() => { setFullReady(true); onReady(); }} className="pointer-events-none absolute inset-0 h-full w-full select-none object-fill" />}
+      <img src={lowUrl} alt="" draggable={false} data-testid="model3d-grid-low" onLoad={() => setLoadedLow(lowUrl)} className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain" style={{ opacity: fullReady ? 0 : 1 }} />
+      <img src={fullUrl} alt="" draggable={false} data-testid="model3d-grid-full" data-loaded={fullReady ? "1" : "0"}
+        ref={(el) => { if (el?.complete && el.naturalWidth > 0 && loadedFull !== fullUrl) setLoadedFull(fullUrl); }}
+        onLoad={() => { setLoadedFull(fullUrl); onReady(); }}
+        className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain" style={{ opacity: fullReady ? 1 : 0 }} />
       {overlay && fullReady && (() => {
         const t = overlay.transform;
         return <img
