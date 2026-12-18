@@ -427,11 +427,13 @@ export function Choose<T extends string>({
 /** A text field without the system's shell. `onEnter`/`onEsc` are the two
  *  keys that matter in an editor. */
 export function Field({
-  value, onChange, placeholder, onEnter, onEsc, autoFocus, size = "s", className = "",
+  value, onChange, placeholder, onEnter, onEsc, autoFocus, size = "s", className = "", label,
 }: {
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
+  /** Accessible name, when no visible label sits next to the field. */
+  label?: string;
   onEnter?: () => void;
   onEsc?: () => void;
   autoFocus?: boolean;
@@ -443,6 +445,7 @@ export function Field({
     <input
       autoFocus={autoFocus}
       value={value}
+      aria-label={label}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
       onKeyDown={(e) => {
@@ -515,10 +518,11 @@ export function NumberField({
                    tabular-nums outline-none"
       />
       <div className="flex flex-col border-l border-neutral-800">
-        <button type="button" onClick={() => onChange(clamp(value + step))}
-                className="px-1 text-[7px] leading-[9px] text-neutral-400 hover:text-neutral-100">▲</button>
-        <button type="button" onClick={() => onChange(clamp(value - step))}
-                className="px-1 text-[7px] leading-[9px] text-neutral-400 hover:text-neutral-100">▼</button>
+        {/* 16×12 each: the 15×9 arrows were a target nobody hit on the first try. */}
+        <button type="button" aria-label="aumenta" onClick={() => onChange(clamp(value + step))}
+                className="w-4 h-3 grid place-items-center text-[7px] leading-none text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800">▲</button>
+        <button type="button" aria-label="diminuisci" onClick={() => onChange(clamp(value - step))}
+                className="w-4 h-3 grid place-items-center text-[7px] leading-none text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800">▼</button>
       </div>
     </div>
   );

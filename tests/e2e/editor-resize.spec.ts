@@ -1,7 +1,7 @@
 /**
- * E2E of the montage editor's handles on "drago" (a 9:16 plan): dragged with the real
- * mouse, they must make the program player bigger, keep the size across a reload, and
- * go back to the default on a double click. The player is measured as the picture you
+ * E2E of the montage editor's handles on "drago" (a 9:16 plan): the vertical player opens
+ * filling the column's height (tabs in the header row, no empty band), the handle makes it
+ * smaller for a wider library, the size survives a reload, and a double click goes back. The player is measured as the picture you
  * see: the canvas is object-contain, so its box is fitted to the plan's aspect.
  *
  * Nothing is saved: a resize is not an edit, and every PUT/POST to /api/edit is answered
@@ -163,7 +163,7 @@ const close = (a: number, b: number, tol = 2) => expect(Math.abs(a - b), `${a} v
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 1728, height: 1000 }]) {
   const record = viewport.width === 1440;
-  test(`video verticale ${viewport.width}×${viewport.height}: la maniglia del monitor ingrandisce il player`, async ({ browser }) => {
+  test(`video verticale ${viewport.width}×${viewport.height}: il player riempie l'altezza, la maniglia lo restringe e torna`, async ({ browser }) => {
     test.setTimeout(240_000);
     const o = await open(browser, viewport, { record });
     const { page } = o;
@@ -171,17 +171,27 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1728, height: 100
     await grip(page, "handle-monitor", "col-resize");
 
     const before = await picture(page);
+    // Opens filling the height: from under the tab bar (the header's line) to the transport.
+    const header = (await page.locator('[data-testid="edit-editor"] header').first().boundingBox())!;
+    const tabs = (await page.getByTestId("monitor-tabs-bar").boundingBox())!;
+    close(tabs.y + tabs.height, header.y + header.height, 1);
+    const canvas0 = (await page.getByTestId("edit-preview-canvas").boundingBox())!;
+    expect(canvas0.y - (tabs.y + tabs.height), "niente fascia vuota sopra il player").toBeLessThanOrEqual(12);
+    const transport0 = (await page.getByTestId("program-transport").boundingBox())!;
+    expect(viewport.height - (transport0.y + transport0.height), "il player arriva in fondo").toBeLessThanOrEqual(24);
     const gesture = o.clock() - 1;
     if (record) {
       mkdirSync(MEDIA, { recursive: true });
       await page.screenshot({ path: join(MEDIA, "player-prima.png") });
     }
-    // Towards the left: the column on the right edge gets wider.
-    await drag(page, "handle-monitor", -400, 0, 24);
+    // Towards the left it is already as tall as it can be: nothing breaks, nothing moves.
+    await drag(page, "handle-monitor", -200, 0, 12);
+    close((await picture(page)).height, before.height);
+    // Towards the right: a narrower column, a smaller player, a wider library.
+    await drag(page, "handle-monitor", 200, 0, 24);
     const after = await picture(page);
     console.log(`${viewport.width}×${viewport.height} monitor: ${before.width.toFixed(0)}×${before.height.toFixed(0)} → ${after.width.toFixed(0)}×${after.height.toFixed(0)}`);
-    expect(after.height / before.height, "il player deve crescere di almeno il 30%").toBeGreaterThanOrEqual(1.3);
-    expect(after.width / before.width).toBeGreaterThanOrEqual(1.3);
+    expect(after.height / before.height, "la maniglia restringe il player").toBeLessThanOrEqual(0.85);
     // The picture stays inside the window.
     const box = (await page.getByTestId("edit-preview-canvas").boundingBox())!;
     expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
@@ -253,13 +263,13 @@ test("video verticale 1440×900: la cronologia aperta copre esattamente lo slot 
   await page.waitForTimeout(300);
   const box = async (sel: string) => (await page.locator(sel).first().boundingBox())!;
   const p = await box('[data-testid="history-panel"]');
-  // The library's slot: the <aside> left of the library handle, under the header, above the timeline divider.
-  const lib = await page.getByTestId("handle-library").evaluate((h) => {
+  // The library's slot: the <aside> left of the inspector handle, under the header, above the timeline divider.
+  const lib = await page.getByTestId("handle-inspector").evaluate((h) => {
     const r = h.previousElementSibling!.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height };
   });
   const header = await box('[data-testid="edit-editor"] header');
-  const inspector = await page.getByTestId("handle-library").evaluate((h) => h.nextElementSibling!.getBoundingClientRect().x);
+  const inspector = await page.getByTestId("handle-inspector").evaluate((h) => h.nextElementSibling!.getBoundingClientRect().x);
   const divider = await box('[data-testid="handle-timeline"]');
   console.log(`cronologia ${p.x}/${p.y} ${p.width}×${p.height} · libreria ${lib.x}/${lib.y} ${lib.width}×${lib.height} · header fino a ${header.y + header.height} · divisorio da ${divider.y}`);
   close(p.x, lib.x, 1);

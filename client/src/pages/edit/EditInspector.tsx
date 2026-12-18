@@ -6,6 +6,7 @@ import {
 } from "../../../../shared/editPlan";
 import { setSourceWindow, srcFrame } from "./logic";
 import SpeedSection from "./SpeedSection";
+import Row from "./InspectorRow";
 import type { CurvePanelCtx } from "./curve/CurvePanel";
 import { timecode } from "../video/time";
 
@@ -18,14 +19,6 @@ import { timecode } from "../video/time";
 
 type Apply = (plan: EditPlan, what: string) => void;
 
-function Row({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
-  return (
-    <div className="flex items-center gap-2 py-1 text-[11px]" title={hint}>
-      <span className="w-24 shrink-0 text-neutral-400">{label}</span>
-      <div className="flex items-center gap-1.5 flex-wrap min-w-0">{children}</div>
-    </div>
-  );
-}
 
 export default function EditInspector({ plan, item, sources, apply, onError, onDelete, curve }: {
   plan: EditPlan;
@@ -79,7 +72,6 @@ export default function EditInspector({ plan, item, sources, apply, onError, onD
   }
 
   const srcDur = sources[sourceKey(item.source)]?.duration;
-  const name = item.label ?? item.id;
   const run = (what: string, f: () => EditPlan) => {
     try {
       apply(f(), what);
@@ -91,21 +83,19 @@ export default function EditInspector({ plan, item, sources, apply, onError, onD
 
   return (
     <div className="p-3 text-[11px]" data-testid="edit-inspector">
-      <div className="flex items-baseline gap-2 mb-1">
-        <span className="text-[12px] text-neutral-100 truncate">{name}</span>
-        <span className="text-[10px] text-neutral-400 tabular-nums">
+      {/* The piece's name is its title and its field at once: one row, not two. */}
+      <div className="flex items-center gap-2">
+        <Field value={label} onChange={setLabel} size="m" placeholder={item.id} label="nome del pezzo (Invio per rinominare)"
+               className="flex-1 min-w-0 !py-1 !border-transparent hover:!border-neutral-700 focus:!border-neutral-300 !bg-transparent"
+               onEnter={() => run("rinominato", () => updateItem(plan, item.id, { label: label.trim() || undefined }))} />
+        <span className="shrink-0 text-[10px] text-neutral-400 tabular-nums">
           {typeof item.source === "number" ? `clip ${item.source}` : String(item.source).split("/").pop()}
         </span>
-        <Bott size="s" weight="quiet" className="ml-auto" onClick={onDelete} title="elimina e chiudi il buco  ⌫">elimina</Bott>
+        <Bott size="s" weight="quiet" onClick={onDelete} title="elimina e chiudi il buco  ⌫">elimina</Bott>
       </div>
-      <div className="text-[10px] text-neutral-400 tabular-nums mb-2">
+      <div className="px-2 pb-1.5 text-[10px] text-neutral-400 tabular-nums" data-testid="inspector-timecode">
         {timecode(itemStartFrame(item, fps) / fps, fps)} → {timecode(itemEndFrame(item, fps) / fps, fps)} · {itemFrames(item, fps)} fotogrammi
       </div>
-
-      <Row label="nome">
-        <Field value={label} onChange={setLabel} className="w-40"
-               onEnter={() => run("rinominato", () => updateItem(plan, item.id, { label: label.trim() || undefined }))} />
-      </Row>
 
       <SpeedSection plan={plan} item={item} isVideo={isVideo} run={run} srcDur={srcDur} curve={curve} />
 
@@ -118,7 +108,7 @@ export default function EditInspector({ plan, item, sources, apply, onError, onD
         <NumberField value={srcFrame(item.out, fps)} min={1} max={100000} step={1} width={66}
                      onChange={(f) => run("uscita", () => setSourceWindow(plan, item.id, item.in, f / fps, srcDur))} />
         <span className="tabular-nums text-neutral-400">{timecode(item.out, fps)}</span>
-        {srcDur !== undefined && <span className="text-neutral-500 tabular-nums">/ {timecode(srcDur, fps)}</span>}
+        {srcDur !== undefined && <span className="text-neutral-400 tabular-nums">/ {timecode(srcDur, fps)}</span>}
       </Row>
 
       {!isVideo && (

@@ -86,7 +86,7 @@ export default function EffectsPanel({ plan, item, time, selected, onSelect, onS
     <div className="px-3 pb-3 text-[11px]" data-testid="fx-panel">
       <div className="flex items-baseline gap-2 pt-2 border-t border-neutral-900">
         <span className="text-[12px] text-neutral-200">Effetti</span>
-        <span className="text-[10px] text-neutral-500 tabular-nums">{marks.length || "nessuno"}</span>
+        <span className="text-[10px] text-neutral-400 tabular-nums">{marks.length || "nessuno"}</span>
       </div>
 
       <div className="flex items-center gap-1 flex-wrap py-1.5"
@@ -98,7 +98,7 @@ export default function EffectsPanel({ plan, item, time, selected, onSelect, onS
       </div>
 
       {!marks.length && (
-        <p className="text-[10.5px] text-neutral-500 leading-snug pb-1">
+        <p className="text-[10.5px] text-neutral-400 leading-snug pb-1">
           Porta la testina dove vuoi il colpo e aggiungi un flash o uno zoom: sulla timeline compare un rombo che puoi trascinare.
         </p>
       )}
@@ -163,7 +163,7 @@ function Row({ mark, item, plan, s0, on, onSelect, onSeek, run }: {
         <button className="px-1 text-[10.5px] text-neutral-400 hover:text-neutral-100" data-testid="fx-goto"
                 title="porta la testina qui"
                 onClick={(e) => { e.stopPropagation(); onSelect(ref); onSeek(f / fps); }}>vai qui</button>
-        <button className="px-1 text-[12px] leading-none text-neutral-500 hover:text-rose-300" data-testid="fx-remove"
+        <button className="min-w-5 h-5 grid place-items-center rounded-sm text-[13px] leading-none text-neutral-400 hover:text-rose-300 hover:bg-neutral-900" data-testid="fx-remove"
                 title="toglie l'effetto  canc" aria-label={`togli ${mark.name}`}
                 onClick={(e) => { e.stopPropagation(); run(`eliminato ${mark.name} da «${name}»`, () => removeEffect(plan, ref)); onSelect(null); }}>×</button>
       </div>

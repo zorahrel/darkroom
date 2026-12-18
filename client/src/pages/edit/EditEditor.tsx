@@ -21,7 +21,9 @@ import SourceMonitor, { type SourceApi } from "./SourceMonitor";
 import { EditPreview } from "./preview/EditPreview";
 import Handle from "../video/Handle";
 import { timecode } from "../video/time";
-import { clampSize, monitorPlacement, sideMonitorDefault, sideMonitorMax, sidePicture, MIN_MONITOR } from "../video/layout";
+import {
+  clampSize, monitorPlacement, sideMonitorMax, sidePicture, sideRow, INSPECTOR_DEFAULT, INSPECTOR_MAX, INSPECTOR_MIN, MIN_MONITOR,
+} from "../video/layout";
 import {
   KEY_HELP, addFromLibrary, applyCommand, fitPps, keyCommand, shuttle, transportTime, trackEnd,
   type Command, type DragPayload,
@@ -40,14 +42,16 @@ import {
 const KEY_LEFT = "darkroom.edit.libraryWidth";
 const KEY_RIGHT = "darkroom.edit.inspectorWidth";
 const KEY_MONITOR = "darkroom.edit.side.monitorWidth";
+const KEY_SIDE_INSPECTOR = "darkroom.edit.side.inspectorWidth";
 const KEY_HEIGHT = "darkroom.edit.timelineHeight";
 const DEFAULT_LEFT = 230;
 const DEFAULT_RIGHT = 320;
 const DEFAULT_TIMELINE = 250;
 /** The timeline is never shorter than this: ruler and the video track stay readable. */
 const MIN_TIMELINE = 150;
-/** Height under and over the picture in the side column: monitor tabs and transport bar. */
-const SIDE_CONTROLS = 60;
+/** Height of the transport bar under the picture in the side column (the tabs sit in the
+ *  header row, so they are counted by the measured header height). */
+const SIDE_TRANSPORT = 34;
 const SAVE_DEBOUNCE = 400;
 /** How often the open editor checks whether the plan changed elsewhere. */
 const LIVE_POLL = 1000;
@@ -373,6 +377,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const [hTimeline, setHTimeline] = useState(() => read(KEY_HEIGHT, DEFAULT_TIMELINE, MIN_TIMELINE));
   const [wLeft, setWLeft] = useState(() => read(KEY_LEFT, DEFAULT_LEFT, 160));
   const [wRight, setWRight] = useState(() => read(KEY_RIGHT, DEFAULT_RIGHT, 240));
+  const [wSideInspector, setWSideInspector] = useState(() => read(KEY_SIDE_INSPECTOR, INSPECTOR_DEFAULT, INSPECTOR_MIN));
   const [wMonitor, setWMonitor] = useState<number | null>(() => {
     const v = Number(localStorage.getItem(KEY_MONITOR));
     return Number.isFinite(v) && v >= MIN_MONITOR ? v : null;
@@ -381,16 +386,22 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const bodyH = shellH - headerH;
   const topH = Math.max(170, bodyH - H_HANDLE - hTimeline);
   const timelineLimit = (v: number) => Math.max(MIN_TIMELINE, Math.min(bodyH - H_HANDLE - 170, v));
-  // The side column runs the whole height of the editor, header row included: a vertical
-  // picture is bound by the height, so every row it shares is a smaller player.
-  const monitorMax = sideMonitorMax(shellH, shellW, aspect, SIDE_CONTROLS);
-  const monitorW = clampSize(wMonitor ?? sideMonitorDefault(monitorMax), MIN_MONITOR, monitorMax);
-  const picture = sidePicture(monitorW, shellH, aspect, SIDE_CONTROLS);
+  // The side column runs the whole height of the editor; its tabs sit in the header row, on
+  // the same line, and the picture starts right under them. A vertical picture is bound by
+  // the height, so the column opens where the picture fills it: the width the inspector's
+  // ceiling frees is worth something only to a taller player. The handle makes it narrower
+  // (for a wider library), the size is remembered and a double click comes back here.
+  const sideControls = headerH + SIDE_TRANSPORT;
+  const monitorMax = sideMonitorMax(shellH, shellW, aspect, sideControls);
+  const monitorW = clampSize(wMonitor ?? monitorMax, MIN_MONITOR, monitorMax);
+  const picture = sidePicture(monitorW, shellH, aspect, sideControls);
   const store = (k: string) => (v: number) => localStorage.setItem(k, String(Math.round(v)));
   const reset = (k: string, set: () => void) => () => { localStorage.removeItem(k); set(); };
 
   // Timeline width (for "fit"): everything left of the side monitor.
   const timelineW = narrow ? shellW : side ? shellW - monitorW - 5 : shellW;
+  // Side layout: the inspector at its own width (with a ceiling), the library the rest.
+  const row = sideRow(timelineW, wSideInspector);
   // "Fit" follows the committed plan, not the draft: the zoom must not breathe under the
   // hand while a curve point is dragged and the piece stretches.
   const fit = fitPps(planDuration(plan), timelineW - 58);
@@ -542,7 +553,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   });
   // The panel sits exactly on the library's slot: while it is open the slot widens to
   // the panel, so nothing else (inspector, monitor) is covered or cut.
-  const leftW = historyOpen && !narrow ? Math.max(wLeft, 320) : wLeft;
+  const libraryW = side ? row.library : wLeft;
+  const leftW = historyOpen && !narrow ? Math.max(libraryW, 320) : libraryW;
   const historyPanel = historyOpen && (
     <HistoryPanel line={history.line} dropped={droppedList} top={headerH} onJump={jump}
                   height={narrow ? undefined : topH} width={narrow ? Math.min(360, shellW) : leftW}
@@ -580,7 +592,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     </aside>
   );
   const inspectorPanel = (
-    <aside className={`${side || narrow ? "flex-1" : "shrink-0"} min-w-0 overflow-y-auto`} style={side || narrow ? undefined : { width: wRight }}>
+    <aside className={`${narrow ? "flex-1" : "shrink-0"} min-w-0 overflow-y-auto`}
+           style={narrow ? undefined : { width: side ? row.inspector : wRight }} data-testid="edit-inspector-panel">
       <EditInspector plan={view} item={selected} sources={sources} apply={applyMerged} onError={(m) => say(m, true)}
                      curve={{ edit: curveEdit, time, onSeek: (t) => { setRate(0); setTime(t); }, point: curvePoint, setPoint: setCurvePoint }}
                      onDelete={() => { if (selected) { apply(rippleDelete(plan, selected.id), "eliminato, buco chiuso"); setSelectedId(null); } }} />
@@ -607,7 +620,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   );
 
   const monitorSwitch = (
-    <div className="w-full flex items-center gap-1 mb-1.5 text-[10.5px]" role="tablist" aria-label="monitor">
+    <div className={`w-full flex items-center gap-1 text-[10.5px] ${side ? "" : "mb-1.5"}`} role="tablist" aria-label="monitor">
       <button role="tab" aria-selected={monitor === "program"} onClick={() => setMonitor("program")}
               className={`px-2 py-0.5 rounded-sm border ${monitor === "program" ? "border-orange-500/70 text-orange-200 bg-orange-950/30" : "border-neutral-800 text-neutral-400 hover:text-neutral-100"}`}>
         ● programma
@@ -621,11 +634,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     </div>
   );
 
-  const monitorPanel = (
-    <main className={`${side || narrow ? "shrink-0" : "flex-1 min-w-0"} flex flex-col items-center justify-center px-2 py-1.5 min-h-0`}
-          style={side ? { width: monitorW } : narrow ? { height: Math.min(560, shellW / aspect + 110) } : undefined}
-          data-testid="edit-monitor" data-monitor={monitor}>
-      {monitorSwitch}
+  const monitorBody = (
+    <>
       {monitor === "source" && sourceClip ? (
         <SourceMonitor clip={sourceClip} fps={fps} marks={marks} setMarks={setMarks} onInsert={insertFromSource} api={sourceApi}
                        aspect={sourceClip.width && sourceClip.height ? `${sourceClip.width} / ${sourceClip.height}` : "9 / 16"} />
@@ -642,6 +652,24 @@ export default function EditEditor({ initial }: { initial: EditState }) {
           {transport}
         </>
       )}
+    </>
+  );
+  // Side: the tabs in a bar exactly as tall as the header, so its bottom line runs on
+  // across the column; the picture starts right under it, no empty band above.
+  const monitorPanel = side ? (
+    <main className="shrink-0 flex flex-col min-h-0" style={{ width: monitorW }} data-testid="edit-monitor" data-monitor={monitor}>
+      <div className="shrink-0 flex items-center px-2 border-b border-neutral-800" style={{ height: headerH }}
+           data-testid="monitor-tabs-bar">
+        {monitorSwitch}
+      </div>
+      <div className="flex-1 min-h-0 flex flex-col items-center px-2 py-1.5">{monitorBody}</div>
+    </main>
+  ) : (
+    <main className={`${narrow ? "shrink-0" : "flex-1 min-w-0"} flex flex-col items-center justify-center px-2 py-1.5 min-h-0`}
+          style={narrow ? { height: Math.min(560, shellW / aspect + 110) } : undefined}
+          data-testid="edit-monitor" data-monitor={monitor}>
+      {monitorSwitch}
+      {monitorBody}
     </main>
   );
 
@@ -792,7 +820,9 @@ export default function EditEditor({ initial }: { initial: EditState }) {
           {headerBar}
           <div className="flex min-h-0" style={{ height: topH }}>
             {libraryPanel}
-            {libraryHandle}
+            <Handle toward="col" value={row.inspector} title="larghezza dell'ispettore (la libreria prende il resto)" testId="handle-inspector"
+                    compute={(v0, d) => clampSize(v0 - d, INSPECTOR_MIN, INSPECTOR_MAX)} onChange={setWSideInspector}
+                    onEnd={store(KEY_SIDE_INSPECTOR)} onReset={reset(KEY_SIDE_INSPECTOR, () => setWSideInspector(INSPECTOR_DEFAULT))} />
             {inspectorPanel}
           </div>
           {rowHandle}

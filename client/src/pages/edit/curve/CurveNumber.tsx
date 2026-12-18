@@ -35,6 +35,8 @@ export default function CurveNumber({ value, onCommit, step, digits = 2, disable
     <input
       type="text" inputMode="decimal" aria-label={label} title={title} data-testid={testId}
       disabled={disabled || value === null} value={text}
+      // No point picked: a dash, not an empty box that looks broken.
+      placeholder={value === null ? "—" : undefined}
       onFocus={(e) => { setEditing(true); e.currentTarget.select(); }}
       onChange={(e) => setText(e.target.value)}
       onBlur={commit}
@@ -54,7 +56,7 @@ export default function CurveNumber({ value, onCommit, step, digits = 2, disable
       }}
       style={{ width }}
       className="rounded-sm border border-neutral-700 bg-neutral-950 px-1.5 py-0.5 text-[11px] text-neutral-100 tabular-nums
-                 outline-none focus:border-[#e8974a] disabled:opacity-40 disabled:cursor-not-allowed"
+                 outline-none focus:border-[#e8974a] placeholder:text-neutral-400 disabled:opacity-60 disabled:cursor-not-allowed"
     />
   );
 }

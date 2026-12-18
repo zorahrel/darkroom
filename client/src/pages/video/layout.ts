@@ -45,23 +45,28 @@ export function sideMonitorMax(columnHeight: number, shellWidth: number, aspect:
 }
 
 /**
- * Share of the largest picture the side column opens at. Opening AT the largest
- * (the montage editor did, twice) leaves the handle nothing to give: a vertical
- * picture is bound by the height, so dragging the column wider changed nothing
- * and the player looked stuck. Three quarters leaves a third more to drag to.
- */
-export const SIDE_DEFAULT_SHARE = 0.75;
-
-/** The column width the side monitor opens at (and a double click returns to). */
-export function sideMonitorDefault(max: number): number {
-  return clampSize(SIDE_PAD_X + (max - SIDE_PAD_X) * SIDE_DEFAULT_SHARE, MIN_MONITOR, max);
-}
-
-/**
  * The picture's box inside a side column `width` wide and `height` tall: as wide
  * as the column allows, never taller than what is left under the controls.
  */
 export function sidePicture(width: number, height: number, aspect: number, reserve: number = SIDE_RESERVE) {
   const h = Math.max(0, Math.min(height - SIDE_PAD_Y - reserve, (width - SIDE_PAD_X) / aspect));
   return { width: Math.round(h * aspect), height: Math.round(h) };
+}
+
+/**
+ * The side layout's top row: library and inspector share what the monitor column leaves.
+ * The inspector has a ceiling: wider than this its rows and the speed graph stretch into
+ * a 5:1 strip with empty cells (849 px at 1440×900, the audit of 19/12), and no editor
+ * (Resolve, CapCut, Kdenlive) gives it the screen. The library takes the rest and lays
+ * its clips out in columns.
+ */
+export const INSPECTOR_MIN = 340;
+export const INSPECTOR_MAX = 480;
+export const INSPECTOR_DEFAULT = 456;
+export const LIBRARY_MIN = 160;
+
+export function sideRow(rest: number, inspector: number, handle = 5) {
+  const room = Math.max(0, rest - handle);
+  const insp = Math.min(clampSize(inspector, INSPECTOR_MIN, INSPECTOR_MAX), Math.max(INSPECTOR_MIN, room - LIBRARY_MIN));
+  return { inspector: insp, library: Math.max(LIBRARY_MIN, room - insp) };
 }

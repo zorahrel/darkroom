@@ -489,7 +489,7 @@ export default function EditTimeline(p: Props) {
     <div className="flex h-full min-h-0 bg-[#121314]" data-testid="edit-timeline">
       {/* track heads */}
       <div className="shrink-0 border-r border-neutral-900 text-[10px] text-neutral-400" style={{ width: HEAD_W }}>
-        <div style={{ height: H_TIME + H_GAP }} className="flex items-end px-1.5 pb-1 tabular-nums text-neutral-500">
+        <div style={{ height: H_TIME + H_GAP }} className="flex items-end px-1.5 pb-1 tabular-nums text-neutral-400">
           {p.snap ? "aggancio" : "libero"}
         </div>
         {rows.map((r) => (

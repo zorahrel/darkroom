@@ -178,7 +178,8 @@ test.describe.serial("annulla e cronologia del montaggio", () => {
     await expect(panel).toBeVisible();
     const labels = panel.getByTestId("history-label");
     await expect(labels).toHaveCount(6);
-    const text = (await labels.allTextContents()).join(" | ");
+    // The full label lives in data-label: the row shows what changed first and the piece apart.
+    const text = (await labels.evaluateAll((els) => els.map((e) => e.getAttribute("data-label") ?? ""))).join(" | ");
     for (const w of ["piano di partenza", "curva di «volo»", "tagliato alla testina", "aggiunto fade in", "spostato", "velocità 2"]) {
       expect(text, `la cronologia nomina «${w}»`).toContain(w);
     }

@@ -23,6 +23,8 @@ export function clipPayload(c: LibraryClip, marks: Marks): DragPayload {
   return { kind: "clip", id: c.id, in: m.in, out: m.out, duration: c.duration ?? 0, label: note && note.length <= 28 ? note : `clip ${c.id}` };
 }
 
+const GRID = "grid grid-cols-[repeat(auto-fill,minmax(210px,1fr))]";
+
 function Poster({ id }: { id: number }) {
   const src = useFrame(mediaUrl(id), 0.5);
   return src
@@ -57,7 +59,9 @@ export default function EditLibrary({ library, plan, marks, openClip, sourceId }
                placeholder={`cerca fra ${library.clips.length} clip…`} className="w-full text-[11px]" />
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto">
-        <div className="px-2 pt-1.5 pb-0.5 text-[10px] uppercase tracking-wide text-neutral-500">clip</div>
+        <div className="px-2 pt-1.5 pb-0.5 text-[10px] uppercase tracking-wide text-neutral-400">clip</div>
+        {/* One column when narrow; side by side when the library has the room (vertical video). */}
+        <div className={GRID}>
         {clips.map((c) => {
           const n = used.get(String(c.id)) ?? 0;
           const m = marks[c.id];
@@ -84,7 +88,7 @@ export default function EditLibrary({ library, plan, marks, openClip, sourceId }
                 {c.note && <div className="text-[9.5px] text-neutral-400 leading-snug line-clamp-2">{c.note}</div>}
                 <div className="mt-0.5 flex gap-1.5 text-[9px] tabular-nums">
                   {n > 0 && <span className="text-orange-300/90">nel montaggio ×{n}</span>}
-                  {c.width && c.height && <span className="text-neutral-500">{c.width}×{c.height}</span>}
+                  {c.width && c.height && <span className="text-neutral-400">{c.width}×{c.height}</span>}
                   {m && (m.in !== undefined || m.out !== undefined) && (
                     <span className="text-sky-300">
                       I {m.in !== undefined ? timecode(m.in) : "—"} · O {m.out !== undefined ? timecode(m.out) : "—"}
@@ -95,9 +99,11 @@ export default function EditLibrary({ library, plan, marks, openClip, sourceId }
             </div>
           );
         })}
+        </div>
         {!clips.length && <div className="p-3 text-center text-[11px] text-neutral-400">nessuna clip{needle ? " con questa ricerca" : " nel progetto"}</div>}
 
-        <div className="px-2 pt-2.5 pb-0.5 text-[10px] uppercase tracking-wide text-neutral-500">audio</div>
+        <div className="px-2 pt-2.5 pb-0.5 text-[10px] uppercase tracking-wide text-neutral-400">audio</div>
+        <div className={GRID}>
         {audio.map((a) => {
           const n = used.get(a.source) ?? 0;
           return (
@@ -116,6 +122,7 @@ export default function EditLibrary({ library, plan, marks, openClip, sourceId }
             </div>
           );
         })}
+        </div>
         {!audio.length && <div className="p-3 text-center text-[11px] text-neutral-400">nessun file in audio/</div>}
       </div>
       <div className="shrink-0 px-2 py-1 border-t border-neutral-900 text-[9.5px] text-neutral-400">

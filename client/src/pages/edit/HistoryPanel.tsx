@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { duration, planDuration, type EditPlan } from "../../../../shared/editPlan";
 import { headIndex, type DroppedStep } from "../../../../shared/editHistory";
 import { CLIENT_ID, type PlanLine, type PlanStep } from "./usePlanHistory";
+import { piecesLabel, stepTitle } from "./historyLabel";
 
 /**
  * The History panel, Photoshop/DaVinci style: every step since the plan was born, oldest
@@ -80,21 +81,26 @@ export default function HistoryPanel({ line, dropped, onJump, onRestore, onClose
     const isHead = i === hi;
     const isFuture = i > hi;
     const branch = byAfter.get(s.id);
+    const t = stepTitle(s.label);
     return (
       <li key={s.id}>
         <button type="button" onClick={() => onJump(s.id)} data-testid="history-row" data-step={s.id}
                 data-head={isHead ? "1" : "0"} data-future={isFuture ? "1" : "0"} aria-current={isHead ? "step" : undefined}
-                title={isHead ? "sei qui" : isFuture ? `rifai fino a qui: ${s.label}` : `torna a: ${s.label}`}
+                title={isHead ? `sei qui: ${s.label}` : isFuture ? `rifai fino a qui: ${s.label}` : `torna a: ${s.label}`}
                 className={`w-full flex items-center gap-2 px-3 py-1.5 text-left transition-colors ${
                   isHead ? "bg-neutral-800 text-neutral-50" : "hover:bg-neutral-900 text-neutral-200"} ${isFuture ? "opacity-45" : ""}`}>
           <Strip plan={s.plan} />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[11.5px] leading-tight" data-testid="history-label">{s.label}</span>
-            <span className="block text-[10px] text-neutral-400 tabular-nums leading-tight mt-0.5">
-              {when(s.at)} · {who(s)} · {secs(planDuration(s.plan))} · {pieces(s.plan)} pezzi
+            {/* What changed first; the piece goes to the second line, so the rows differ where they are read. */}
+            <span className="flex items-baseline gap-2">
+              <span className="min-w-0 flex-1 truncate text-[11.5px] leading-tight" data-testid="history-label" data-label={s.label}>{t.what}</span>
+              {isHead && <span className="text-[10px] text-orange-300 shrink-0 whitespace-nowrap">sei qui</span>}
+            </span>
+            <span className="block truncate whitespace-nowrap text-[10px] text-neutral-400 tabular-nums leading-tight mt-0.5">
+              {t.piece ? <span className="text-neutral-300">«{t.piece}» · </span> : null}
+              {when(s.at)} · {who(s)} · {secs(planDuration(s.plan))} · {piecesLabel(pieces(s.plan))}
             </span>
           </span>
-          {isHead && <span className="text-[9.5px] text-orange-300 shrink-0">sei qui</span>}
         </button>
         {branch && (
           <div className="pl-[84px] pr-3">
@@ -108,7 +114,7 @@ export default function HistoryPanel({ line, dropped, onJump, onRestore, onClose
               <button key={d.id} type="button" onClick={() => onRestore(d.id, d.label)} data-testid="history-dropped"
                       title={`ripristina: ${d.label}`}
                       className="w-full text-left py-0.5 text-[10.5px] text-neutral-400 hover:text-neutral-100 truncate">
-                {d.label} <span className="tabular-nums text-neutral-500">· {when(d.at)} · {who(d)} · {secs(d.duration)}</span>
+                {d.label} <span className="tabular-nums text-neutral-400">· {when(d.at)} · {who(d)} · {secs(d.duration)}</span>
               </button>
             ))}
           </div>
