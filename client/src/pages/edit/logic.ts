@@ -9,7 +9,7 @@
  */
 import {
   EditError, MAX_SPEED, MIN_SPEED, canPlace, closeGap, findItem, itemAt, itemEndFrame, itemFrames,
-  itemStartFrame, planDuration, rippleDelete, snapTargets, snapTime, sourceKey, splitAt, toFrame,
+  itemStartFrame, planDuration, planFrames, rippleDelete, snapTargets, snapTime, sourceKey, splitAt, toFrame,
   trimEnd, trimStart,
   type EditItem, type EditPlan, type EditTrack, type SourceInfo, type SourceRef,
 } from "../../../../shared/editPlan";
@@ -38,8 +38,56 @@ export function zoom(pps: number, dir: 1 | -1): number {
 
 /** The zoom at which the whole plan (plus a little air) fits the visible width. */
 export function fitPps(duration: number, width: number): number {
-  const usable = Math.max(100, width - START_LEFT - 40);
-  return Math.max(MIN_PPS, Math.min(MAX_PPS, usable / Math.max(1, duration * 1.05)));
+  // The plan ends where the scroll ends: END_MARGIN px before the right edge.
+  const usable = Math.max(100, width - START_LEFT - END_MARGIN);
+  return Math.max(MIN_PPS, Math.min(MAX_PPS, usable / Math.max(1, duration)));
+}
+
+// ---- How far the timeline scrolls ---------------------------------------------------
+// The timeline ends with the plan: past the last frame there is no video, so there is no
+// timeline to scroll into. Only a piece being dragged (or trimmed) past the end makes room,
+// and only while the hand is down.
+
+/** Visual margin past the end of the plan, in px: the same at every zoom. */
+export const END_MARGIN = 24;
+/** While a piece is dragged past the end, the area runs this far ahead of it (px). */
+export const DRAG_LEAD = 160;
+
+/**
+ * Width (px, after START_LEFT) the timeline can scroll over. `planEnd` is the end of the
+ * last piece on any track (s); `dragEnd` the end of the piece under the hand, if a drag or
+ * trim is under way. Past the plan's end the area follows the piece, otherwise it stops at
+ * the plan, drag or not.
+ */
+export function timelineContentWidth(planEnd: number, pps: number, dragEnd: number | null = null): number {
+  const rest = planEnd * pps + END_MARGIN;
+  if (dragEnd === null || dragEnd <= planEnd) return rest;
+  return Math.max(rest, dragEnd * pps + DRAG_LEAD);
+}
+
+/** The largest scrollLeft of a timeline `viewport` px wide over `contentWidth`. */
+export const maxScrollLeft = (contentWidth: number, viewport: number): number =>
+  Math.max(0, START_LEFT + contentWidth - viewport);
+
+/**
+ * Stretches of the plan (s, frame-exact) where no video track has a piece: the render and
+ * the preview show black there, so the timeline draws them black too.
+ */
+export function videoGaps(plan: EditPlan): { start: number; end: number }[] {
+  const fps = plan.fps;
+  const spans = plan.tracks
+    .filter((t) => t.kind === "video")
+    .flatMap((t) => t.items.map((it) => [itemStartFrame(it, fps), itemEndFrame(it, fps)] as const))
+    .sort((a, b) => a[0] - b[0]);
+  const end = planFrames(plan);
+  const out: { start: number; end: number }[] = [];
+  let at = 0;
+  for (const [s, e] of spans) {
+    if (s > at) out.push({ start: at / fps, end: s / fps });
+    at = Math.max(at, e);
+  }
+  if (at < end) out.push({ start: at / fps, end: end / fps });
+  return out;
 }
 
 /**
