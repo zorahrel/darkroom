@@ -244,7 +244,8 @@ describe("adding from the library", () => {
 
 test("speed is clamped to the schema", () => {
   expect(clampSpeed(0)).toBe(0.1);
-  expect(clampSpeed(9)).toBe(4);
+  expect(clampSpeed(9)).toBe(9);
+  expect(clampSpeed(11)).toBe(10);
   expect(clampSpeed(Number.NaN)).toBe(1);
 });
 
