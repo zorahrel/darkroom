@@ -190,9 +190,11 @@ export default function AudioClip({
         <path d={env} fill="none" stroke={selected ? "#fdba74" : "#fde68a"} strokeOpacity={selected ? 0.95 : 0.55} strokeWidth={1.25}
               data-testid="audio-envelope" />
       </svg>
-      {/* The name sits under the strip of the fade handles: a handle never covers it. */}
-      <div className="pointer-events-none absolute left-[3px] top-[9px] max-w-[calc(100%-6px)] w-fit flex items-center gap-1 px-1 py-[1px]
-                      rounded-sm bg-black/65 text-[10px] leading-[13px] text-neutral-100 whitespace-nowrap overflow-hidden"
+      {/* The name sits under the strip of the fade handles: a handle never covers it. While a fade
+          is dragged its value takes that place, so the name steps aside instead of sitting under it. */}
+      <div className={`pointer-events-none absolute left-[3px] top-[9px] max-w-[calc(100%-6px)] w-fit flex items-center gap-1 px-1 py-[1px]
+                      rounded-sm bg-black/65 text-[10px] leading-[13px] text-neutral-100 whitespace-nowrap overflow-hidden
+                      ${hot ? "invisible" : ""}`}
            data-testid="audio-label">
         <span className="truncate font-medium">{item.label ?? item.id}</span>
         <span className="text-[9px] text-amber-100/80 tabular-nums">da {clock(inS)}</span>
