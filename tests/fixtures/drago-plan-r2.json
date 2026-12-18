@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "revision": 2,
+  "fps": 24,
+  "width": 1080,
+  "height": 1920,
+  "photoId": "drago-partenza",
+  "tracks": [
+    {
+      "id": "v1",
+      "kind": "video",
+      "items": [
+        { "id": "volo", "label": "volo", "source": 2, "in": 0, "out": 2, "start": 0, "speed": 0.5, "effects": { "pushIn": { "from": 1, "to": 1.06 } } },
+        { "id": "carezza", "label": "carezza", "source": 1, "in": 4.6, "out": 6.2, "start": 4, "speed": 0.5, "effects": {} },
+        { "id": "arrivo", "label": "arrivo", "source": 2, "in": 12, "out": 13.6, "start": 7.208333333333333, "speed": 0.5, "effects": {} },
+        { "id": "attacco", "label": "attacco", "source": 1, "in": 10.33, "out": 16.163333, "start": 10.416666666666666, "speed": 1, "effects": { "flashIn": 0.25, "punchIn": { "scale": 1.15, "duration": 0.3 } } }
+      ]
+    },
+    { "id": "a1", "kind": "audio", "items": [] },
+    {
+      "id": "music",
+      "kind": "audio",
+      "items": [
+        { "id": "musica", "label": "Virtual Riot - Shit's On Fire.wav", "source": "audio/Virtual Riot - Shit's On Fire.wav", "in": 156, "out": 172.25, "start": 0, "speed": 1, "effects": { "fadeIn": 0.15, "fadeOut": 0.01 }, "gain": 1 }
+      ]
+    }
+  ],
+  "markers": [{ "t": 10.417, "label": "drop", "kind": "drop" }],
+  "beats": { "bpm": 150, "firstBeat": 0.02 }
+}

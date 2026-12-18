@@ -180,7 +180,11 @@ describe("render through the API (synthetic plan)", () => {
 // off the Mac; EDIT_RENDER_OUT keeps the rendered file instead of a temp one.
 const DRAGO = process.env.DARKROOM_DRAGO_DIR ?? "/Users/zorahrel/Darkroom/projects/drago";
 // A copy of the project carries `clips.json` ({clip id: path under the copy}) instead of the DB.
-const dragoReady = existsSync(join(DRAGO, "edit.json")) && (existsSync(join(DRAGO, "photos.db")) || existsSync(join(DRAGO, "clips.json")));
+const dragoReady = existsSync(join(DRAGO, "photos.db")) || existsSync(join(DRAGO, "clips.json"));
+// The plan is the fixed revision 2 (the cut these numbers were measured on: 16.25 s, the drop
+// at 10.417 s), with its music as a clip of the music track. Never the project's live
+// edit.json: Attilio keeps editing that one, and a different montage is not a regression.
+const DRAGO_PLAN = join(import.meta.dir, "fixtures", "drago-plan-r2.json");
 
 describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () => {
   const out = process.env.EDIT_RENDER_OUT ?? join(tmp, "drago.mp4");
@@ -195,15 +199,14 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
   const diff = (a: Uint8Array, b: Uint8Array) => a.reduce((s, x, i) => s + Math.abs(x - b[i]!), 0) / a.length;
   const mean = (a: Uint8Array) => a.reduce((s, x) => s + x, 0) / a.length;
 
-  /** The song and the second of it at timeline 0: the old `music`, or the music track's clip. */
+  /** The song and the second of it at timeline 0: the music track's clip. */
   const music = (): { source: string; offset: number } => {
-    if (planJson.music) return planJson.music;
     const it = planJson.tracks.find((t: { id: string }) => t.id === "music").items[0];
     return { source: it.source, offset: it.in - it.start };
   };
 
   beforeAll(async () => {
-    planJson = JSON.parse(readFileSync(join(DRAGO, "edit.json"), "utf8"));
+    planJson = JSON.parse(readFileSync(DRAGO_PLAN, "utf8"));
     if (existsSync(join(DRAGO, "clips.json"))) {
       const map = JSON.parse(readFileSync(join(DRAGO, "clips.json"), "utf8")) as Record<string, string>;
       for (const [id, rel] of Object.entries(map)) paths[`clip:${id}`] = join(DRAGO, rel);
