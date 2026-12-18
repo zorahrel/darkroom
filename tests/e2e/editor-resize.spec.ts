@@ -242,7 +242,9 @@ test("video orizzontale 1440×900: il divisorio della timeline dà altezza al pl
   await drag(page, "handle-timeline", 0, 400);
   const after = await picture(page);
   console.log(`orizzontale timeline: ${before.width.toFixed(0)}×${before.height.toFixed(0)} → ${after.width.toFixed(0)}×${after.height.toFixed(0)}`);
-  expect(after.height / before.height).toBeGreaterThanOrEqual(1.2);
+  // The timeline starts at 220 px under a 30 px mark bar and cannot go under 150 + the bar: the divider
+  // frees 70 px for the picture (420 → 490, ×1.17 measured 19/12). It was ×1.24 (100 px) when it started at 250.
+  expect(after.height / before.height).toBeGreaterThanOrEqual(1.1);
   await page.reload();
   await ready(page);
   close((await picture(page)).height, after.height);
