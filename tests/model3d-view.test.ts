@@ -34,9 +34,10 @@ describe("angoli di vista del visore", () => {
   });
 
   test("il giro di immagini si ferma ai limiti della copertura, senza girare oltre", () => {
-    const lim = { yaw: [-60, 60] as [number, number], pitch: [-15, 25] as [number, number] };
+    const lim = { yaw: [-60, 60] as [number, number], pitch: [-10, 25] as [number, number] };
     expect(clampToCoverage({ yaw: 30, pitch: 10 }, lim)).toEqual({ angles: { yaw: 30, pitch: 10 }, blocked: false });
-    expect(clampToCoverage({ yaw: 75, pitch: -20 }, lim)).toEqual({ angles: { yaw: 60, pitch: -15 }, blocked: true });
+    expect(clampToCoverage({ yaw: 75, pitch: -15 }, lim)).toEqual({ angles: { yaw: 60, pitch: -10 }, blocked: true });
+    expect(clampToCoverage({ yaw: 0, pitch: -10 }, lim)).toEqual({ angles: { yaw: 0, pitch: -10 }, blocked: false });
     expect(clampToCoverage({ yaw: -200, pitch: 40 }, lim)).toEqual({ angles: { yaw: -60, pitch: 25 }, blocked: true });
     expect(clampToCoverage({ yaw: 170, pitch: 0 }, null)).toEqual({ angles: { yaw: 170, pitch: 0 }, blocked: false });
   });
