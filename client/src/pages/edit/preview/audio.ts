@@ -62,6 +62,22 @@ async function decodeRange(ctx: BaseAudioContext, url: string, from: number, to:
 /** Envelope of a voice at its local second `t`: the render's volume and afade, shared. */
 const envelope = (v: Voice, t: number): number => voiceLevel(v, t, v.end - v.start);
 
+/**
+ * Tests must never reach the speakers of the Mac someone is working at: automated browsers
+ * (navigator.webdriver), `?muted=1` in the URL or localStorage `darkroom.mute = "1"` keep the
+ * whole chain running, clock included, with the master gain at 0.
+ */
+export function previewMuted(): boolean {
+  if (typeof window === "undefined") return true;
+  if (navigator.webdriver) return true;
+  if (new URLSearchParams(window.location.search).get("muted") === "1") return true;
+  try {
+    return window.localStorage.getItem("darkroom.mute") === "1";
+  } catch {
+    return false;
+  }
+}
+
 export class PreviewAudio {
   readonly ctx: AudioContext;
   private voices: Voice[] = [];
@@ -73,9 +89,14 @@ export class PreviewAudio {
 
   /** Decoded windows by source and range: a cut or a gain change does not decode again. */
   private decoded = new Map<string, Promise<AudioBuffer>>();
+  /** Every voice goes through here; at 0 when the page runs muted (see `previewMuted`). */
+  private readonly master: GainNode;
 
   constructor() {
     this.ctx = new AudioContext({ latencyHint: "interactive" });
+    this.master = this.ctx.createGain();
+    this.master.gain.value = previewMuted() ? 0 : 1;
+    this.master.connect(this.ctx.destination);
   }
 
   private decode(url: string, from: number, to: number): Promise<AudioBuffer> {
@@ -151,7 +172,7 @@ export class PreviewAudio {
         if (c <= local) continue;
         g.gain.linearRampToValueAtTime(envelope(v, Math.min(c, len - 1e-6)), when + (c - local) / rate);
       }
-      src.connect(g).connect(this.ctx.destination);
+      src.connect(g).connect(this.master);
       src.start(when, local * v.speed, (len - local) * v.speed);
       nodes.push(src);
     }

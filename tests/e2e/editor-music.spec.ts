@@ -108,7 +108,7 @@ test.describe.serial("la musica è una traccia di clip", () => {
     iso = await startIsolated({
       project: PROJECT, name: "Musica e2e", plan: startPlan,
       apiPort: Number(process.env.E2E_MUSIC_PORT ?? 3561), webPort: Number(process.env.E2E_MUSIC_WEB ?? 4541),
-      files: { "audio/song.wav": SONG },
+      links: { "audio/song.wav": SONG },
     });
     context = await browser.newContext({
       baseURL: iso.base,

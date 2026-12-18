@@ -27,8 +27,8 @@ export type Isolated = { api: string; base: string; root: string; project: strin
 
 export async function startIsolated(opts: {
   project: string; name: string; plan: unknown; apiPort: number; webPort: number; source?: string;
-  /** More files in the project: relative path -> absolute file, linked (never copied). */
-  files?: Record<string, string>;
+  /** More symlinks in the project, path inside it -> real file (the music of a plan). */
+  links?: Record<string, string>;
 }): Promise<Isolated> {
   const source = opts.source ?? DRAGO_CLIP;
   if (!existsSync(source)) throw new Error(`sorgente mancante: ${source}`);
@@ -40,9 +40,10 @@ export async function startIsolated(opts: {
   const projectDir = join(root, opts.project);
   mkdirSync(join(projectDir, "media"), { recursive: true });
   symlinkSync(source, join(projectDir, "media/drago.mp4"));
-  for (const [rel, abs] of Object.entries(opts.files ?? {})) {
+  for (const [rel, target] of Object.entries(opts.links ?? {})) {
+    if (!existsSync(target)) throw new Error(`file mancante: ${target}`);
     mkdirSync(dirname(join(projectDir, rel)), { recursive: true });
-    symlinkSync(abs, join(projectDir, rel));
+    symlinkSync(target, join(projectDir, rel));
   }
   writeFileSync(join(projectDir, "edit.json"), JSON.stringify(opts.plan, null, 2));
   writeFileSync(join(root, "projects.json"), JSON.stringify([
