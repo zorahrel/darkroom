@@ -389,6 +389,106 @@ test("testata: altezza fissa e nota di stato non troncata (cronologia aperta)", 
   } finally { await app.stop(); }
 });
 
+// ---- the music selected: the audio inspector on the curve's column -----------------------
+// The live drago backend can be older than this build (no music migration: the song would not be a
+// clip), so this runs on a throw-away project of THIS checkout, with the real clip and the real song.
+const SONG = "audio/Virtual Riot - Shit's On Fire.wav";
+const musicPlan = {
+  version: 1, revision: 0, fps: 24, width: 1080, height: 1920,
+  tracks: [
+    { id: "v1", kind: "video", items: [
+      { id: "drago", label: "volo → attacco → combattimento", source: "media/drago.mp4", in: 0, out: 15.49535, start: 0, speed: 0.95356,
+        speedCurve: [{ t: 0, speed: 0.25 }, { t: 0.424391, speed: 1 }, { t: 0.625187, speed: 2.733 }, { t: 0.627751, speed: 1 }, { t: 1, speed: 1 }],
+        effects: { pushIn: { from: 1, to: 1.06 } } },
+    ] },
+    { id: "a1", kind: "audio", items: [] },
+  ],
+  music: { source: SONG, offset: 156, gain: 1, fadeIn: 0.15, fadeOut: 0.01 },
+  markers: [{ t: 10.417, label: "drop", kind: "drop" }],
+  beats: { bpm: 150, firstBeat: 0.02 },
+};
+
+test("1440x900 con la musica selezionata: le righe dell'ispettore audio stanno sulla colonna della curva", async ({ browser }) => {
+  test.setTimeout(240_000);
+  mkdirSync(OUT, { recursive: true });
+  const app = await openIsolated(browser, {
+    project: "musica-layout-e2e", name: "Musica layout", plan: musicPlan,
+    links: { [SONG]: join(homedir(), "Darkroom/projects/drago", SONG) },
+    apiPort: Number(process.env.E2E_LAYOUT_PORT ?? 3549) + 2,
+    webPort: Number(process.env.E2E_LAYOUT_WEB ?? 4529) + 2,
+  });
+  try {
+    const { page } = app;
+    // A copy, but nothing here writes: a selection is not an edit.
+    let writes = 0;
+    await page.route("**/api/edit", (r) => { if (r.request().method() === "GET") return r.continue(); writes++; return r.fulfill({ json: { ok: true, plan: {}, duration: 0 } }); });
+    await page.goto("/p/musica-layout-e2e/video");
+    await page.evaluate((re) => { for (const k of Object.keys(localStorage)) if (new RegExp(re).test(k)) localStorage.removeItem(k); }, KEYS.source);
+    await page.reload();
+    await expect(page.getByTestId("edit-editor")).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("edit-editor")).toHaveAttribute("data-layout", "side");
+    const video = page.getByTestId("piece-drago");
+    await expect(video).toBeVisible({ timeout: 30_000 });
+    await monitorLit(page);
+    const left = (id: string, inner = "") => page.evaluate(([i, sub]) => document.querySelector(`[data-testid="${i}"] ${sub}`)?.getBoundingClientRect().left ?? null, [id, inner]);
+    // the curve's column: the video piece, Curva (it already has one: no menu), the point fields
+    await video.click({ position: { x: 80, y: 40 } });
+    await expect(page.getByTestId("curve-panel-plot")).toBeVisible();
+    const curve = {
+      plot: await left("curve-panel-plot"), toolbar: await left("curve-toolbar"),
+      pointTime: await left("curve-point-time"), pointFields: await left("curve-point-fields"),
+    };
+    // the music
+    const music = page.locator('[data-testid^="piece-"][data-music="1"]').first();
+    await expect(music, "la traccia musica ha un pezzo").toBeVisible({ timeout: 30_000 });
+    await music.click({ position: { x: 120, y: 20 } });
+    await expect(page.getByTestId("audio-inspector")).toBeVisible();
+    await page.mouse.move(1435, 5);
+    await page.getByTestId("edit-inspector-panel").evaluate((el) => { el.scrollTop = 0; });
+    await page.waitForTimeout(400);
+    const m = await measure(page);
+    const rows = await page.evaluate(() => {
+      const aside = document.querySelector('[data-testid="edit-inspector-panel"]')!.getBoundingClientRect();
+      const rowOf = (t: string) => [...document.querySelectorAll('[data-testid="audio-inspector"] > div')]
+        .find((r) => (r.textContent ?? "").trim().startsWith(t)) as HTMLElement | undefined;
+      const lab = (t: string) => rowOf(t)?.firstElementChild?.getBoundingClientRect().left ?? null;
+      const field = (t: string) => rowOf(t)?.querySelector("input")?.getBoundingClientRect().left ?? null;
+      const rowBox = (t: string) => { const r = rowOf(t)?.getBoundingClientRect(); return r ? { y: r.y, h: r.height, right: r.right } : null; };
+      const inside = [...document.querySelectorAll('[data-testid="audio-inspector"] *')].filter((e) => {
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && (r.right > aside.right + 0.5 || r.left < aside.left - 0.5);
+      }).length;
+      const song = document.querySelector('[data-testid="audio-song-window"]')?.getBoundingClientRect().left ?? null;
+      return {
+        labels: { volume: lab("volume"), fadeIn: lab("dissolvenza in"), fadeOut: lab("dissolvenza out"), song: lab("canzone") },
+        fields: { volume: field("volume"), fadeIn: field("dissolvenza in"), fadeOut: field("dissolvenza out"), songWindow: song },
+        rows: { volume: rowBox("volume"), fadeIn: rowBox("dissolvenza in"), fadeOut: rowBox("dissolvenza out") },
+        aside: { left: aside.left, right: aside.right }, outside: inside,
+      };
+    });
+    all["1440x900-musica"] = { state: { musica: m, curveColumn: curve, audioRows: rows }, axe: {}, undecided: {} };
+    console.log(`MUSICA colonna curva ${JSON.stringify(curve)}\nMUSICA righe audio ${JSON.stringify(rows)}`);
+    await page.screenshot({ path: join(OUT, "1440x900-4-musica.png") });
+    const problems: string[] = [];
+    if (m.inspectorWidth > INSPECTOR_MAX) problems.push(`ispettore ${m.inspectorWidth} px > ${INSPECTOR_MAX}`);
+    if (rows.outside) problems.push(`${rows.outside} elementi dell'ispettore audio escono dall'aside`);
+    // same label column as the curve's rows (the label cell of a Row), and the fields on one column
+    const sameLabel = [rows.labels.volume, rows.labels.fadeIn, rows.labels.fadeOut].every((x) => x !== null && Math.abs(x - rows.labels.volume!) <= 1);
+    const sameField = [rows.fields.volume, rows.fields.fadeIn, rows.fields.fadeOut].every((x) => x !== null && Math.abs(x - rows.fields.volume!) <= 1);
+    if (!sameLabel) problems.push(`etichette su colonne diverse: ${JSON.stringify(rows.labels)}`);
+    if (!sameField) problems.push(`campi su colonne diverse: ${JSON.stringify(rows.fields)}`);
+    const { violations, undecided } = await axeScan(page);
+    all["1440x900-musica"]!.axe["4-musica"] = violations;
+    all["1440x900-musica"]!.undecided["4-musica"] = undecided;
+    const cc = violations.find((x) => x.rule === "color-contrast");
+    if (cc) problems.push(`axe 4-musica: color-contrast su ${cc.nodes.length} nodi (${cc.nodes.map((n) => `${n.selector} ${n.ratio}`).slice(0, 3).join("; ")})`);
+    for (const v of violations) for (const n of v.nodes) console.log(`AXE 1440x900 4-musica ${v.rule}: ${n.selector} «${n.text}» fg ${n.fg ?? "-"} bg ${n.bg ?? "-"} rapporto ${n.ratio ?? "-"}`);
+    flush();
+    if (writes !== 0) problems.push(`scritture: ${writes}`);
+    expect(problems, problems.join("\n")).toEqual([]);
+  } finally { await app.stop(); }
+});
+
 // ---- the video, on a throw-away project -------------------------------------------------
 const PROJECT = "impaginazione-e2e";
 const FPS = 24;
