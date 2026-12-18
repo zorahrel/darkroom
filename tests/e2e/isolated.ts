@@ -32,7 +32,6 @@ export async function startIsolated(opts: {
 }): Promise<Isolated> {
   const source = opts.source ?? DRAGO_CLIP;
   if (!existsSync(source)) throw new Error(`sorgente mancante: ${source}`);
-  for (const abs of Object.values(opts.files ?? {})) if (!existsSync(abs)) throw new Error(`file mancante: ${abs}`);
   // E2E_DIST: another build to serve (a mutation run builds into its own folder).
   const dist = process.env.E2E_DIST ?? "dist";
   if (!existsSync(join(REPO, dist, "index.html"))) throw new Error(`manca ${dist}/: bun run build:client`);
