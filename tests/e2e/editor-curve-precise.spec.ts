@@ -15,7 +15,7 @@
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { expect, test, type Locator, type Page } from "playwright/test";
-import { startIsolated, type Isolated } from "./isolated";
+import { openIsolated, type IsolatedPage } from "./isolatedPage";
 
 const PROJECT = "curva-precisa-e2e";
 const MEDIA = join(homedir(), ".topics/media/drago-editor");
@@ -37,7 +37,7 @@ const plan = {
   markers: [],
 };
 
-let app: Isolated;
+let app: IsolatedPage;
 let page: Page;
 const volo = async () => (await app.plan<Plan>()).tracks[0]!.items[0]!;
 const frames = (it: Item) => Math.round(((it.out - it.in) / it.speed) * FPS);
@@ -73,7 +73,7 @@ const scrollLeft = () => page.evaluate(() =>
 test.describe.serial("curva di velocità: modifica precisa", () => {
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(120_000);
-    app = await startIsolated(browser, {
+    app = await openIsolated(browser, {
       project: PROJECT, name: "Curva precisa", plan,
       apiPort: Number(process.env.E2E_PRECISE_PORT ?? 3548),
       webPort: Number(process.env.E2E_PRECISE_WEB ?? 4528),

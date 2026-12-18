@@ -1,31 +1,17 @@
 /**
- * A throw-away Darkroom for an editor e2e: THIS checkout's backend on its own port with a
- * temp registry holding one project whose only source is a symlink to a real video, plus
- * serve.ts for the client build (dist/ of this checkout). The drago's edit.json, the one
- * Attilio works on live, is never read nor written. Everything is removed by `stop()`,
- * and the page's video is copied to `video` when given.
+ * A throw-away Darkroom for an editor e2e: THIS checkout's backend on its own port, with a
+ * registry holding one video project in a temp folder (its only source a symlink to a
+ * real clip), plus serve.ts for the client build in dist/. The drago's edit.json, which
+ * Attilio uses live, is never touched. `stop()` removes everything.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createConnection } from "node:net";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, type Browser, type BrowserContext, type Page } from "playwright/test";
 
-const REPO = fileURLToPath(new URL("../..", import.meta.url));
-const BUN = process.env.BUN_BIN ?? "bun";
-export const DRAGO_SOURCE = process.env.E2E_CURVE_SOURCE
-  ?? join(homedir(), "Darkroom/projects/drago/data/video/drago-partenza/clip_higgsfield_1072p_17s_20261217190230.mp4");
-
-export type Isolated = {
-  page: Page;
-  context: BrowserContext;
-  api: string;
-  base: string;
-  plan: <T>() => Promise<T>;
-  stop: () => Promise<void>;
-};
+export const REPO = fileURLToPath(new URL("../..", import.meta.url));
+export const DRAGO_CLIP = join(homedir(), "Darkroom/projects/drago/data/video/drago-partenza/clip_higgsfield_1072p_17s_20261217190230.mp4");
 
 async function waitUp(url: string, proc: ChildProcess, name: string) {
   const deadline = Date.now() + 60_000;
@@ -37,94 +23,53 @@ async function waitUp(url: string, proc: ChildProcess, name: string) {
   }
 }
 
-/** True when something already listens on the port: a server left over by a killed run
- *  would answer with ITS plan, and the spec would edit the wrong project without noticing. */
-function portBusy(port: number): Promise<boolean> {
-  return new Promise((done) => {
-    const s = createConnection({ host: "127.0.0.1", port });
-    s.once("connect", () => { s.destroy(); done(true); });
-    s.once("error", () => done(false));
-  });
-}
+export type Isolated = { api: string; base: string; root: string; project: string; projectDir: string; stop: () => void };
 
-export async function startIsolated(browser: Browser, o: {
-  project: string;
-  name: string;
-  plan: unknown;
-  apiPort: number;
-  webPort: number;
-  source?: string;
-  /** Where the page's video goes (1440×900). */
-  video?: string;
-  /** localStorage set before the app starts. */
-  storage?: Record<string, string>;
+export async function startIsolated(opts: {
+  project: string; name: string; plan: unknown; apiPort: number; webPort: number; source?: string;
 }): Promise<Isolated> {
-  const source = o.source ?? DRAGO_SOURCE;
-  expect(existsSync(source), `sorgente mancante: ${source}`).toBe(true);
-  expect(existsSync(join(REPO, "dist/index.html")), "manca dist/: bun run build:client").toBe(true);
-  for (const port of [o.apiPort, o.webPort]) {
-    expect(await portBusy(port), `porta ${port} già occupata (un server di una corsa precedente?)`).toBe(false);
-  }
-  const api = `http://127.0.0.1:${o.apiPort}`;
-  const base = `http://127.0.0.1:${o.webPort}`;
-  const root = mkdtempSync(join(tmpdir(), `darkroom-${o.project}-`));
-  const proj = join(root, o.project);
-  mkdirSync(join(proj, "media"), { recursive: true });
-  symlinkSync(source, join(proj, "media/drago.mp4"));
-  writeFileSync(join(proj, "edit.json"), JSON.stringify(o.plan, null, 2));
+  const source = opts.source ?? DRAGO_CLIP;
+  if (!existsSync(source)) throw new Error(`sorgente mancante: ${source}`);
+  // E2E_DIST: another build to serve (a mutation run builds into its own folder).
+  const dist = process.env.E2E_DIST ?? "dist";
+  if (!existsSync(join(REPO, dist, "index.html"))) throw new Error(`manca ${dist}/: bun run build:client`);
+  const root = mkdtempSync(join(tmpdir(), `darkroom-${opts.project}-`));
+  const projectDir = join(root, opts.project);
+  mkdirSync(join(projectDir, "media"), { recursive: true });
+  symlinkSync(source, join(projectDir, "media/drago.mp4"));
+  writeFileSync(join(projectDir, "edit.json"), JSON.stringify(opts.plan, null, 2));
   writeFileSync(join(root, "projects.json"), JSON.stringify([
-    { id: o.project, name: o.name, root: proj, kind: "video", views: ["video"], active: true, created_at: Date.now() },
+    { id: opts.project, name: opts.name, root: projectDir, kind: "video", views: ["video"], active: true, created_at: Date.now() },
   ]));
+  const api = `http://127.0.0.1:${opts.apiPort}`;
+  const base = `http://127.0.0.1:${opts.webPort}`;
+  const bun = process.env.BUN_BIN ?? "bun";
   const env = {
     ...process.env,
-    PORT: String(o.apiPort),
+    PORT: String(opts.apiPort),
     DARKROOM_REGISTRY: join(root, "projects.json"),
     DARKROOM_PROJECTS_DIR: root,
     GALLERY_ROOT: join(root, "default"),
     DARKROOM_DB: join(root, "default.db"),
     DARKROOM_WORKER_LOCK: join(root, "worker.lock"),
     DARKROOM_RUNNER_LOCK: join(root, "runner.lock"),
-    CHATGPT_CDP_PORT: "19299",
+    CHATGPT_CDP_PORT: "19298",
     DARKROOM_NO_AUTOBUILD: "1",
   };
-  const server = spawn(BUN, ["run", "server/index.ts"], { cwd: REPO, env, stdio: ["ignore", "pipe", "pipe"] });
+  const server = spawn(bun, ["run", "server/index.ts"], { cwd: REPO, env, stdio: ["ignore", "pipe", "pipe"] });
   server.stderr?.on("data", (d) => process.stderr.write(`[server] ${d}`));
-  const web = spawn(BUN, ["run", "tests/e2e/serve.ts", "--port", String(o.webPort), "--backend", api], { cwd: REPO, stdio: "ignore" });
-  await waitUp(`${api}/api/edit?project=${o.project}`, server, "backend");
-  await waitUp(base, web, "serve.ts");
-
-  const context = await browser.newContext({
-    baseURL: base,
-    viewport: { width: 1440, height: 900 },
-    ...(o.video ? { recordVideo: { dir: join(root, "video"), size: { width: 1440, height: 900 } } } : {}),
-  });
-  if (o.storage) {
-    await context.addInitScript((kv: Record<string, string>) => {
-      for (const [k, v] of Object.entries(kv)) localStorage.setItem(k, v);
-    }, o.storage);
-  }
-  const page = await context.newPage();
-  page.on("pageerror", (e) => console.log("[pageerror]", e.message));
-
-  const plan = async <T>(): Promise<T> => {
-    const res = await fetch(`${api}/api/edit?project=${o.project}`);
-    expect(res.ok).toBe(true);
-    return (await res.json()).plan as T;
-  };
-  const stop = async () => {
-    const video = page.video();
-    await page.close();
-    await context.close();
-    if (video && o.video) {
-      mkdirSync(dirname(o.video), { recursive: true });
-      const p = await video.path().catch(() => null);
-      if (p && existsSync(p)) copyFileSync(p, o.video);
-      else await video.saveAs(o.video);
-      console.log("VIDEO", o.video);
-    }
+  const web = spawn(bun, ["run", "tests/e2e/serve.ts", "--dir", dist, "--port", String(opts.webPort), "--backend", api], { cwd: REPO, stdio: "ignore" });
+  const stop = () => {
     server.kill();
     web.kill();
     rmSync(root, { recursive: true, force: true });
   };
-  return { page, context, api, base, plan, stop };
+  try {
+    await waitUp(`${api}/api/edit?project=${opts.project}`, server, "backend");
+    await waitUp(base, web, "serve.ts");
+  } catch (e) {
+    stop();
+    throw e;
+  }
+  return { api, base, root, project: opts.project, projectDir, stop };
 }

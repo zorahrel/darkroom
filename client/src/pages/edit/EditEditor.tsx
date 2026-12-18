@@ -1,23 +1,27 @@
-import { Download, Keyboard, Redo2, Undo2 } from "lucide-react";
+import { Download, History as HistoryIcon, Keyboard, Redo2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import type { OutletCtx } from "../../App";
 import { Bott, Title } from "../../ui";
-import { useHistory } from "../../lib/useHistory";
 import {
   findItem, planDuration, rippleDelete, sourceKey,
   type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
-import { clipFileUrl, editApi, type Beats, type EditState, type LibraryClip, type RenderJob } from "./api";
+import { clipFileUrl, editApi, type Beats, type EditState, type HistoryView, type LibraryClip, type RenderJob } from "./api";
+import { usePlanHistory, CLIENT_ID, type PlanLine } from "./usePlanHistory";
+import { HISTORY_KEY_HELP, fieldGroup, markCommitted, useHistoryKeys } from "./historyKeys";
+import HistoryPanel from "./HistoryPanel";
 import EditTimeline, { type CurvePoint } from "./EditTimeline";
 import EditLibrary, { clipName, clipPayload, type Marks } from "./EditLibrary";
 import EditInspector from "./EditInspector";
 import { useCurveEditing } from "./curve/useCurveEditing";
+import EffectsPanel from "./effects/EffectsPanel";
+import { findEffect, removeEffect, type EffectRef } from "../../../../shared/editEffects";
 import SourceMonitor, { type SourceApi } from "./SourceMonitor";
 import { EditPreview } from "./preview/EditPreview";
 import Handle from "../video/Handle";
 import { timecode } from "../video/time";
-import { clampSize, monitorPlacement, sideMonitorMax, MIN_MONITOR } from "../video/layout";
+import { clampSize, monitorPlacement, sideMonitorDefault, sideMonitorMax, sidePicture, MIN_MONITOR } from "../video/layout";
 import {
   KEY_HELP, addFromLibrary, applyCommand, fitPps, keyCommand, shuttle, transportTime, trackEnd, zoom,
   type Command, type DragPayload,
@@ -37,6 +41,13 @@ const KEY_LEFT = "darkroom.edit.libraryWidth";
 const KEY_RIGHT = "darkroom.edit.inspectorWidth";
 const KEY_MONITOR = "darkroom.edit.side.monitorWidth";
 const KEY_HEIGHT = "darkroom.edit.timelineHeight";
+const DEFAULT_LEFT = 230;
+const DEFAULT_RIGHT = 320;
+const DEFAULT_TIMELINE = 250;
+/** The timeline is never shorter than this: ruler and the video track stay readable. */
+const MIN_TIMELINE = 150;
+/** Height under and over the picture in the side column: monitor tabs and transport bar. */
+const SIDE_CONTROLS = 60;
 const SAVE_DEBOUNCE = 400;
 /** How often the open editor checks whether the plan changed elsewhere. */
 const LIVE_POLL = 1000;
@@ -59,10 +70,10 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const history = useHistory<EditPlan>(initial.plan);
+  const history = usePlanHistory(initial.plan);
   /** The plan while a curve point is being dragged: what the screen shows, not yet history. */
   const [draft, setDraft] = useState<EditPlan | null>(null);
-  const plan = history.state;
+  const plan = history.plan;
   /** What the timeline, the preview and the inspector draw: the draft during a drag. */
   const view = draft ?? plan;
   const [sources, setSources] = useState<Record<string, SourceInfo | null>>(initial.sources);
@@ -73,6 +84,12 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const playing = rate !== 0;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [curvePoint, setCurvePoint] = useState<CurvePoint | null>(null);
+  /** The effect picked on the timeline or in the inspector: Canc removes it. */
+  const [effect, setEffect] = useState<EffectRef | null>(null);
+  const pickEffect = (ref: EffectRef | null) => {
+    setEffect(ref);
+    if (ref) { setSelectedId(ref.itemId); setCurvePoint(null); }
+  };
   const [snap, setSnap] = useState(true);
   const [pps, setPps] = useState<number | null>(null);
   const [help, setHelp] = useState(false);
@@ -82,7 +99,11 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const [marks, setMarks] = useState<Marks>({});
   const sourceApi = useRef<SourceApi>(null);
   const [save, setSave] = useState<SaveState>({ kind: "saved" });
-  const saved = useRef(body(initial.plan));
+  /** What the server holds: the plan's content and the history step it is. */
+  const saved = useRef({ body: body(initial.plan), head: history.head });
+  /** Bumped when a save lands: the save effect looks again (the plan may have moved meanwhile). */
+  const [saveTick, setSaveTick] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [job, setJob] = useState<RenderJob | null>(null);
   const [jobError, setJobError] = useState<string | null>(null);
 
@@ -111,12 +132,16 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   // ---- saving ------------------------------------------------------------------------
   const inFlight = useRef<Promise<void> | null>(null);
-  const doSave = useCallback(async (p: EditPlan) => {
+  const doSave = useCallback(async () => {
+    const h = live.current.history;
+    const p = h.plan;
+    const sent = h.pending();
     setSave({ kind: "saving" });
     const run = (async () => {
       try {
-        const r = await editApi.save(p);
-        saved.current = body(p);
+        const r = await editApi.save(p, { head: sent.head, steps: sent.steps }, CLIENT_ID);
+        saved.current = { body: body(p), head: sent.head };
+        h.ack(sent);
         if (typeof r.plan?.revision === "number") revision.current = r.plan.revision;
         setSave((s) => (s.kind === "saving" ? { kind: "saved" } : s));
         const known = (r: string | number) => sourceKey(r) in sourcesRef.current;
@@ -130,6 +155,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     inFlight.current = run;
     await run;
     inFlight.current = null;
+    // An undo pressed while this save was on the way left the plan elsewhere: look again.
+    setSaveTick((t) => t + 1);
   }, [refreshSources]);
   const sourcesRef = useRef(sources);
   sourcesRef.current = sources;
@@ -137,58 +164,87 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   // ---- following a plan changed elsewhere ---------------------------------------------
   // An agent (or another window) that writes the plan must show up here live, as one
   // undoable step. Local edits not yet saved win: we only adopt while in sync.
+  // Every change of the plan, wherever it comes from, is a step of the history the server
+  // keeps (`server/editHistory.ts`): here it is read at opening and re-read when it moved.
   const revision = useRef(initial.plan.revision ?? 0);
-  const live = useRef({ plan, draft, set: history.set });
-  live.current = { plan, draft, set: history.set };
+  const live = useRef({ plan, draft, history });
+  live.current = { plan, draft, history };
+  /** In step with the server: same plan, same step, nothing made here still to send. */
+  const inSync = () => {
+    const h = live.current.history;
+    return body(h.plan) === saved.current.body && h.head === saved.current.head && !h.hasDirty();
+  };
+  const takeServerLine = useCallback((v: HistoryView) => {
+    if (!v.steps.length) return;
+    const line: PlanLine = { steps: v.steps, head: v.head ?? v.steps.at(-1)!.id, dropped: v.dropped.map((d) => ({ ...d, plan: undefined as unknown as EditPlan })) };
+    const headPlan = line.steps.find((s) => s.id === line.head)!.plan;
+    saved.current = { body: body(headPlan), head: line.head! };
+    live.current.history.adopt(line);
+    setDroppedMeta(v.dropped);
+  }, []);
+  const [droppedMeta, setDroppedMeta] = useState<HistoryView["dropped"]>([]);
+  // Opening: the history the server kept (survives a reload, holds the agents' steps).
+  useEffect(() => {
+    let gone = false;
+    editApi.history().then((v) => { if (!gone) takeServerLine(v); }).catch(() => {
+      // A server without the history: undo still works in this window, saving goes on.
+      live.current.history.opening.current = false;
+      setSaveTick((t) => t + 1);
+    });
+    return () => { gone = true; };
+  }, [takeServerLine]);
   useEffect(() => {
     let busy = false;
     const t = setInterval(async () => {
-      if (busy || inFlight.current) return;
-      const { plan: local, draft: dragging } = live.current;
-      if (dragging || body(local) !== saved.current) return;
+      if (busy || inFlight.current || live.current.history.opening.current) return;
+      if (live.current.draft || !inSync()) return;
       busy = true;
       try {
-        const { revision: remote } = await editApi.revision();
-        if (remote === revision.current) return;
-        const s = await editApi.get();
+        const remote = await editApi.revision();
+        if (remote.revision === revision.current && remote.head === saved.current.head) return;
+        const [s, v] = await Promise.all([editApi.get(), editApi.history()]);
         // Re-check: the person may have edited while we were asking.
-        if (live.current.draft || body(live.current.plan) !== saved.current || inFlight.current) return;
-        revision.current = s.plan.revision ?? remote;
-        if (body(s.plan) === saved.current) return;
-        saved.current = body(s.plan);
+        if (live.current.draft || !inSync() || inFlight.current) return;
+        revision.current = s.plan.revision ?? remote.revision;
+        if (v.head === saved.current.head) return;
         setSources(s.sources);
         setLibrary(s.library);
-        live.current.set(s.plan, { merge: false });
+        takeServerLine(v);
         setStatus({ text: "piano aggiornato da fuori (un agente o un'altra finestra): ⌘Z per tornare indietro" });
       } catch { /* next tick */ } finally {
         busy = false;
       }
     }, LIVE_POLL);
     return () => clearInterval(t);
-  }, []);
+  }, [takeServerLine]);
 
   useEffect(() => {
-    if (body(plan) === saved.current) {
+    if (history.opening.current) return;
+    if (inSync()) {
       setSave((s) => (s.kind === "pending" ? { kind: "saved" } : s));
       return;
     }
+    if (inFlight.current) return; // its end bumps saveTick and brings us back here
     setSave({ kind: "pending" });
-    const t = setTimeout(() => void doSave(plan), SAVE_DEBOUNCE);
+    const t = setTimeout(() => void doSave(), SAVE_DEBOUNCE);
     return () => clearTimeout(t);
-  }, [plan, doSave]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan, history.head, saveTick, doSave]);
 
   /** Save now (before an export, on "Riprova"). */
   const flush = useCallback(async () => {
     if (inFlight.current) await inFlight.current;
-    if (body(history.state) !== saved.current) await doSave(history.state);
-  }, [history.state, doSave]);
+    if (!inSync()) await doSave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doSave]);
 
   // Leaving with unsaved edits: the browser asks.
   useEffect(() => {
-    const h = (e: BeforeUnloadEvent) => { if (body(plan) !== saved.current) e.preventDefault(); };
+    const h = (e: BeforeUnloadEvent) => { if (!inSync()) e.preventDefault(); };
     window.addEventListener("beforeunload", h);
     return () => window.removeEventListener("beforeunload", h);
-  }, [plan]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ---- export --------------------------------------------------------------------------
   useEffect(() => {
@@ -210,7 +266,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     setJobError(null);
     try {
       await flush();
-      if (body(history.state) !== saved.current) throw new Error("il piano non è salvato: correggi l'errore e riprova");
+      if (!inSync()) throw new Error("il piano non è salvato: correggi l'errore e riprova");
       const r = await editApi.render();
       setJob(r.job);
     } catch (e) {
@@ -219,16 +275,26 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   };
 
   // ---- edits ----------------------------------------------------------------------------
-  /** Discrete gestures (keys, drags, drops) are one undo step each; typing in the
-   *  inspector merges, so a number typed digit by digit is undone in one go. */
-  const apply = useCallback((next: EditPlan, what: string, merge = false) => {
-    history.set(next, { merge });
+  /** Every gesture is one named step: a drag, a key, a drop, a click. */
+  const apply = useCallback((next: EditPlan, what: string) => {
+    history.set(next, { label: what });
     say(what);
   }, [history]);
-  const applyMerged = useCallback((next: EditPlan, what: string) => apply(next, what, true), [apply]);
+  /** The inspector: a number typed digit by digit in one field is ONE step, closed when
+   *  the field loses the focus; a checkbox or a button is a step per click. */
+  const applyMerged = useCallback((next: EditPlan, what: string) => {
+    const el = document.activeElement;
+    const it = selectedRef.current ? findItem(next, selectedRef.current) : null;
+    const label = it && !what.includes("«") ? `${what} su «${it.label ?? it.id}»` : what;
+    history.set(next, { label, group: fieldGroup(el) });
+    markCommitted(el);
+    say(label);
+  }, [history]);
+  const selectedRef = useRef<string | null>(null);
   /** The speed curve: one editor for the inspector's graph and the timeline piece. */
   const curveEdit = useCurveEditing({
-    plan, sources, commit: apply, onDraft: setDraft, setPoint: setCurvePoint, onError: (m) => say(m, true),
+    plan, sources, commit: apply, onDraft: setDraft, onError: (m) => say(m, true),
+    setPoint: (cp) => { setCurvePoint(cp); if (cp) setEffect(null); },
   });
 
   const onDropPayload = (payload: DragPayload, t: number, trackId: string | null) => {
@@ -277,12 +343,18 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const [shellH, setShellH] = useState(700);
   const [shellW, setShellW] = useState(1200);
   const [headerH, setHeaderH] = useState(44);
+  /** Bottom padding of the page this editor takes for itself (see measure). */
+  const [claim, setClaim] = useState(0);
   useLayoutEffect(() => {
     const measure = () => {
       const el = shell.current;
       if (!el) return;
       const parent = el.parentElement;
-      const below = parent ? parseFloat(getComputedStyle(parent).paddingBottom) || 0 : 0;
+      const pad = parent ? parseFloat(getComputedStyle(parent).paddingBottom) || 0 : 0;
+      // The page keeps 4.5rem at the bottom for the phone's tab bar, which is hidden from
+      // md up: on a desktop that band was empty, height the vertical player could use.
+      const below = window.matchMedia("(min-width: 768px)").matches ? Math.min(pad, 8) : pad;
+      setClaim(pad - below);
       setShellH(Math.max(360, window.innerHeight - el.getBoundingClientRect().top - below));
       setShellW(el.getBoundingClientRect().width);
       if (header.current) setHeaderH(Math.ceil(header.current.getBoundingClientRect().height));
@@ -298,9 +370,9 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const narrow = shellW < 760;
   const side = !narrow && monitorPlacement(plan.width, plan.height) === "side";
   const aspect = plan.width / plan.height;
-  const [hTimeline, setHTimeline] = useState(() => read(KEY_HEIGHT, 250, 150));
-  const [wLeft, setWLeft] = useState(() => read(KEY_LEFT, 230, 160));
-  const [wRight, setWRight] = useState(() => read(KEY_RIGHT, 320, 240));
+  const [hTimeline, setHTimeline] = useState(() => read(KEY_HEIGHT, DEFAULT_TIMELINE, MIN_TIMELINE));
+  const [wLeft, setWLeft] = useState(() => read(KEY_LEFT, DEFAULT_LEFT, 160));
+  const [wRight, setWRight] = useState(() => read(KEY_RIGHT, DEFAULT_RIGHT, 240));
   const [wMonitor, setWMonitor] = useState<number | null>(() => {
     const v = Number(localStorage.getItem(KEY_MONITOR));
     return Number.isFinite(v) && v >= MIN_MONITOR ? v : null;
@@ -308,10 +380,14 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const H_HANDLE = 6;
   const bodyH = shellH - headerH;
   const topH = Math.max(170, bodyH - H_HANDLE - hTimeline);
-  const timelineLimit = (v: number) => Math.max(150, Math.min(bodyH - H_HANDLE - 170, v));
-  const monitorMax = sideMonitorMax(bodyH, shellW, aspect);
-  const monitorW = clampSize(wMonitor ?? monitorMax, MIN_MONITOR, monitorMax);
+  const timelineLimit = (v: number) => Math.max(MIN_TIMELINE, Math.min(bodyH - H_HANDLE - 170, v));
+  // The side column runs the whole height of the editor, header row included: a vertical
+  // picture is bound by the height, so every row it shares is a smaller player.
+  const monitorMax = sideMonitorMax(shellH, shellW, aspect, SIDE_CONTROLS);
+  const monitorW = clampSize(wMonitor ?? sideMonitorDefault(monitorMax), MIN_MONITOR, monitorMax);
+  const picture = sidePicture(monitorW, shellH, aspect, SIDE_CONTROLS);
   const store = (k: string) => (v: number) => localStorage.setItem(k, String(Math.round(v)));
+  const reset = (k: string, set: () => void) => () => { localStorage.removeItem(k); set(); };
 
   // Timeline width (for "fit"): everything left of the side monitor.
   const timelineW = narrow ? shellW : side ? shellW - monitorW - 5 : shellW;
@@ -320,8 +396,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const zoomPps = pps ?? fitPps(planDuration(plan), timelineW - 58);
 
   // ---- keys -----------------------------------------------------------------------------
-  const keyState = useRef({ run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit });
-  keyState.current = { run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit };
+  const keyState = useRef({ run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit, effect });
+  keyState.current = { run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit, effect };
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
@@ -357,6 +433,19 @@ export default function EditEditor({ initial }: { initial: EditState }) {
           s.run(cmd);
           return;
         case "rippleDelete": {
+          // A picked effect: ⌫ takes the effect away, never the piece.
+          if (s.effect) {
+            try {
+              const found = findEffect(s.plan, s.effect);
+              const label = found ? `eliminato ${found.mark.name} da «${found.item.label ?? found.item.id}»` : "eliminato l'effetto";
+              history.set(removeEffect(s.plan, s.effect), { label });
+              say(label);
+              setEffect(null);
+            } catch (err) {
+              say(err instanceof Error ? err.message : String(err), true);
+            }
+            return;
+          }
           // A picked point of the curve: ⌫ takes the point away, never the piece.
           const cp = s.curvePoint;
           if (cp && cp.id === s.selectedId) {
@@ -372,13 +461,15 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         case "zoom": setPps((p) => zoom(p ?? zoomPpsRef.current, cmd.dir)); return;
         case "fit": setPps(null); return;
         case "toggleSnap": setSnap((v) => { say(v ? "aggancio spento" : "aggancio acceso"); return !v; }); return;
-        case "undo": history.undo(); say("annullato"); return;
-        case "redo": history.redo(); say("rifatto"); return;
+        // Taken earlier by useHistoryKeys (capture phase); kept so the map stays whole.
+        case "undo": undoRef.current(); return;
+        case "redo": redoRef.current(); return;
         case "help": setHelp((h) => !h); return;
         case "escape":
           setHelp(false);
-          // First Esc lets go of the curve point, the second of the piece.
-          if (s.curvePoint) setCurvePoint(null);
+          // First Esc lets go of the effect or the curve point, the second of the piece.
+          if (s.effect) setEffect(null);
+          else if (s.curvePoint) setCurvePoint(null);
           else setSelectedId(null);
           return;
         case "toggleMonitor": setMonitor((m) => (m === "source" || !sourceClip ? "program" : "source")); return;
@@ -390,6 +481,73 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const zoomPpsRef = useRef(zoomPps);
   zoomPpsRef.current = zoomPps;
 
+  // ---- undo, redo, history ----------------------------------------------------------------
+  /** A curve point being dragged is not a step yet: undo waits for the release. */
+  const undo = () => {
+    if (live.current.draft) return;
+    const off = history.undo();
+    say(off ? `annullato: ${off.label}` : "niente da annullare");
+  };
+  const redo = () => {
+    if (live.current.draft) return;
+    const on = history.redo();
+    say(on ? `rifatto: ${on.label}` : "niente da rifare");
+  };
+  const jump = (id: string) => {
+    if (live.current.draft || id === history.head) return;
+    const to = history.line.steps.find((s) => s.id === id);
+    history.jump(id);
+    if (to) say(`tornato a: ${to.label}`);
+  };
+  /** A dropped step comes back as a new step on top of the one on screen. */
+  const restore = async (id: string, label: string) => {
+    try {
+      const local = history.line.dropped.find((d) => d.id === id)?.plan;
+      const p = local ?? (await editApi.step(id)).plan;
+      apply({ ...p, revision: plan.revision }, `ripristinato: ${label}`);
+    } catch (e) {
+      say(e instanceof Error ? e.message : String(e), true);
+    }
+  };
+  const undoRef = useRef(undo);
+  undoRef.current = undo;
+  const redoRef = useRef(redo);
+  redoRef.current = redo;
+  useHistoryKeys({
+    undo: () => undoRef.current(),
+    redo: () => redoRef.current(),
+    panel: () => setHistoryOpen((o) => !o),
+    leaveField: () => history.closeGroup(),
+  });
+  const undoTitle = history.undoLabel ? `Annulla: ${history.undoLabel}  ⌘Z` : "niente da annullare";
+  const redoTitle = history.redoLabel ? `Rifai: ${history.redoLabel}  ⇧⌘Z` : "niente da rifare";
+  const historyButtons = (
+    <>
+      <Bott size="s" weight="quiet" disabled={!history.canUndo} onClick={undo} title={undoTitle} aria-label="annulla" data-testid="undo">
+        <Undo2 aria-hidden />
+      </Bott>
+      <Bott size="s" weight="quiet" disabled={!history.canRedo} onClick={redo} title={redoTitle} aria-label="rifai" data-testid="redo">
+        <Redo2 aria-hidden />
+      </Bott>
+      <Bott size="s" weight="quiet" active={historyOpen} onClick={() => setHistoryOpen((o) => !o)}
+            title="tutti i passi dalla nascita del piano: clic su uno per tornarci  H" data-testid="history-toggle">
+        <HistoryIcon aria-hidden />cronologia
+      </Bott>
+    </>
+  );
+  const droppedList = history.line.dropped.map((d) => {
+    const meta = droppedMeta.find((m) => m.id === d.id);
+    return { ...d, duration: d.plan ? planDuration(d.plan) : meta?.duration ?? 0, pieces: meta?.pieces ?? 0 };
+  });
+  // The panel sits exactly on the library's slot: while it is open the slot widens to
+  // the panel, so nothing else (inspector, monitor) is covered or cut.
+  const leftW = historyOpen && !narrow ? Math.max(wLeft, 320) : wLeft;
+  const historyPanel = historyOpen && (
+    <HistoryPanel line={history.line} dropped={droppedList} top={headerH} onJump={jump}
+                  height={narrow ? undefined : topH} width={narrow ? Math.min(360, shellW) : leftW}
+                  onRestore={(id, label) => void restore(id, label)} onClose={() => setHistoryOpen(false)} />
+  );
+
   // A selection that the plan no longer has (undo, delete) is dropped.
   useEffect(() => { if (selectedId && !findItem(plan, selectedId)) setSelectedId(null); }, [plan, selectedId]);
   // The curve point belongs to the selected piece, and must still exist (undo, preset).
@@ -400,7 +558,13 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     if (curvePoint.index >= n) setCurvePoint(null);
   }, [plan, selectedId, curvePoint]);
 
+  // The picked effect belongs to the selected piece, and must still exist (undo, delete).
+  useEffect(() => {
+    if (effect && (effect.itemId !== selectedId || !findEffect(plan, effect))) setEffect(null);
+  }, [plan, selectedId, effect]);
+
   const selected = selectedId ? findItem(view, selectedId) : null;
+  selectedRef.current = selectedId;
   const knownSources = useMemo(() => {
     const out: Record<string, SourceInfo> = {};
     for (const [k, v] of Object.entries(sources)) if (v) out[k] = v;
@@ -409,7 +573,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   // ---- pieces of the layout ---------------------------------------------------------
   const libraryPanel = (
-    <aside className="shrink-0 min-w-0 border-r border-neutral-900" style={narrow ? { height: 320 } : { width: wLeft }}>
+    <aside className="shrink-0 min-w-0 border-r border-neutral-900" style={narrow ? { height: 320 } : { width: leftW }}>
       <EditLibrary library={library} plan={plan} marks={marks} sourceId={monitor === "source" ? sourceClip?.id ?? null : null}
                    openClip={(c) => { setSourceClip(c); setMonitor("source"); say(`${clipName(c)} nel monitor sorgente: I e O per ingresso e uscita`); }} />
     </aside>
@@ -419,6 +583,10 @@ export default function EditEditor({ initial }: { initial: EditState }) {
       <EditInspector plan={view} item={selected} sources={sources} apply={applyMerged} onError={(m) => say(m, true)}
                      curve={{ edit: curveEdit, time, onSeek: (t) => { setRate(0); setTime(t); }, point: curvePoint, setPoint: setCurvePoint }}
                      onDelete={() => { if (selected) { apply(rippleDelete(plan, selected.id), "eliminato, buco chiuso"); setSelectedId(null); } }} />
+      {selected && (
+        <EffectsPanel plan={view} item={selected} time={time} selected={effect} onSelect={pickEffect}
+                      onSeek={(t) => { setRate(0); setTime(t); }} apply={apply} applyField={applyMerged} onError={(m) => say(m, true)} />
+      )}
     </aside>
   );
 
@@ -462,7 +630,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
                        aspect={sourceClip.width && sourceClip.height ? `${sourceClip.width} / ${sourceClip.height}` : "9 / 16"} />
       ) : (
         <>
-          <div className="flex-1 min-h-0 w-full flex items-center justify-center">
+          <div className={`${side ? "shrink" : "flex-1"} min-h-0 w-full flex items-center justify-center`}
+               style={side ? { height: picture.height } : undefined}>
             <EditPreview
               plan={view} sources={knownSources} time={time} playing={playing} rate={rate || 1}
               onTime={setTime} onEnded={() => setRate(0)}
@@ -479,8 +648,9 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     <div className="shrink-0 min-h-0" style={{ height: narrow ? 280 : hTimeline }}>
       <EditTimeline
         plan={view} sources={sources} beats={beats} time={time} playing={playing} pps={zoomPps} snap={snap}
-        selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setCurvePoint(null); }}
+        selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setCurvePoint(null); setEffect(null); }}
         curvePoint={curvePoint} curveEdit={curveEdit} scalePlan={draft ? plan : undefined}
+        effect={effect} onEffect={pickEffect} onDraft={setDraft}
         onSeek={(t) => { setRate(0); setTime(t); }}
         onChange={apply} onError={(m) => say(m, true)} onDropPayload={onDropPayload}
         onZoom={(dir) => setPps((p) => zoom(p ?? zoomPps, dir))}
@@ -522,12 +692,12 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   if (narrow) {
     return (
-      <div ref={shell} className="flex flex-col text-neutral-200 overflow-y-auto *:shrink-0" style={{ height: shellH }} data-testid="edit-editor">
+      <div ref={shell} className="relative flex flex-col text-neutral-200 overflow-y-auto *:shrink-0" style={{ height: shellH }} data-testid="edit-editor">
         <header ref={header} className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-2 border-b border-neutral-800">
           <Title>Montaggio</Title>
           {saveBadge}
           <div className="ml-auto flex items-center gap-1.5">
-            <Bott size="s" weight="quiet" disabled={!history.canUndo} onClick={history.undo} aria-label="annulla"><Undo2 aria-hidden /></Bott>
+            {historyButtons}
             <Bott size="s" weight="primary" onClick={() => void exportPlan()} data-testid="export"
                   disabled={!!job && (job.status === "queued" || job.status === "running")}>
               <Download aria-hidden />esporta
@@ -540,103 +710,120 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         {status && <div className={`px-3 py-1 text-[11px] ${status.error ? "text-rose-300" : "text-neutral-400"}`} data-testid="edit-status">{status.text}</div>}
         <div className="border-t border-neutral-900">{inspectorPanel}</div>
         {libraryPanel}
+        {historyPanel}
+      </div>
+    );
+  }
+
+  const headerBar = (
+    <header ref={header} className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-neutral-800">
+      <Title>Montaggio</Title>
+      <span className="text-[12px] text-neutral-400 tabular-nums">
+        {view.tracks.reduce((n, t) => n + t.items.length, 0)} pezzi · {timecode(duration, fps)} · {plan.width}×{plan.height} · {fps} fps
+        {plan.beats ? ` · ${plan.beats.bpm} BPM` : ""}
+      </span>
+      {saveBadge}
+      {status && (
+        <span className={`text-[11px] truncate max-w-[420px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
+              data-testid="edit-status" title={status.text}>
+          {status.error ? "⚠ " : ""}{status.text}
+        </span>
+      )}
+      <div className="ml-auto flex items-center gap-1.5">
+        <Bott size="s" weight="quiet" active={snap} onClick={() => setSnap((v) => !v)} title="aggancio a beat, marker, bordi e testina  n">
+          aggancio {snap ? "sì" : "no"}
+        </Bott>
+        {historyButtons}
+        <Bott size="s" weight="quiet" onClick={() => setHelp((h) => !h)}>
+          <Keyboard aria-hidden />tasti
+        </Bott>
+        {exportBox}
+        {jobError && <span className="text-[11px] text-rose-300 max-w-[260px] truncate" title={jobError}>{jobError}</span>}
+        <Bott size="m" weight="primary" onClick={() => void exportPlan()} data-testid="export"
+              disabled={!!job && (job.status === "queued" || job.status === "running")}
+              title="rende il piano con ffmpeg sul server: il video finisce fra le clip del progetto">
+          <Download aria-hidden />
+          {job && (job.status === "queued" || job.status === "running") ? "esporto…" : "esporta"}
+        </Bott>
+      </div>
+    </header>
+  );
+
+  const helpPanel = help && (
+    <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center" onClick={() => setHelp(false)}>
+      <div className="bg-neutral-950 border border-neutral-800 rounded-sm p-4 max-w-[760px]" onClick={(e) => e.stopPropagation()}
+           data-testid="keys-panel">
+        <div className="text-[12px] text-neutral-300 mb-2">tasti</div>
+        <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-[11.5px]">
+          {[...KEY_HELP, ...HISTORY_KEY_HELP].map(([k, v]) => (
+            <div key={k} className="flex gap-3">
+              <span className="w-32 shrink-0 text-neutral-200">{k}</span>
+              <span className="text-neutral-400">{v}</span>
+            </div>
+          ))}
+        </div>
+        <div className="mt-3 text-[10.5px] text-neutral-400">
+          Ogni modifica si salva da sola in edit.json; «esporta» lo rende in un video nuovo fra le clip del progetto.
+          Tutto cade sul fotogramma ({fps} fps).
+        </div>
+      </div>
+    </div>
+  );
+
+  const rowHandle = (
+    <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline" testId="handle-timeline"
+            compute={(v0, d) => timelineLimit(v0 - d)} onChange={setHTimeline} onEnd={store(KEY_HEIGHT)}
+            onReset={reset(KEY_HEIGHT, () => setHTimeline(timelineLimit(DEFAULT_TIMELINE)))} />
+  );
+  const libraryHandle = (
+    <Handle toward="col" value={wLeft} title="larghezza della libreria" testId="handle-library"
+            compute={(v0, d) => Math.max(160, Math.min(460, v0 + d))} onChange={setWLeft} onEnd={store(KEY_LEFT)}
+            onReset={reset(KEY_LEFT, () => setWLeft(DEFAULT_LEFT))} />
+  );
+
+  if (side) {
+    // Vertical video: the program monitor is a column on the right edge as tall as the
+    // whole editor; the header, library, inspector and timeline share the rest.
+    return (
+      <div ref={shell} className="relative flex text-neutral-200 overflow-hidden" style={{ height: shellH, marginBottom: -claim }}
+           data-testid="edit-editor" data-layout="side">
+        <div className="flex-1 min-w-0 flex flex-col">
+          {headerBar}
+          <div className="flex min-h-0" style={{ height: topH }}>
+            {libraryPanel}
+            {libraryHandle}
+            {inspectorPanel}
+          </div>
+          {rowHandle}
+          {timelinePanel}
+        </div>
+        <Handle toward="col" value={monitorW} title="larghezza del monitor: più larga, video più grande" testId="handle-monitor"
+                compute={(v0, d) => clampSize(v0 - d, MIN_MONITOR, monitorMax)} onChange={setWMonitor} onEnd={store(KEY_MONITOR)}
+                onReset={reset(KEY_MONITOR, () => setWMonitor(null))} />
+        {monitorPanel}
+        {historyPanel}
+        {helpPanel}
       </div>
     );
   }
 
   return (
-    <div ref={shell} className="flex flex-col text-neutral-200 overflow-hidden" style={{ height: shellH }} data-testid="edit-editor">
-      <header ref={header} className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-neutral-800">
-        <Title>Montaggio</Title>
-        <span className="text-[12px] text-neutral-400 tabular-nums">
-          {view.tracks.reduce((n, t) => n + t.items.length, 0)} pezzi · {timecode(duration, fps)} · {plan.width}×{plan.height} · {fps} fps
-          {plan.beats ? ` · ${plan.beats.bpm} BPM` : ""}
-        </span>
-        {saveBadge}
-        {status && (
-          <span className={`text-[11px] truncate max-w-[420px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
-                data-testid="edit-status" title={status.text}>
-            {status.error ? "⚠ " : ""}{status.text}
-          </span>
-        )}
-        <div className="ml-auto flex items-center gap-1.5">
-          <Bott size="s" weight="quiet" active={snap} onClick={() => setSnap((v) => !v)} title="aggancio a beat, marker, bordi e testina  n">
-            aggancio {snap ? "sì" : "no"}
-          </Bott>
-          <Bott size="s" weight="quiet" disabled={!history.canUndo} onClick={() => { history.undo(); say("annullato"); }} title="annulla  ⌘Z" aria-label="annulla">
-            <Undo2 aria-hidden />
-          </Bott>
-          <Bott size="s" weight="quiet" disabled={!history.canRedo} onClick={() => { history.redo(); say("rifatto"); }} title="rifai  ⇧⌘Z" aria-label="rifai">
-            <Redo2 aria-hidden />
-          </Bott>
-          <Bott size="s" weight="quiet" onClick={() => setHelp((h) => !h)}>
-            <Keyboard aria-hidden />tasti
-          </Bott>
-          {exportBox}
-          {jobError && <span className="text-[11px] text-rose-300 max-w-[260px] truncate" title={jobError}>{jobError}</span>}
-          <Bott size="m" weight="primary" onClick={() => void exportPlan()} data-testid="export"
-                disabled={!!job && (job.status === "queued" || job.status === "running")}
-                title="rende il piano con ffmpeg sul server: il video finisce fra le clip del progetto">
-            <Download aria-hidden />
-            {job && (job.status === "queued" || job.status === "running") ? "esporto…" : "esporta"}
-          </Bott>
-        </div>
-      </header>
-
-      {side ? (
-        <div className="flex flex-1 min-h-0">
-          <div className="flex-1 min-w-0 flex flex-col">
-            <div className="flex min-h-0" style={{ height: topH }}>
-              {libraryPanel}
-              <Handle toward="col" value={wLeft} title="larghezza della libreria"
-                      compute={(v0, d) => Math.max(160, Math.min(460, v0 + d))} onChange={setWLeft} onEnd={store(KEY_LEFT)} />
-              {inspectorPanel}
-            </div>
-            <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline"
-                    compute={(v0, d) => timelineLimit(v0 - d)} onChange={setHTimeline} onEnd={store(KEY_HEIGHT)} />
-            {timelinePanel}
-          </div>
-          <Handle toward="col" value={monitorW} title="larghezza del monitor"
-                  compute={(v0, d) => clampSize(v0 - d, MIN_MONITOR, monitorMax)} onChange={setWMonitor} onEnd={store(KEY_MONITOR)} />
-          {monitorPanel}
-        </div>
-      ) : (
-        <>
-          <div className="flex min-h-0" style={{ height: topH }}>
-            {libraryPanel}
-            <Handle toward="col" value={wLeft} title="larghezza della libreria"
-                    compute={(v0, d) => Math.max(160, Math.min(460, v0 + d))} onChange={setWLeft} onEnd={store(KEY_LEFT)} />
-            {monitorPanel}
-            <Handle toward="col" value={wRight} title="larghezza dell'ispettore"
-                    compute={(v0, d) => Math.max(240, Math.min(720, v0 - d))} onChange={setWRight} onEnd={store(KEY_RIGHT)} />
-            {inspectorPanel}
-          </div>
-          <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline"
-                  compute={(v0, d) => timelineLimit(v0 - d)} onChange={setHTimeline} onEnd={store(KEY_HEIGHT)} />
-          {timelinePanel}
-        </>
-      )}
-
-      {help && (
-        <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center" onClick={() => setHelp(false)}>
-          <div className="bg-neutral-950 border border-neutral-800 rounded-sm p-4 max-w-[760px]" onClick={(e) => e.stopPropagation()}
-               data-testid="keys-panel">
-            <div className="text-[12px] text-neutral-300 mb-2">tasti</div>
-            <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-[11.5px]">
-              {KEY_HELP.map(([k, v]) => (
-                <div key={k} className="flex gap-3">
-                  <span className="w-32 shrink-0 text-neutral-200">{k}</span>
-                  <span className="text-neutral-400">{v}</span>
-                </div>
-              ))}
-            </div>
-            <div className="mt-3 text-[10.5px] text-neutral-400">
-              Ogni modifica si salva da sola in edit.json; «esporta» lo rende in un video nuovo fra le clip del progetto.
-              Tutto cade sul fotogramma ({fps} fps).
-            </div>
-          </div>
-        </div>
-      )}
+    <div ref={shell} className="relative flex flex-col text-neutral-200 overflow-hidden" style={{ height: shellH, marginBottom: -claim }}
+         data-testid="edit-editor" data-layout="top">
+      {headerBar}
+      <div className="flex min-h-0" style={{ height: topH }}>
+        {libraryPanel}
+        {libraryHandle}
+        {monitorPanel}
+        <Handle toward="col" value={wRight} title="larghezza dell'ispettore" testId="handle-inspector"
+                compute={(v0, d) => Math.max(240, Math.min(720, v0 - d))} onChange={setWRight} onEnd={store(KEY_RIGHT)}
+                onReset={reset(KEY_RIGHT, () => setWRight(DEFAULT_RIGHT))} />
+        {inspectorPanel}
+      </div>
+      {rowHandle}
+      {timelinePanel}
+      {historyPanel}
+      {helpPanel}
     </div>
   );
 }

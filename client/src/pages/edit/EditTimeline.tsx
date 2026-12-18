@@ -18,6 +18,8 @@ import {
   type DragPayload,
 } from "./logic";
 import { useFrame } from "./useFrames";
+import EffectMarks, { videoLanes } from "./effects/EffectMarks";
+import type { EffectRef } from "../../../../shared/editEffects";
 
 /**
  * The timeline: `@xzdarcy/react-timeline-editor` draws the rows, the ruler, the playhead
@@ -67,6 +69,11 @@ type Props = {
   curveEdit: CurveEditing;
   /** The plan the horizontal scale follows: the committed one while a curve point is dragged. */
   scalePlan?: EditPlan;
+  /** The plan while an effect is dragged (null: the gesture ended). */
+  onDraft: (plan: EditPlan | null) => void;
+  /** The effect picked on the timeline or in the inspector (effects/EffectMarks). */
+  effect: EffectRef | null;
+  onEffect: (ref: EffectRef) => void;
 };
 
 export type CurvePoint = { id: string; index: number };
@@ -425,6 +432,9 @@ export default function EditTimeline(p: Props) {
             <div className="absolute w-[2px] -ml-px bg-emerald-400" style={{ left: x(drop.t), top: H_TIME, height: H_GAP + rowsHeight }} />
           )}
         </div>
+        <EffectMarks plan={plan} pps={pps} scrollLeft={scrollLeft} width={width} time={time} snap={p.snap}
+                     lanes={videoLanes(rows.map((r) => ({ id: r.id, kind: r.kind, height: ROW_H[r.kind]! })), H_TIME + H_GAP)}
+                     selected={p.effect} onSelect={p.onEffect} onDraft={p.onDraft} onChange={p.onChange} />
         {!plan.tracks.some((t) => t.items.length) && (
           <div className="pointer-events-none absolute left-0 right-0 text-center text-[11px] text-neutral-400"
                style={{ top: H_TIME + H_GAP + 22 }}>
@@ -452,16 +462,8 @@ function PieceBlock({ item, fps, pps, kind, selected, curve, overlap, slipDt, al
   const frames = itemFrames(item, fps);
   const w = (frames / fps) * pps;
   const h = ROW_H[kind]! - 4;
-  const fx = item.effects;
-  const tags = [
-    speedTag(item),
-    fx.flashIn ? "flash" : "",
-    fx.punchIn ? "colpo" : "",
-    fx.pushIn ? "spinta" : "",
-    fx.dissolveIn ? "dissolv." : "",
-    fx.fadeIn ? "fade in" : "",
-    fx.fadeOut ? "fade out" : "",
-  ].filter(Boolean);
+  // Effects are drawn where they act, by effects/EffectMarks: only the speed is tagged here.
+  const tags = [speedTag(item)].filter(Boolean);
   const url = kind === "video" && known ? mediaUrl(item.source) : null;
   const tw = Math.max(18, Math.round(h * 0.5625));
   const n = url ? Math.min(400, Math.max(1, Math.ceil(w / tw))) : 0;

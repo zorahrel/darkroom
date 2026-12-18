@@ -16,7 +16,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "playwright/test";
-import { startIsolated, type Isolated } from "./isolated";
+import { openIsolated, type IsolatedPage } from "./isolatedPage";
 
 const API_PORT = Number(process.env.E2E_CURVE_PORT ?? 3547);
 const WEB_PORT = Number(process.env.E2E_CURVE_WEB ?? 4527);
@@ -39,7 +39,7 @@ const plan = {
   markers: [],
 };
 
-let app: Isolated;
+let app: IsolatedPage;
 let page: Page;
 const readPlan = () => app.plan<Plan>();
 const volo = async () => (await readPlan()).tracks[0]!.items.find((i) => i.id === "volo")!;
@@ -48,7 +48,7 @@ test.describe.serial("curva di velocità sulla timeline", () => {
   test.beforeAll(async ({ browser }) => {
     test.setTimeout(120_000);
     // This spec pins the stretching behaviour (the piece gets shorter): durata fissa off.
-    app = await startIsolated(browser, {
+    app = await openIsolated(browser, {
       project: PROJECT, name: "Curva e2e", plan, apiPort: API_PORT, webPort: WEB_PORT, video: OUT,
       storage: { "darkroom.edit.curveFixedLength": "0" },
     });

@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Bott, Checkbox, Field, NumberField } from "../../ui";
+import { Bott, Field, NumberField } from "../../ui";
 import {
   itemEndFrame, itemFrames, itemStartFrame, sourceKey, updateItem,
-  type EditItem, type EditPlan, type Effects, type SourceInfo,
+  type EditItem, type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import { setSourceWindow, srcFrame } from "./logic";
 import SpeedSection from "./SpeedSection";
@@ -10,7 +10,8 @@ import type { CurvePanelCtx } from "./curve/CurvePanel";
 import { timecode } from "../video/time";
 
 /**
- * The selected piece: speed, source in/out at the frame, effects. Every field goes
+ * The selected piece: speed, source in/out at the frame (its effects: effects/EffectsPanel,
+ * mounted under this by EditEditor). Every field goes
  * through a pure operation of `shared/editPlan.ts`; a value the plan refuses (an
  * overlap, a window outside the source) comes back as an error line, the plan stays.
  */
@@ -22,20 +23,6 @@ function Row({ label, children, hint }: { label: string; children: React.ReactNo
     <div className="flex items-center gap-2 py-1 text-[11px]" title={hint}>
       <span className="w-24 shrink-0 text-neutral-400">{label}</span>
       <div className="flex items-center gap-1.5 flex-wrap min-w-0">{children}</div>
-    </div>
-  );
-}
-
-/** One effect: a checkbox that switches it on with sensible values, and its fields. */
-function Fx({ on, label, hint, toggle, children }: {
-  on: boolean; label: string; hint: string; toggle: (v: boolean) => void; children?: React.ReactNode;
-}) {
-  return (
-    <div className="py-1 border-t border-neutral-900/70">
-      <div className="flex items-center gap-2">
-        <Checkbox checked={on} onChange={toggle} title={hint}>{label}</Checkbox>
-      </div>
-      {on && children && <div className="mt-1 pl-5 flex items-center gap-1.5 flex-wrap text-[10.5px] text-neutral-400">{children}</div>}
     </div>
   );
 }
@@ -100,14 +87,6 @@ export default function EditInspector({ plan, item, sources, apply, onError, onD
       onError(e instanceof Error ? e.message : String(e));
     }
   };
-  const fx = item.effects;
-  const setFx = (patch: Partial<Effects>, what: string) => {
-    const next: Effects = { ...fx, ...patch };
-    for (const k of Object.keys(next) as (keyof Effects)[]) if (next[k] === undefined) delete next[k];
-    run(what, () => updateItem(plan, item.id, { effects: next }));
-  };
-  const secs = (v: number) => Math.max(0.01, Math.min(10, Math.round(v * 1000) / 1000));
-  const zoomV = (v: number) => Math.max(1, Math.min(3, Math.round(v * 1000) / 1000));
   const isVideo = plan.tracks.find((t) => t.items.some((x) => x.id === item.id))?.kind === "video";
 
   return (
@@ -149,45 +128,6 @@ export default function EditInspector({ plan, item, sources, apply, onError, onD
         </Row>
       )}
 
-      {isVideo && (
-        <div className="mt-2">
-          <div className="text-[10px] uppercase tracking-wide text-neutral-500 mb-0.5">effetti</div>
-          <Fx on={fx.flashIn !== undefined} label="flash in" hint="lampo bianco in testa al pezzo che sfuma sull'immagine"
-              toggle={(v) => setFx({ flashIn: v ? 0.25 : undefined }, v ? "flash in" : "tolto il flash")}>
-            durata <NumberField value={fx.flashIn ?? 0.25} min={0.01} max={10} step={0.05} width={62}
-                                onChange={(x) => setFx({ flashIn: secs(x) }, "flash in")} /> s
-          </Fx>
-          <Fx on={!!fx.punchIn} label="colpo di zoom" hint="sul taglio parte ingrandito e torna a 1 in poco tempo"
-              toggle={(v) => setFx({ punchIn: v ? { scale: 1.15, duration: 0.3 } : undefined }, v ? "colpo di zoom" : "tolto il colpo di zoom")}>
-            da <NumberField value={fx.punchIn?.scale ?? 1.15} min={1} max={3} step={0.01} width={62}
-                            onChange={(x) => setFx({ punchIn: { scale: zoomV(x), duration: fx.punchIn?.duration ?? 0.3 } }, "colpo di zoom")} />×
-            in <NumberField value={fx.punchIn?.duration ?? 0.3} min={0.01} max={10} step={0.05} width={62}
-                            onChange={(x) => setFx({ punchIn: { scale: fx.punchIn?.scale ?? 1.15, duration: secs(x) } }, "colpo di zoom")} /> s
-          </Fx>
-          <Fx on={!!fx.pushIn} label="spinta lenta" hint="zoom lineare lungo tutto il pezzo (1 = inquadratura piena)"
-              toggle={(v) => setFx({ pushIn: v ? { from: 1, to: 1.06 } : undefined }, v ? "spinta lenta" : "tolta la spinta")}>
-            da <NumberField value={fx.pushIn?.from ?? 1} min={1} max={3} step={0.01} width={62}
-                            onChange={(x) => setFx({ pushIn: { from: zoomV(x), to: fx.pushIn?.to ?? 1.06 } }, "spinta lenta")} />×
-            a <NumberField value={fx.pushIn?.to ?? 1.06} min={1} max={3} step={0.01} width={62}
-                           onChange={(x) => setFx({ pushIn: { from: fx.pushIn?.from ?? 1, to: zoomV(x) } }, "spinta lenta")} />×
-          </Fx>
-          <Fx on={fx.dissolveIn !== undefined} label="dissolvenza in" hint="incrocio col pezzo prima (usa la sua coda oltre l'uscita)"
-              toggle={(v) => setFx({ dissolveIn: v ? 0.5 : undefined }, v ? "dissolvenza" : "tolta la dissolvenza")}>
-            durata <NumberField value={fx.dissolveIn ?? 0.5} min={0.01} max={10} step={0.05} width={62}
-                                onChange={(x) => setFx({ dissolveIn: secs(x) }, "dissolvenza")} /> s
-          </Fx>
-          <Fx on={fx.fadeIn !== undefined} label="fade in" hint="dal nero in testa"
-              toggle={(v) => setFx({ fadeIn: v ? 0.5 : undefined }, v ? "fade in" : "tolto il fade in")}>
-            durata <NumberField value={fx.fadeIn ?? 0.5} min={0.01} max={10} step={0.05} width={62}
-                                onChange={(x) => setFx({ fadeIn: secs(x) }, "fade in")} /> s
-          </Fx>
-          <Fx on={fx.fadeOut !== undefined} label="fade out" hint="al nero in coda"
-              toggle={(v) => setFx({ fadeOut: v ? 0.5 : undefined }, v ? "fade out" : "tolto il fade out")}>
-            durata <NumberField value={fx.fadeOut ?? 0.5} min={0.01} max={10} step={0.05} width={62}
-                                onChange={(x) => setFx({ fadeOut: secs(x) }, "fade out")} /> s
-          </Fx>
-        </div>
-      )}
     </div>
   );
 }

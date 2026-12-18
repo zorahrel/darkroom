@@ -6,8 +6,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { buildRenderArgs } from "../server/edit";
+import { moveEffect } from "../shared/editEffects";
 import {
-  coverSize, frameAtSource, frameState, sourceAtFrame, sourceFrameIndex, videoSegments, zoomedSize,
+  coverSize, frameAtSource, frameState, sourceAtFrame, sourceFrameIndex, validatePlan, videoSegments, zoomedSize,
   type EditPlan, type FrameLayer,
 } from "../shared/editPlan";
 
@@ -118,43 +119,90 @@ describe("frameState = grafo ffmpeg del render", () => {
     expect(sourceFrameIndex(plan.tracks[0]!.items[0]!, 7, 24, 24)).toBe(7);
   });
 
-  test("grafo del render: ogni fotogramma sorgente cade dove l'anteprima lo mostra (remapInput)", () => {
-    const items = plan.tracks[0]!.items;
+  test("grafo del render, pezzo rallentato: ogni fotogramma sorgente cade dove l'anteprima lo mostra (remapInput)", () => {
+    const item = plan.tracks[0]!.items[1]!; // b: 0.5x, interpolated
+    const len = 77;
     // One input per piece, in order: -ss X -t Y -i path.
     const seeks = graph.flatMap((a, i) => (a === "-ss" ? [Number(graph[i + 1])] : []));
+    const chain = pieceChain(1);
+    // No rate filter after the remap: the old `minterpolate=fps=48,...,fps=24` duplicated frames.
+    expect(chain).not.toMatch(/setpts=PTS\/|,fps=\d/);
+    expect(chain).toContain(`settb=1/${fps * 1000}`);
+    expect(chain).toContain(`minterpolate=fps=${fps}:mi_mode=mci`);
+    expect(chain).toContain(`trim=end_frame=${len}`);
+    // The seek lands half a frame before the first frame read (that one decodes first).
+    const first = Math.round(seeks[1]! * 24 + 0.5);
+    const pre = Number(/tpad=start=(\d+):start_mode=clone/.exec(chain)![1]);
+    const pts = setptsOf(chain);
+    const span = Math.ceil(sourceAtFrame(item, len, fps) * 24) - first + 4;
+    const covered = { head: false, tail: false };
+    for (let n = pre; n < pre + span; n++) {
+      const want = frameAtSource(item, (first + n - pre) / 24, fps);
+      expect(Math.abs(pts(n) / 1000 - want)).toBeLessThanOrEqual(0.5001 / 1000); // ticks are whole
+      expect(pts(n)).toBeGreaterThan(pts(n - 1));
+      if (pts(n) <= 0) covered.head = true;
+      if (pts(n) >= (len - 1) * 1000) covered.tail = true;
+    }
+    // The interpolator holds a source frame at or before output frame 0 and at or after the last.
+    expect(covered).toEqual({ head: true, tail: true });
+    // 0.5x: each source frame spans 77 / (1.6 * 24) output frames.
+    expect(Math.abs(pts(10) - pts(9) - (1000 * 77) / (1.6 * 24))).toBeLessThanOrEqual(1);
+  });
+
+  test("grafo del render, pezzi a passo intero (1×, 2×): il fotogramma sorgente più vicino, come l'anteprima", () => {
+    const seeks = graph.flatMap((a, i) => (a === "-ss" ? [Number(graph[i + 1])] : []));
     const cases = [
-      { i: 0, item: items[0]!, len: 60 }, // 48 + 12 of dissolve tail
-      { i: 1, item: items[1]!, len: 77 },
-      { i: 3, item: items[2]!, len: 48 },
+      { seg: 0, input: 0, item: plan.tracks[0]!.items[0]!, len: 60, M: 1 }, // 1x, 48 frames + 12 of dissolve tail
+      { seg: 3, input: 2, item: plan.tracks[0]!.items[2]!, len: 48, M: 2 }, // 2x
     ];
-    cases.forEach(({ i, item, len }, input) => {
-      const chain = pieceChain(i);
-      // No rate filter after the remap: the old `setpts=PTS/2,fps=24` and
-      // `minterpolate=fps=48,...,fps=24` duplicated frames.
-      expect(chain).not.toMatch(/setpts=PTS\/|,fps=\d/);
-      expect(chain).toContain(`settb=1/${fps * 1000}`);
-      expect(chain).toContain(`minterpolate=fps=${fps}:mi_mode=mci`);
+    for (const { seg, input, item, len, M } of cases) {
+      const chain = pieceChain(seg);
+      expect(chain).not.toContain("minterpolate");
+      expect(chain).not.toMatch(/,fps=\d/);
+      expect(chain).toContain(`settb=1/${fps},setpts=N,`);
+      if (M > 1) expect(chain).toContain(`select='not(mod(n,${M}))'`);
+      else expect(chain).not.toContain("select=");
       expect(chain).toContain(`trim=end_frame=${len}`);
-      // The seek lands half a frame before the first frame read (that one decodes first);
-      // a piece that reads from the source's 0 seeks to 0.
-      const first = seeks[input]! > 0 ? Math.round(seeks[input]! * 24 + 0.5) : 0;
-      const pre = Number(/tpad=start=(\d+):start_mode=clone/.exec(chain)![1]);
-      const pts = setptsOf(chain);
-      const span = Math.ceil(sourceAtFrame(item, len, fps) * 24) - first + 4;
-      const covered = { head: false, tail: false };
-      for (let n = pre; n < pre + span; n++) {
-        const want = frameAtSource(item, (first + n - pre) / 24, fps);
-        expect(Math.abs(pts(n) / 1000 - want)).toBeLessThanOrEqual(0.5001 / 1000); // ticks are whole
-        expect(pts(n)).toBeGreaterThan(pts(n - 1));
-        if (pts(n) <= 0) covered.head = true;
-        if (pts(n) >= (len - 1) * 1000) covered.tail = true;
-      }
-      // The interpolator holds a source frame at or before output frame 0 and at or after the last.
-      expect(covered).toEqual({ head: true, tail: true });
-    });
-    // 0.5x: each source frame spans 77 / (1.6 * 24) output frames; 2x: half a frame.
-    const step = (i: number, n: number) => setptsOf(pieceChain(i))(n + 1) - setptsOf(pieceChain(i))(n);
-    expect(Math.abs(step(1, 10) - (1000 * 77) / (1.6 * 24))).toBeLessThanOrEqual(1);
-    expect(step(3, 10)).toBe(500);
+      // Decoded frame 0 is j0 (seek half a frame before it, or 0); output k is j0 + M * k.
+      const j0 = seeks[input]! > 0 ? Math.round(seeks[input]! * 24 + 0.5) : 0;
+      for (let k = 0; k < len; k++) expect(j0 + M * k).toBe(sourceFrameIndex(item, k, fps, 24));
+    }
+  });
+});
+
+describe("colpo spostato dall'editor: anteprima e render sullo stesso fotogramma", () => {
+  // A curved piece (slow, then fast) with the drago's hit, moved by the editor operation.
+  const curved: EditPlan = {
+    version: 1, fps, width: 1080, height: 1920, markers: [], beats: null, music: null,
+    tracks: [{ id: "v1", kind: "video", items: [
+      { id: "volo", source: 1, in: 0, out: 2, start: 0, speed: 1, effects: {} },
+      { id: "attacco", source: 1, in: 6, out: 12, start: 2, speed: 1,
+        speedCurve: [{ t: 0, speed: 0.5 }, { t: 0.6, speed: 0.5 }, { t: 1, speed: 2 }],
+        effects: { hits: [{ src: 9.42, flash: 0.25, punch: { scale: 1.15, duration: 0.3 } }] } },
+    ] }],
+  };
+  const valid = validatePlan(curved);
+  if (!valid.ok) throw new Error(valid.errors.join("; "));
+  const target = 31; // local frame of "attacco"
+  const moved = moveEffect(valid.plan, { itemId: "attacco", kind: "hit", index: 0 }, target).plan;
+  const g = buildRenderArgs(moved, resolved, "/out.mp4").args;
+  const chains = g[g.indexOf("-filter_complex") + 1]!.split(";");
+  const start = 48; // "volo" lasts 2 s
+
+  test("il render taglia il flash e parte lo zoom esattamente sul fotogramma nuovo", () => {
+    // The flash: the piece is cut at the hit frame and the stretch from there fades from white.
+    expect(chains.some((l) => l.startsWith("[f1_1]trim=start_frame=" + target + ",") && l.includes("color=white"))).toBe(true);
+    // The zoom: frame-based expression that switches on at n >= target.
+    expect(chains.find((l) => l.startsWith("[1:v]") && l.includes("split="))!).toContain(`gte(n,${target})`);
+  });
+
+  test("frameState: flash pieno e zoom 1,15 sul fotogramma, niente un fotogramma prima", () => {
+    const at = (f: number) => frameState(moved, (f + 0.5) / fps).base!;
+    expect(at(start + target).flash).toBe(1);
+    expect(at(start + target).zoom).toBeCloseTo(1.15, 9);
+    expect(at(start + target - 1).flash).toBe(0);
+    expect(at(start + target - 1).zoom).toBe(1);
+    // Half way through the flash (0.25 s = 6 frames) the preview and the ffmpeg fade agree.
+    expect(at(start + target + 3).flash).toBeCloseTo(0.5, 9);
   });
 });

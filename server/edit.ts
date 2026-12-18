@@ -209,7 +209,8 @@ function lookupExpr(vals: number[], lo: number, hi: number, tail: string): strin
 }
 
 /**
- * Time remapping, the ONE road for every speed (constant, slow, fast or a curve).
+ * Time remapping for every speed (constant, slow, fast or a curve); a constant piece that
+ * steps a whole number of source frames per output frame takes `pickInput` instead.
  *
  * Each source frame gets, as its timestamp, the timeline instant at which the piece shows
  * it (the inverse of `sourceAtFrame`, the same map the preview reads), written frame by
@@ -227,6 +228,8 @@ function lookupExpr(vals: number[], lo: number, hi: number, tail: string): strin
  */
 export function remapInput(item: EditItem, len: number, fps: number, src: ResolvedSource): { ss: number; t: number; filters: string[] } {
   const r = src.fps && src.fps > 0 ? src.fps : fps;
+  const whole = wholeStep(item, fps, r);
+  if (whole) return pickInput(item, len, fps, r, whole, src.duration);
   const pFirst = sourceAtFrame(item, 0, fps) * r;
   const pLast = sourceAtFrame(item, len - 1, fps) * r;
   const count = Math.max(1, Math.floor(src.duration * r + 1e-6));
@@ -254,6 +257,45 @@ export function remapInput(item: EditItem, len: number, fps: number, src: Resolv
       // Frames before the piece's first instant were only there to interpolate from.
       "trim=start=0",
       "setpts=PTS-STARTPTS",
+      `tpad=stop_mode=clone:stop=${len}`,
+      `trim=end_frame=${len}`,
+    ],
+  };
+}
+
+/**
+ * Source frames per output frame of a constant piece when that is a whole number (1x or 2x
+ * of a source at the plan's rate), else 0. Such a piece needs no interpolation: output
+ * frame k is source frame j0 + M * k, the nearest one, exactly what the preview shows.
+ * Interpolating it anyway (measured on the drago, attack at 1x with in = 9.42 s, 0.08 of a
+ * frame off the grid) redrew every frame at 8% between two source frames: 3.7% of the
+ * pixels away from the preview on a fast frame, and a motion search on every frame for
+ * nothing (a third of the drago's render time).
+ */
+function wholeStep(item: EditItem, fps: number, r: number): number {
+  if (item.speedCurve) return 0;
+  const m = ((item.out - item.in) / itemFrames(item, fps)) * r;
+  const M = Math.round(m);
+  return M >= 1 && Math.abs(m - M) < 1e-6 ? M : 0;
+}
+
+/** Read for a whole-step piece: every M-th source frame from the nearest to `in`, re-timed on the grid. */
+function pickInput(item: EditItem, len: number, fps: number, r: number, M: number, duration: number): { ss: number; t: number; filters: string[] } {
+  // Same rounding as `sourceFrameIndex`, the preview's pick.
+  const j0 = Math.max(0, Math.round(sourceAtFrame(item, 0, fps) * r - 1e-6));
+  const count = Math.max(1, Math.floor(duration * r + 1e-6));
+  const realLast = Math.max(j0, Math.min(j0 + M * (len - 1), count - 1));
+  const ss = j0 > 0 ? (j0 - 0.5) / r : 0;
+  return {
+    ss,
+    t: (realLast + 0.5) / r - ss,
+    filters: [
+      ...(M > 1 ? [`select='not(mod(n,${M}))'`] : []),
+      // The plan's time base, as every other segment has: xfade refuses to join two pieces
+      // whose time bases differ (the source's is 1/12288).
+      `settb=1/${fps}`,
+      "setpts=N",
+      // A source that ends early holds its last frame.
       `tpad=stop_mode=clone:stop=${len}`,
       `trim=end_frame=${len}`,
     ],
@@ -328,6 +370,9 @@ export function buildRenderArgs(plan: EditPlan, resolved: Resolved, outPath: str
     for (const h of itemHits(it, fps)) {
       if (h.punch) z.push(`(1+${num(h.punch.scale - 1)}*if(gte(n,${h.frame}),max(0,1-(n-${h.frame})/${num(fps * h.punch.duration)}),0))`);
     }
+    // A zoom changes the frame size per frame and crop re-centres on it. ffmpeg 9.0.1 (the
+    // PC's gyan build, 12/2026) keeps crop's first offset instead: push and punch frames come
+    // out off-centre there. 9.1 re-centres (measured, bench of 17/12).
     const scale = z.length
       ? `scale=w='trunc(${bw}*${z.join("*")}/2)*2':h='trunc(${bh}*${z.join("*")}/2)*2':eval=frame:flags=lanczos`
       : `scale=${bw}:${bh}:flags=lanczos`;
