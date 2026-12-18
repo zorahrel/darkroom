@@ -20,13 +20,13 @@ const MEDIA = join(homedir(), ".topics/media/drago-editor");
 const MUSIC = "audio/Virtual Riot - Shit's On Fire.wav";
 const FPS = 24;
 const END = 16.25;
-// Measured 18/12 in Chromium over 3 runs: ArrayBuffer backing up to 501 MB (the frame cache
+// Measured 18/12 in Chromium over 3 runs: ArrayBuffer backing up to 508 MB (the frame cache
 // alone is 400 MB by design, frames.ts CACHE_BUDGET), JS heap 8-34 MB, at most 6 VideoFrames
-// open (the one on screen plus what the running decoder holds ahead), also at rest. A leak
-// grows with the ~3000 frames decoded per test instead.
+// open (the one on screen plus what the running decoder holds ahead), also at rest; macOS
+// WebKit holds up to 10. A leak grows with the ~3000 frames decoded per test instead.
 const MAX_BACKING_MB = 650;
 const MAX_HEAP_MB = 80;
-const MAX_OPEN_FRAMES = 8;
+const MAX_OPEN_FRAMES = 12;
 
 // edit-ritmo-attilio-2126.json, the source pointed at the throw-away copy of clip 7.
 const plan = {
