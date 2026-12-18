@@ -9,7 +9,7 @@
  */
 import {
   EditError, MAX_SPEED, MIN_SPEED, canPlace, closeGap, findItem, itemAt, itemEndFrame, itemFrames,
-  itemStartFrame, planDuration, planFrames, rippleDelete, snapTargets, snapTime, sourceKey, splitAt, toFrame,
+  isMusicItem, itemStartFrame, planDuration, planFrames, rippleDelete, snapTargets, snapTime, sourceKey, splitAt, toFrame,
   trimEnd, trimStart,
   type EditItem, type EditPlan, type EditTrack, type SourceInfo, type SourceRef,
 } from "../../../../shared/editPlan";
@@ -220,6 +220,8 @@ export function keyCommand(e: KeyInput): Command | null {
   if (mod) {
     if (k === "z") return e.shiftKey ? { kind: "redo" } : { kind: "undo" };
     if (k === "y" && e.ctrlKey) return { kind: "redo" };
+    // ⌘B: the blade of Premiere and Resolve (B alone does the same here).
+    if (k === "b" && !e.shiftKey && !e.altKey) return { kind: "split" };
     return null; // ⌘C, ⌘R, ⌘L… stay the browser's
   }
   if (e.altKey) return null;
@@ -256,7 +258,7 @@ export const KEY_HELP: [string, string][] = [
   ["← →", "un fotogramma"],
   ["⇧← ⇧→  ↑ ↓", "taglio precedente / successivo"],
   ["inizio · fine", "capo e coda"],
-  ["b", "taglia il pezzo alla testina"],
+  ["b · ⌘B", "taglia alla testina il pezzo scelto (anche la musica), o quello sotto la testina"],
   ["q", "toglie l'inizio del pezzo fino alla testina, il resto scorre"],
   ["w", "toglie la fine del pezzo dalla testina, il resto scorre"],
   ["⌫ · canc", "elimina il pezzo scelto e chiude il buco (sul vuoto: chiude il buco; su un punto della curva: toglie il punto)"],
@@ -269,6 +271,9 @@ export const KEY_HELP: [string, string][] = [
   ["⌘Z · ⇧⌘Z", "annulla · rifai"],
   ["trascina un pezzo", "lo sposta (rosso: si sovrapporrebbe)"],
   ["tira un bordo", "accorcia o allunga il pezzo"],
+  ["musica: clic", "la sceglie: volume in dB e dissolvenze nell'ispettore"],
+  ["musica: angoli in alto", "trascina il quadratino: dissolvenza in entrata o in uscita"],
+  ["altoparlante della traccia", "silenzia o riaccende una traccia audio (la musica compresa)"],
   ["⌥ trascina dentro", "slip: cambia cosa si vede, il pezzo resta fermo"],
   ["curva sul pezzo scelto", "trascina un punto: su e giù la velocità, ⇧ fine · doppio clic sulla linea: un punto · ⌥-clic: lo toglie"],
   ["trascina dalla libreria", "aggiunge un pezzo dove lo lasci"],
@@ -470,4 +475,30 @@ export function setSourceWindow(plan: EditPlan, itemId: string, inS: number, out
     return x;
   });
   return { ...plan, tracks: plan.tracks.map((t) => (t.id === track.id ? { ...t, items } : t)) };
+}
+
+// ---- Names of the steps --------------------------------------------------------------
+// Every gesture is one step of the history with a name in Attilio's words: the music is
+// «la musica», a piece is its name in «», an instant reads 0:05.20, a shift +0,25 s.
+
+/** "0:05.20": minutes, seconds and hundredths. */
+export function clock(t: number): string {
+  const cs = Math.max(0, Math.round(t * 100));
+  const sec = Math.floor(cs / 100);
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}.${String(cs % 100).padStart(2, "0")}`;
+}
+
+/** "+0,25 s" / "−1,50 s". */
+export const signedSec = (d: number): string => `${d >= 0 ? "+" : "−"}${Math.abs(d).toFixed(2).replace(".", ",")} s`;
+
+/** How a step names a piece: «la musica» for a clip of the music track, «name» otherwise. */
+export function pieceName(plan: EditPlan, itemId: string): string {
+  if (isMusicItem(plan, itemId)) return "la musica";
+  const it = findItem(plan, itemId);
+  return `«${it?.label ?? itemId}»`;
+}
+
+/** The feminine past participle for the music, the masculine for a piece: «tagliata la musica», «tagliato «volo»». */
+export function stepVerb(plan: EditPlan, itemId: string, masc: string): string {
+  return isMusicItem(plan, itemId) ? `${masc.replace(/o$/, "a")} ${pieceName(plan, itemId)}` : `${masc} ${pieceName(plan, itemId)}`;
 }

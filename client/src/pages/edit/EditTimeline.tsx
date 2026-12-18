@@ -3,9 +3,10 @@ import type { TimelineAction, TimelineRow } from "@xzdarcy/timeline-engine";
 import "@xzdarcy/react-timeline-editor/dist/react-timeline-editor.css";
 import "./timeline.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Volume2, VolumeX } from "lucide-react";
 import {
-  canPlace, curveOf, findItem, frameAtSource, itemEndFrame, itemFrames, itemStartFrame, meanSpeed, move,
-  planDuration, slipItem, sourceKey, toFrame, trimEnd, trimStart,
+  MUSIC_TRACK, canPlace, curveOf, findItem, frameAtSource, itemEndFrame, itemFrames, itemStartFrame, meanSpeed, move,
+  planDuration, setTrackMuted, slipItem, sourceKey, toFrame, trimEnd, trimStart,
   type EditItem, type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import type { SpeedPoint } from "../../../../shared/speedCurve";
@@ -16,11 +17,12 @@ import { CURVE_GRID, curvePath, gridLabels, speedLabel, speedTag, speedToY, type
 import type { CurveEditing } from "./curve/useCurveEditing";
 import type { Beats } from "./api";
 import {
-  DRAG_TYPE, START_LEFT, clientXToTime, maxScrollLeft, rulerLabel, rulerStep, snapEdge, snapMove,
-  timeToPx, timelineContentWidth, videoGaps,
+  DRAG_TYPE, START_LEFT, clientXToTime, clock, maxScrollLeft, pieceName, rulerLabel, rulerStep, signedSec, snapEdge, snapMove,
+  stepVerb, timeToPx, timelineContentWidth, videoGaps,
   type DragPayload,
 } from "./logic";
 import Filmstrip from "./Filmstrip";
+import AudioClip from "./AudioClip";
 import EffectMarks, { videoLanes } from "./effects/EffectMarks";
 import type { EffectRef } from "../../../../shared/editEffects";
 
@@ -53,7 +55,6 @@ import type { EffectRef } from "../../../../shared/editEffects";
  * undo history once, on release.
  */
 
-const MUSIC_ID = "__music";
 const H_TIME = 32;
 const H_GAP = 10; // the component's edit area has margin-top: 10px
 const ROW_H: Record<string, number> = { video: 64, audio: 34, music: 52 };
@@ -161,39 +162,37 @@ export default function EditTimeline(p: Props) {
   // Never narrower than the window: the rows still fill it when the plan is short.
   const rowsWidth = Math.max(START_LEFT + contentWidth, width);
 
-  // ---- rows: tracks, then the music -------------------------------------------------
-  const rows: { id: string; kind: "video" | "audio" | "music"; name: string }[] = useMemo(() => {
-    const out: { id: string; kind: "video" | "audio" | "music"; name: string }[] = [];
+  // ---- rows: one per track; the music track is a taller audio row named «Musica» ---------
+  type RowKind = "video" | "audio" | "music";
+  const rows: { id: string; kind: RowKind; name: string; muted: boolean }[] = useMemo(() => {
+    const out: { id: string; kind: RowKind; name: string; muted: boolean }[] = [];
     let v = 0, a = 0;
-    for (const t of plan.tracks) out.push({ id: t.id, kind: t.kind, name: t.kind === "video" ? `V${++v}` : `A${++a}` });
-    if (plan.music) out.push({ id: MUSIC_ID, kind: "music", name: "Musica" });
+    for (const t of plan.tracks) {
+      const music = t.kind === "audio" && t.id === MUSIC_TRACK;
+      out.push({ id: t.id, kind: music ? "music" : t.kind, name: t.kind === "video" ? `V${++v}` : music ? "Musica" : `A${++a}`, muted: !!t.muted });
+    }
     return out;
-  }, [plan.tracks, plan.music]);
+  }, [plan.tracks]);
+  const rowKind = (trackId: string): RowKind => rows.find((r) => r.id === trackId)?.kind ?? "audio";
 
   const editorData: TimelineRow[] = useMemo(() => {
     void gen;
     const data: TimelineRow[] = plan.tracks.map((t) => ({
       id: t.id,
-      rowHeight: ROW_H[t.kind],
+      rowHeight: ROW_H[rowKind(t.id)],
       actions: t.items.map((it) => ({
         id: it.id,
         start: itemStartFrame(it, fps) / fps,
         end: itemEndFrame(it, fps) / fps,
-        effectId: t.kind,
+        effectId: rowKind(t.id),
         selected: it.id === p.selectedId,
         movable: !alt,
         flexible: !alt,
       })),
     }));
-    if (plan.music) {
-      data.push({
-        id: MUSIC_ID,
-        rowHeight: ROW_H.music,
-        actions: [{ id: MUSIC_ID, start: 0, end: Math.max(duration, 1 / fps), effectId: "music", movable: false, flexible: false }],
-      });
-    }
     return data;
-  }, [plan, fps, p.selectedId, alt, gen, duration]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan, fps, p.selectedId, alt, gen, rows]);
 
   const zoomFrame = () => ({
     viewport: width, planEnd: duration, limits: zoomLimits(live.current.fitPps, width, fps),
@@ -294,7 +293,6 @@ export default function EditTimeline(p: Props) {
 
   // ---- moves ----------------------------------------------------------------------------
   const onActionMoving = ({ action, row, start, end }: { action: TimelineAction; row: TimelineRow; start: number; end: number }) => {
-    if (action.id === MUSIC_ID) return false;
     const it = findItem(plan, action.id);
     if (!it) return false;
     const s = snapMove(plan, start, end - start, snapOpts(it.id));
@@ -307,7 +305,8 @@ export default function EditTimeline(p: Props) {
       const s = snapMove(plan, start, end - start, snapOpts(it.id));
       if (toFrame(s.start, fps) !== itemStartFrame(it, fps)) {
         try {
-          p.onChange(move(plan, it.id, s.start, row.id), `spostato «${it.label ?? it.id}»`);
+          const d = toFrame(s.start, fps) / fps - itemStartFrame(it, fps) / fps;
+          p.onChange(move(plan, it.id, s.start, row.id), `${stepVerb(plan, it.id, "spostato")} di ${signedSec(d)}`);
         } catch (e) {
           p.onError(e instanceof Error ? e.message : String(e));
         }
@@ -344,14 +343,13 @@ export default function EditTimeline(p: Props) {
     const it = findItem(plan, action.id);
     if (it) {
       try {
-        const name = it.label ?? it.id;
         if (dir === "left") {
           const t = snapEdge(plan, start, snapOpts(it.id)).t;
-          if (toFrame(t, fps) !== itemStartFrame(it, fps)) p.onChange(trimStart(plan, it.id, t), `accorciato l'inizio di «${name}»`);
+          if (toFrame(t, fps) !== itemStartFrame(it, fps)) p.onChange(trimStart(plan, it.id, t), `${stepVerb(plan, it.id, "rifilato")}: ora inizia a ${clock(t)}`);
         } else {
           const t = snapEdge(plan, end, snapOpts(it.id)).t;
           if (toFrame(t, fps) !== itemEndFrame(it, fps)) {
-            p.onChange(trimEnd(plan, it.id, t, { sourceDuration: srcDur(it) }), `cambiata la fine di «${name}»`);
+            p.onChange(trimEnd(plan, it.id, t, { sourceDuration: srcDur(it) }), `${stepVerb(plan, it.id, "rifilato")}: ora finisce a ${clock(t)}`);
           }
         }
       } catch (e) {
@@ -361,16 +359,15 @@ export default function EditTimeline(p: Props) {
     done();
   };
 
-  // ---- slip (⌥ + drag inside a piece) and the song's offset (⌥ + drag on the music) ----
+  // ---- slip (⌥ + drag inside a piece: the music too, the song slides under its clip) ----
   const startSlip = (e: React.PointerEvent, id: string) => {
     if (!e.altKey || e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
     const x0 = e.clientX;
-    const isMusic = id === MUSIC_ID;
-    const it = isMusic ? null : findItem(plan, id);
-    if (!isMusic && !it) return;
-    const speed = it ? meanSpeed(it) : 1;
+    const it = findItem(plan, id);
+    if (!it) return;
+    const speed = meanSpeed(it);
     // Content follows the hand: dragging right shows what came EARLIER in the source.
     const dtOf = (x: number) => Math.round((-(x - x0) / pps) * speed * fps) / fps;
     const mv = (ev: PointerEvent) => setGesture({ kind: "slip", id, dt: dtOf(ev.clientX) });
@@ -380,18 +377,9 @@ export default function EditTimeline(p: Props) {
       const cur = live.current;
       const dt = dtOf(ev.clientX);
       if (dt) {
-        if (isMusic && cur.plan.music) {
-          const offset = Math.max(0, Math.round((cur.plan.music.offset + dt) * 1000) / 1000);
-          const moved = offset - cur.plan.music.offset;
-          // The beat grid is the song's: it travels with it on the timeline.
-          const b = cur.plan.beats;
-          const beats = b ? { ...b, firstBeat: Math.round((((b.firstBeat - moved) % (60 / b.bpm)) + 60 / b.bpm) % (60 / b.bpm) * 1e6) / 1e6 } : b;
-          cur.onChange({ ...cur.plan, music: { ...cur.plan.music, offset }, beats }, `musica spostata: parte da ${offset.toFixed(3)} s della canzone`);
-        } else if (it) {
-          const d = cur.sources[sourceKey(it.source)]?.duration;
-          if (d === undefined) cur.onError("durata della sorgente sconosciuta: slip non possibile");
-          else cur.onChange(slipItem(cur.plan, it.id, dt, d), `slip di «${it.label ?? it.id}»`);
-        }
+        const d = cur.sources[sourceKey(it.source)]?.duration;
+        if (d === undefined) cur.onError("durata della sorgente sconosciuta: slip non possibile");
+        else cur.onChange(slipItem(cur.plan, it.id, dt, d), `slip di ${pieceName(cur.plan, it.id)}: ${signedSec(dt)} nella sorgente`);
       }
       done();
     };
@@ -445,17 +433,23 @@ export default function EditTimeline(p: Props) {
 
   // ---- rendering of the pieces ------------------------------------------------------
   const getActionRender = (action: TimelineAction) => {
-    if (action.id === MUSIC_ID) {
-      return (
-        <MusicBlock plan={plan} beats={p.beats} pps={pps} dt={gesture?.kind === "slip" && gesture.id === MUSIC_ID ? gesture.dt : 0}
-                    onPointerDown={(e) => startSlip(e, MUSIC_ID)} />
-      );
-    }
     const it = findItem(plan, action.id);
     if (!it) return null;
     const g = gesture && gesture.id === it.id ? gesture : null;
     const selected = it.id === p.selectedId;
-    const kind = action.effectId as "video" | "audio";
+    const kind = action.effectId as RowKind;
+    if (kind !== "video") {
+      const row = rows.find((r) => r.kind === kind && plan.tracks.find((t) => t.id === r.id)?.items.some((x) => x.id === it.id));
+      return (
+        <AudioClip
+          plan={plan} item={it} pps={pps} h={ROW_H[kind]! - 4} selected={selected}
+          overlap={g?.kind === "move" && g.overlap} slipDt={g?.kind === "slip" ? g.dt : 0} alt={alt}
+          known={p.sources[sourceKey(it.source)] !== null} music={kind === "music"} muted={!!row?.muted}
+          onPointerDown={(e) => startSlip(e, it.id)}
+          onDraft={p.onDraft} onCommit={p.onChange} onError={p.onError}
+        />
+      );
+    }
     return (
       <PieceBlock
         item={it} fps={fps} pps={pps} kind={kind}
@@ -493,11 +487,28 @@ export default function EditTimeline(p: Props) {
           {p.snap ? "aggancio" : "libero"}
         </div>
         {rows.map((r) => (
-          <div key={r.id} style={{ height: ROW_H[r.kind] }}
-               className="px-1.5 flex items-center border-b border-neutral-900/70">
-            <span className={r.kind === "video" ? "text-sky-200" : r.kind === "music" ? "text-amber-200/90" : "text-emerald-200/90"}>
+          <div key={r.id} style={{ height: ROW_H[r.kind] }} data-testid={`track-head-${r.id}`}
+               className="px-1.5 flex items-center gap-1 border-b border-neutral-900/70">
+            <span className={`${r.kind === "video" ? "text-sky-200" : r.kind === "music" ? "text-amber-200/90" : "text-emerald-200/90"} ${r.muted ? "opacity-50" : ""}`}>
               {r.name}
             </span>
+            {r.kind !== "video" && (
+              <button type="button" data-testid={`mute-${r.id}`} aria-pressed={r.muted}
+                      aria-label={r.muted ? `riaccendi ${r.name}` : `silenzia ${r.name}`}
+                      title={r.muted ? "traccia muta: clic per riaccenderla" : "clic per silenziare la traccia (i pezzi restano)"}
+                      className={`ml-auto grid place-items-center w-[18px] h-[18px] rounded-sm ${
+                        r.muted ? "bg-rose-500/25 text-rose-200" : "text-neutral-400 hover:text-neutral-100 hover:bg-neutral-800"}`}
+                      onClick={() => {
+                        const who = r.kind === "music" ? "la musica" : `la traccia ${r.name}`;
+                        try {
+                          p.onChange(setTrackMuted(plan, r.id, !r.muted), r.muted ? `riaccesa ${who}` : `silenziata ${who}`);
+                        } catch (e) {
+                          p.onError(e instanceof Error ? e.message : String(e));
+                        }
+                      }}>
+                {r.muted ? <VolumeX className="w-3 h-3" aria-hidden /> : <Volume2 className="w-3 h-3" aria-hidden />}
+              </button>
+            )}
           </div>
         ))}
       </div>
@@ -524,7 +535,7 @@ export default function EditTimeline(p: Props) {
           onActionMoveEnd={onActionMoveEnd}
           onActionResizing={onActionResizing}
           onActionResizeEnd={onActionResizeEnd}
-          onClickActionOnly={(_e, { action }) => { if (action.id !== MUSIC_ID) p.onSelect(action.id); }}
+          onClickActionOnly={(_e, { action }) => p.onSelect(action.id)}
           onClickRow={(e, { time: t }) => {
             if ((e.target as HTMLElement).closest(".timeline-editor-action")) return;
             p.onSelect(null);
@@ -722,64 +733,6 @@ function CurveEditor({ item, w, h, point, hot, onHover, onPointDown, onAdd }: { 
           {lab.text}
         </div>
       )}
-    </div>
-  );
-}
-
-function MusicBlock({ plan, beats, pps, dt, onPointerDown }: {
-  plan: EditPlan; beats: Beats | null; pps: number; dt: number; onPointerDown: (e: React.PointerEvent) => void;
-}) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const duration = Math.max(planDuration(plan), 1 / plan.fps);
-  const w = Math.max(1, Math.round(duration * pps));
-  const h = ROW_H.music! - 4;
-  const offset = (plan.music?.offset ?? 0) + dt;
-  useEffect(() => {
-    const c = canvas.current;
-    if (!c) return;
-    const cw = Math.min(w, 16000);
-    c.width = cw;
-    c.height = h * 2;
-    const g = c.getContext("2d")!;
-    g.clearRect(0, 0, cw, h * 2);
-    const wf = beats?.waveform;
-    const mid = h;
-    if (wf) {
-      g.fillStyle = "rgba(251, 191, 36, 0.55)";
-      for (let px = 0; px < cw; px++) {
-        const t0 = (px / cw) * duration + offset;
-        const t1 = ((px + 1) / cw) * duration + offset;
-        let m = 0;
-        for (let i = Math.floor(t0 * wf.rate); i <= Math.floor(t1 * wf.rate); i++) m = Math.max(m, wf.peaks[i] ?? 0);
-        const a = Math.max(1, m * (h - 4));
-        g.fillRect(px, mid - a, 1, a * 2);
-      }
-    }
-    // Beat grid: the plan's (what snapping uses), every 4th beat stronger.
-    const grid = plan.beats;
-    if (grid) {
-      const period = 60 / grid.bpm;
-      const shift = dt; // while slipping the song, the beats travel with it
-      for (let k = Math.ceil((0 - grid.firstBeat + shift) / period); ; k++) {
-        const t = grid.firstBeat + k * period - shift;
-        if (t > duration) break;
-        if (t < 0) continue;
-        const px = (t / duration) * cw;
-        g.fillStyle = k % 4 === 0 ? "rgba(255,255,255,0.55)" : "rgba(255,255,255,0.18)";
-        g.fillRect(Math.round(px), 0, 1, h * 2);
-      }
-    }
-  }, [w, h, beats, plan.beats, offset, duration, dt]);
-
-  const name = plan.music ? String(plan.music.source).split("/").pop() : "";
-  return (
-    <div onPointerDown={onPointerDown} data-testid="music-row"
-         className="relative h-full w-full overflow-hidden rounded-[3px] border border-amber-900/60 bg-[#2a2216] cursor-default">
-      <canvas ref={canvas} className="absolute inset-0 w-full h-full" />
-      <div className="absolute left-1 top-0.5 text-[10px] text-amber-100/90 whitespace-nowrap">
-        {name} · da {offset.toFixed(2)} s{beats ? ` · ${beats.bpm} BPM` : ""}
-        {!beats && <span className="text-neutral-400"> · forma d'onda in arrivo…</span>}
-      </div>
     </div>
   );
 }

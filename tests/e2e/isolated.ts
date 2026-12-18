@@ -7,7 +7,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const REPO = fileURLToPath(new URL("../..", import.meta.url));
@@ -27,9 +27,12 @@ export type Isolated = { api: string; base: string; root: string; project: strin
 
 export async function startIsolated(opts: {
   project: string; name: string; plan: unknown; apiPort: number; webPort: number; source?: string;
+  /** More files in the project: relative path -> absolute file, linked (never copied). */
+  files?: Record<string, string>;
 }): Promise<Isolated> {
   const source = opts.source ?? DRAGO_CLIP;
   if (!existsSync(source)) throw new Error(`sorgente mancante: ${source}`);
+  for (const abs of Object.values(opts.files ?? {})) if (!existsSync(abs)) throw new Error(`file mancante: ${abs}`);
   // E2E_DIST: another build to serve (a mutation run builds into its own folder).
   const dist = process.env.E2E_DIST ?? "dist";
   if (!existsSync(join(REPO, dist, "index.html"))) throw new Error(`manca ${dist}/: bun run build:client`);
@@ -37,6 +40,10 @@ export async function startIsolated(opts: {
   const projectDir = join(root, opts.project);
   mkdirSync(join(projectDir, "media"), { recursive: true });
   symlinkSync(source, join(projectDir, "media/drago.mp4"));
+  for (const [rel, abs] of Object.entries(opts.files ?? {})) {
+    mkdirSync(dirname(join(projectDir, rel)), { recursive: true });
+    symlinkSync(abs, join(projectDir, rel));
+  }
   writeFileSync(join(projectDir, "edit.json"), JSON.stringify(opts.plan, null, 2));
   writeFileSync(join(root, "projects.json"), JSON.stringify([
     { id: opts.project, name: opts.name, root: projectDir, kind: "video", views: ["video"], active: true, created_at: Date.now() },

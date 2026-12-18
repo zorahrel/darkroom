@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { duration, planDuration, type EditPlan } from "../../../../shared/editPlan";
+import { MUSIC_TRACK, duration, planDuration, type EditPlan } from "../../../../shared/editPlan";
 import { headIndex, type DroppedStep } from "../../../../shared/editHistory";
 import { CLIENT_ID, type PlanLine, type PlanStep } from "./usePlanHistory";
 
@@ -33,10 +33,10 @@ function Strip({ plan }: { plan: EditPlan }) {
   plan.tracks.forEach((t) => {
     for (const it of t.items) {
       const x = (it.start / total) * W;
-      bars.push({ x, w: Math.max(1, (duration(it, plan.fps) / total) * W - 0.6), y: t.kind === "video" ? 2 : 10, c: t.kind === "video" ? "#d6a15a" : "#5aa7d6" });
+      const music = t.id === MUSIC_TRACK;
+      bars.push({ x, w: Math.max(1, (duration(it, plan.fps) / total) * W - 0.6), y: t.kind === "video" ? 2 : music ? 13 : 10, c: t.kind === "video" ? "#d6a15a" : music ? "#3f6f8f" : "#5aa7d6" });
     }
   });
-  if (plan.music) bars.push({ x: 0, w: W, y: 13, c: "#3f6f8f" });
   return (
     <svg width={W} height={H} className="shrink-0 rounded-[2px] bg-neutral-900" aria-hidden>
       {bars.map((b, i) => <rect key={i} x={b.x} y={b.y} width={b.w} height={b.y === 13 ? 1.5 : 6} rx={1} fill={b.c} />)}

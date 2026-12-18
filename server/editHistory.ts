@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { planDuration, type EditPlan } from "../shared/editPlan.ts";
+import { planDuration, validatePlan, type EditPlan } from "../shared/editPlan.ts";
 import {
   headStep, moveHead, planBody, recordStep,
   type DroppedStep, type HistoryAuthor, type HistoryLine, type HistoryStep,
@@ -63,7 +63,13 @@ function readIndex(): Index {
 function readStepPlan(id: string): EditPlan | null {
   if (!SAFE_ID.test(id)) return null;
   try {
-    return (JSON.parse(readFileSync(stepPath(id), "utf8")) as { plan: EditPlan }).plan;
+    const plan = (JSON.parse(readFileSync(stepPath(id), "utf8")) as { plan: EditPlan }).plan;
+    // A step saved before the music was a track: read it the way edit.json is read.
+    if (plan && typeof plan === "object" && "music" in plan) {
+      const r = validatePlan(plan);
+      return r.ok ? r.plan : plan;
+    }
+    return plan;
   } catch {
     return null;
   }

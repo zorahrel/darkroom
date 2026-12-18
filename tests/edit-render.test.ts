@@ -195,6 +195,13 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
   const diff = (a: Uint8Array, b: Uint8Array) => a.reduce((s, x, i) => s + Math.abs(x - b[i]!), 0) / a.length;
   const mean = (a: Uint8Array) => a.reduce((s, x) => s + x, 0) / a.length;
 
+  /** The song and the second of it at timeline 0: the old `music`, or the music track's clip. */
+  const music = (): { source: string; offset: number } => {
+    if (planJson.music) return planJson.music;
+    const it = planJson.tracks.find((t: { id: string }) => t.id === "music").items[0];
+    return { source: it.source, offset: it.in - it.start };
+  };
+
   beforeAll(async () => {
     planJson = JSON.parse(readFileSync(join(DRAGO, "edit.json"), "utf8"));
     if (existsSync(join(DRAGO, "clips.json"))) {
@@ -205,7 +212,7 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
       for (const r of db.query<{ id: number; file: string }, []>("SELECT id, file FROM clips").all()) paths[`clip:${r.id}`] = r.file;
       db.close();
     }
-    paths[planJson.music.source] = join(DRAGO, planJson.music.source);
+    paths[music().source] = join(DRAGO, music().source);
     const missing = Object.values(paths).filter((p) => !existsSync(p));
     if (missing.length) throw new Error(`sorgenti del drago mancanti: ${missing.join(", ")}`);
     const plan = parsePlan(planJson);
@@ -258,11 +265,11 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
   test("the music starts at the declared offset (156 s): cross-correlation lag under 5 ms", async () => {
     const SR = 11025;
     const rendered = await decodeMono(out, SR);
-    const song = await decodeMono(paths[planJson.music.source]!, SR);
+    const song = await decodeMono(paths[music().source]!, SR);
     const from = 2 * SR;
     const len = 2 * SR;
     const maxLag = Math.round(0.1 * SR);
-    const base = (planJson.music.offset + 2) * SR;
+    const base = (music().offset + 2) * SR;
     let best = { lag: 0, score: -Infinity };
     for (let lag = -maxLag; lag <= maxLag; lag++) {
       let s = 0;
@@ -291,7 +298,7 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
   }, 60_000);
 
   test("beats from the song: 150 BPM, drop at 2:46.42, grid on the timeline", async () => {
-    const song = paths[planJson.music.source]!;
+    const song = paths[music().source]!;
     const a = await songAnalysis(song, { from: 156, to: 172 });
     expect(a.bpm).toBe(150);
     expect(a.drops.some((d) => Math.abs(d.t - 166.42) < 0.06)).toBe(true);

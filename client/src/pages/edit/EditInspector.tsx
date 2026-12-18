@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import { Bott, Field, NumberField } from "../../ui";
 import {
-  itemEndFrame, itemFrames, itemStartFrame, sourceKey, updateItem,
+  dbToGain, gainToDb, isMusicItem, itemEndFrame, itemFrames, itemStartFrame, musicTrack, sourceKey, updateItem,
   type EditItem, type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
-import { setSourceWindow, srcFrame } from "./logic";
+import { clock, pieceName, setSourceWindow, srcFrame } from "./logic";
 import SpeedSection from "./SpeedSection";
 import type { CurvePanelCtx } from "./curve/CurvePanel";
 import { timecode } from "../video/time";
@@ -41,34 +41,14 @@ export default function EditInspector({ plan, item, sources, apply, onError, onD
   useEffect(() => setLabel(item?.label ?? ""), [item?.id, item?.label]);
 
   if (!item) {
-    const m = plan.music;
+    const music = musicTrack(plan)?.items ?? [];
     return (
       <div className="p-3 text-[11px] text-neutral-400 space-y-2" data-testid="edit-inspector">
         <div className="text-[12px] text-neutral-200">nessun pezzo scelto</div>
         <p className="leading-relaxed">
-          Clic su un pezzo della timeline per vederne velocità, ingresso, uscita ed effetti.
+          Clic su un pezzo della timeline per vederne velocità, ingresso, uscita ed effetti;
+          {music.length ? " clic sulla musica per volume e dissolvenze." : ""}
         </p>
-        {m && (
-          <div className="pt-2 border-t border-neutral-900">
-            <div className="text-neutral-300 mb-1">musica</div>
-            <Row label="parte da" hint="secondo della canzone che suona a 0 della timeline (⌥ trascina la musica per spostarla a occhio)">
-              <NumberField value={m.offset} min={0} max={36000} step={1 / fps} width={86}
-                           onChange={(v) => {
-                             const off = Math.max(0, Math.round(v * 1000) / 1000);
-                             const moved = off - m.offset;
-                             const b = plan.beats;
-                             const per = b ? 60 / b.bpm : 1;
-                             const beats = b ? { ...b, firstBeat: Math.round((((b.firstBeat - moved) % per) + per) % per * 1e6) / 1e6 } : b;
-                             apply({ ...plan, music: { ...m, offset: off }, beats }, `musica da ${off.toFixed(3)} s`);
-                           }} />
-              <span>s</span>
-            </Row>
-            <Row label="volume">
-              <NumberField value={m.gain} min={0} max={4} step={0.05} width={62}
-                           onChange={(v) => apply({ ...plan, music: { ...m, gain: Math.max(0, Math.min(4, v)) } }, "volume della musica")} />
-            </Row>
-          </div>
-        )}
         <div className="pt-2 border-t border-neutral-900 tabular-nums">
           {plan.width}×{plan.height} · {plan.fps} fps
           {plan.beats ? ` · ${plan.beats.bpm} BPM` : ""}
@@ -121,13 +101,55 @@ export default function EditInspector({ plan, item, sources, apply, onError, onD
         {srcDur !== undefined && <span className="text-neutral-500 tabular-nums">/ {timecode(srcDur, fps)}</span>}
       </Row>
 
-      {!isVideo && (
-        <Row label="volume">
-          <NumberField value={item.gain ?? 1} min={0} max={4} step={0.05} width={62}
-                       onChange={(v) => run("volume", () => updateItem(plan, item.id, { gain: Math.max(0, Math.min(4, v)) }))} />
+      {!isVideo && <AudioRows plan={plan} item={item} run={run} />}
+
+    </div>
+  );
+}
+
+const fmtDb = (g: number) => {
+  const db = gainToDb(g);
+  return db === -Infinity ? -60 : Math.round(db * 10) / 10;
+};
+const secs = (x: number) => x.toFixed(2).replace(".", ",");
+
+/** An audio piece (the music too): volume in dB, the two fades, where it plays the song. */
+function AudioRows({ plan, item, run }: { plan: EditPlan; item: EditItem; run: (what: string, f: () => EditPlan) => void }) {
+  const name = pieceName(plan, item.id);
+  const of = name === "la musica" ? "della musica" : `di ${name}`;
+  const fade = (k: "fadeIn" | "fadeOut", v: number) => {
+    const sec = Math.round(Math.max(0, Math.min(30, v)) * 100) / 100;
+    const { [k]: _drop, ...rest } = item.effects;
+    const kind = k === "fadeIn" ? "in entrata" : "in uscita";
+    run(sec ? `dissolvenza ${kind} ${of}: ${secs(sec)} s` : `tolta la dissolvenza ${kind} ${of}`,
+      () => updateItem(plan, item.id, { effects: sec ? { ...rest, [k]: sec } : rest }));
+  };
+  return (
+    <div className="mt-1 pt-1 border-t border-neutral-900" data-testid="audio-inspector">
+      <Row label="volume" hint="dB: 0 = come la sorgente, −6 = metà, −60 = muto, fino a +12">
+        <span data-testid="audio-gain-db" className="contents"><NumberField value={fmtDb(item.gain ?? 1)} min={-60} max={12} step={0.5} width={62}
+                     onChange={(v) => {
+                       const g = dbToGain(v);
+                       run(`volume ${of}: ${g === 0 ? "muto" : `${v > 0 ? "+" : ""}${String(Math.round(v * 10) / 10).replace(".", ",")} dB`}`,
+                         () => updateItem(plan, item.id, { gain: g }));
+                     }} /></span>
+        <span>dB</span>
+      </Row>
+      <Row label="dissolvenza in" hint="secondi di salita dal silenzio all'inizio (anche: quadratino in alto a sinistra sul pezzo)">
+        <span data-testid="audio-fade-in" className="contents"><NumberField value={item.effects.fadeIn ?? 0} min={0} max={30} step={0.05} width={62}
+                     onChange={(v) => fade("fadeIn", v)} /></span>
+        <span>s</span>
+      </Row>
+      <Row label="dissolvenza out" hint="secondi di discesa verso il silenzio alla fine (anche: quadratino in alto a destra)">
+        <span data-testid="audio-fade-out" className="contents"><NumberField value={item.effects.fadeOut ?? 0} min={0} max={30} step={0.05} width={62}
+                     onChange={(v) => fade("fadeOut", v)} /></span>
+        <span>s</span>
+      </Row>
+      {isMusicItem(plan, item.id) && (
+        <Row label="canzone" hint="il tratto della canzone che questo pezzo suona">
+          <span className="tabular-nums text-neutral-300" data-testid="audio-song-window">{clock(item.in)} → {clock(item.out)}</span>
         </Row>
       )}
-
     </div>
   );
 }
