@@ -65,6 +65,21 @@ export const maxScrollLeft = (contentWidth: number, viewport: number): number =>
   Math.max(0, START_LEFT + contentWidth - viewport);
 
 /**
+ * Where the timeline scrolls so the playhead stays in view while playing, or null when it
+ * stays put. `rightEdge` is how far from the left the playhead may go before the view moves.
+ * The target is clamped to [0, maxScrollLeft]: near the end the view cannot follow any
+ * further, and asking for more made the "shrunk area" effect pull it back every render,
+ * a setState ping-pong that React stops with error #185 (the editor went blank at 14.75 s
+ * of a 16.25 s plan). Applying the answer and asking again always returns null.
+ */
+export function followScroll(time: number, pps: number, scrollLeft: number, viewport: number, rightEdge: number, contentWidth: number): number | null {
+  const x = timeToPx(time, pps) - scrollLeft;
+  if (x >= 0 && x <= rightEdge) return null;
+  const target = Math.min(maxScrollLeft(contentWidth, viewport), Math.max(0, timeToPx(time, pps) - 80));
+  return Math.abs(target - scrollLeft) > 1 ? target : null;
+}
+
+/**
  * Stretches of the plan (s, frame-exact) where no video track has a piece: the render and
  * the preview show black there, so the timeline draws them black too.
  */
