@@ -745,20 +745,23 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   }
 
   const headerBar = (
-    <header ref={header} className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-neutral-800">
-      <Title>Montaggio</Title>
-      <span className="text-[12px] text-neutral-400 tabular-nums">
+    // One line, never wrapped: the side monitor's size is computed from this header's height,
+    // and a status that wrapped it made the monitor narrower, the header wider, the line
+    // unwrap, and round again (45/70 px flicker every half second on 19/12).
+    <header ref={header} className="shrink-0 flex flex-nowrap items-center gap-x-3 px-3 py-2 border-b border-neutral-800 min-w-0">
+      <span className="shrink-0"><Title>Montaggio</Title></span>
+      <span className="text-[12px] text-neutral-400 tabular-nums truncate min-w-0 shrink">
         {view.tracks.reduce((n, t) => n + t.items.length, 0)} pezzi · {timecode(duration, fps)} · {plan.width}×{plan.height} · {fps} fps
         {plan.beats ? ` · ${plan.beats.bpm} BPM` : ""}
       </span>
       {saveBadge}
       {status && (
-        <span className={`text-[11px] truncate max-w-[420px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
+        <span className={`text-[11px] truncate min-w-0 shrink-[2] max-w-[420px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
               data-testid="edit-status" title={status.text}>
           {status.error ? "⚠ " : ""}{status.text}
         </span>
       )}
-      <div className="ml-auto flex items-center gap-1.5">
+      <div className="ml-auto shrink-0 flex items-center gap-1.5">
         <Bott size="s" weight="quiet" active={snap} onClick={() => setSnap((v) => !v)} title="aggancio a beat, marker, bordi e testina  n">
           aggancio {snap ? "sì" : "no"}
         </Bott>

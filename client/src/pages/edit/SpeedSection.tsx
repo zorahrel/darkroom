@@ -9,7 +9,7 @@ import { SPEED_PRESETS, type SpeedPoint } from "../../../../shared/speedCurve";
 import { curvePath, presetOf, speedLabel } from "./curveView";
 import { clampSpeed } from "./logic";
 import CurvePanel, { type CurvePanelCtx } from "./curve/CurvePanel";
-import Row from "./InspectorRow";
+import Row, { CONTROLS_X } from "./InspectorRow";
 
 /**
  * The "Velocità" section of the inspector: constant (one number, drops the curve) or
@@ -86,6 +86,9 @@ export default function SpeedSection({ plan, item, isVideo, run, srcDur, curve }
 
   return (
     <div className="text-[11px]" data-testid="speed-section">
+      {/* The shape menu hangs from this row and spans the controls column: anchored to its
+          button it started 224 px into a 456 px inspector and ran 68 px out of it. */}
+      <div className="relative">
       <Row label="velocità">
         {isVideo && (
           <div className="flex" role="tablist" aria-label="velocità">
@@ -102,7 +105,7 @@ export default function SpeedSection({ plan, item, isVideo, run, srcDur, curve }
           </div>
         )}
         {showCurve && (
-          <div className="relative" ref={menuBox}>
+          <div ref={menuBox}>
             <button type="button" data-testid="speed-preset-menu" aria-haspopup="true" aria-expanded={menu}
                     onClick={() => setMenu((m) => !m)}
                     title={menu ? "chiudi le forme" : "cambia forma della curva"}
@@ -115,7 +118,8 @@ export default function SpeedSection({ plan, item, isVideo, run, srcDur, curve }
               <ChevronDown className={`w-3 h-3 text-neutral-400 transition-transform ${menu ? "rotate-180" : ""}`} aria-hidden />
             </button>
             {menu && (
-              <div className="absolute left-0 top-full mt-1 z-30 w-[300px] grid grid-cols-4 gap-1 p-1 rounded-sm border border-neutral-700 bg-neutral-950 shadow-[0_8px_24px_rgba(0,0,0,0.5)]"
+              <div className="absolute right-0 top-full z-30 grid grid-cols-4 gap-1 p-1 rounded-sm border border-neutral-700 bg-neutral-950 shadow-[0_8px_24px_rgba(0,0,0,0.5)]"
+                   style={{ left: CONTROLS_X }}
                    data-testid="speed-preset-list" role="group" aria-label="forme della curva">
                 {SPEED_PRESETS.map((p) => (
                   <button key={p.id} data-testid={`speed-preset-${p.id}`} title={p.hint} aria-pressed={active === p.id}
@@ -141,6 +145,7 @@ export default function SpeedSection({ plan, item, isVideo, run, srcDur, curve }
           </button>
         )}
       </Row>
+      </div>
 
       {(mode === "constant" || !isVideo) && (
         <Row label="" hint="da 0,1× a 10×: il pezzo si allunga o si accorcia e quello che segue scorre">
