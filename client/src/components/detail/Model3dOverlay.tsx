@@ -114,6 +114,10 @@ export function Model3dOverlay({
   const grid = info.grid;
   // 30 px della foto (circa 15 sullo schermo a foto intera), portati in pixel della vista
   const jawMask = grid?.jaw?.length ? jawMaskUrl(grid.jaw, info.model.w, info.model.h, 30 / Math.hypot(a, b)) : null;
+  // Ruotato fuori dalla posa della foto, la testa girata e' piu' stretta di quella frontale della foto: oltre la sua
+  // sagoma spuntavano guancia, orecchio e orecchino della foto (viso doppio a strisce). Sotto il modello va il fondo
+  // del visore, dentro lo stesso livello dell'opacita': al 100% si vede solo il modello, al 50% resta la trasparenza.
+  const turned = !!grid && (gridOffset.yaw !== 0 || gridOffset.pitch !== 0);
   return (
     <>
       {useSplat ? (
@@ -140,6 +144,8 @@ export function Model3dOverlay({
           </div>
         </div>
       ) : (
+        <div className="absolute inset-0 pointer-events-none" style={{ opacity }}>
+        {turned && <div data-testid="model3d-backdrop" className="absolute inset-0 bg-neutral-900" />}
         <img
           // Il progetto nella query: /refs/ senza progetto risponde 404 e WebKit disegna l'icona rotta.
           src={pq(info.url)}
@@ -153,10 +159,10 @@ export function Model3dOverlay({
             // Dimensione naturale del render: la matrice porta i suoi pixel sui pixel di schermo.
             transformOrigin: "0 0",
             transform: `matrix(${m.join(",")})`,
-            opacity,
             ...(jawMask ? { maskImage: jawMask, WebkitMaskImage: jawMask, maskSize: "100% 100%", WebkitMaskSize: "100% 100%", maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat" } : {}),
           }}
         />
+        </div>
       )}
       {grid && mode === "rotate" && onGridOffset && (
         <div
