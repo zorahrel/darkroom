@@ -9,7 +9,7 @@ import {
   type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import { clipFileUrl, editApi, type Beats, type EditState, type LibraryClip, type RenderJob } from "./api";
-import EditTimeline, { type CurvePoint } from "./EditTimeline";
+import EditTimeline, { type CurvePoint, type TimelineApi } from "./EditTimeline";
 import EditLibrary, { clipName, clipPayload, type Marks } from "./EditLibrary";
 import EditInspector from "./EditInspector";
 import SourceMonitor, { type SourceApi } from "./SourceMonitor";
@@ -18,7 +18,7 @@ import Handle from "../video/Handle";
 import { timecode } from "../video/time";
 import { clampSize, monitorPlacement, sideMonitorMax, MIN_MONITOR } from "../video/layout";
 import {
-  KEY_HELP, addFromLibrary, applyCommand, fitPps, keyCommand, shuttle, transportTime, trackEnd, zoom,
+  KEY_HELP, addFromLibrary, applyCommand, fitPps, keyCommand, shuttle, transportTime, trackEnd,
   type Command, type DragPayload,
 } from "./logic";
 
@@ -276,7 +276,10 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const timelineW = narrow ? shellW : side ? shellW - monitorW - 5 : shellW;
   // "Fit" follows the committed plan, not the draft: the zoom must not breathe under the
   // hand while a curve point is dragged and the piece stretches.
-  const zoomPps = pps ?? fitPps(planDuration(plan), timelineW - 58);
+  const fit = fitPps(planDuration(plan), timelineW - 58);
+  // Never wider than "the whole plan": a plan that got shorter pulls an old zoom along.
+  const zoomPps = Math.max(fit, pps ?? fit);
+  const timelineApi = useRef<TimelineApi | null>(null);
 
   // ---- keys -----------------------------------------------------------------------------
   const keyState = useRef({ run, plan, time, monitor, rate, curvePoint, selectedId });
@@ -334,7 +337,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         case "split": case "rippleTrimStart": case "rippleTrimEnd":
           s.run(cmd);
           return;
-        case "zoom": setPps((p) => zoom(p ?? zoomPpsRef.current, cmd.dir)); return;
+        case "zoom": timelineApi.current?.zoomStep(cmd.dir); return;
         case "fit": setPps(null); return;
         case "toggleSnap": setSnap((v) => { say(v ? "aggancio spento" : "aggancio acceso"); return !v; }); return;
         case "undo": history.undo(); say("annullato"); return;
@@ -352,8 +355,6 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     window.addEventListener("keydown", down);
     return () => window.removeEventListener("keydown", down);
   }, [history, sourceClip]);
-  const zoomPpsRef = useRef(zoomPps);
-  zoomPpsRef.current = zoomPps;
 
   // A selection that the plan no longer has (undo, delete) is dropped.
   useEffect(() => { if (selectedId && !findItem(plan, selectedId)) setSelectedId(null); }, [plan, selectedId]);
@@ -447,7 +448,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         curvePoint={curvePoint} onCurvePoint={setCurvePoint} onDraft={setDraft}
         onSeek={(t) => { setRate(0); setTime(t); }}
         onChange={apply} onError={(m) => say(m, true)} onDropPayload={onDropPayload}
-        onZoom={(dir) => setPps((p) => zoom(p ?? zoomPps, dir))}
+        fitPps={fit} onPps={setPps} api={timelineApi}
       />
     </div>
   );

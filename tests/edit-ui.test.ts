@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
   addFromLibrary, applyCommand, clampSpeed, clientXToTime, editPoints, fitPps, keyCommand, neighbourCut,
-  pxToTime, rulerLabel, rulerStep, snapEdge, snapMove, targetItem, timeToPx, transportTime, zoom,
-  MAX_PPS, MIN_PPS, START_LEFT, setSourceWindow, type EditCtx,
+  pxToTime, rulerLabel, rulerStep, snapEdge, snapMove, targetItem, timeToPx, transportTime,
+  MIN_PPS, START_LEFT, setSourceWindow, type EditCtx,
 } from "../client/src/pages/edit/logic.ts";
 import { findItem, liftItem, itemEndFrame, itemFrames, itemStartFrame, planDuration, type EditPlan } from "../shared/editPlan.ts";
 
@@ -76,10 +76,8 @@ describe("pixels and time", () => {
     expect(clientXToTime(216, 200, 500, 100)).toBeCloseTo(5, 9);
   });
 
-  test("zoom is clamped both ways", () => {
-    expect(zoom(MAX_PPS, 1)).toBe(MAX_PPS);
-    expect(zoom(MIN_PPS, -1)).toBe(MIN_PPS);
-    expect(zoom(100, 1)).toBe(150);
+  // The zoom itself (continuous, anchored, limits): tests/timeline-zoom.test.ts.
+  test("fit", () => {
     expect(fitPps(16.25, 1000)).toBeGreaterThan(MIN_PPS);
     expect(fitPps(16.25, 1000) * 16.25).toBeLessThan(1000);
   });

@@ -4,7 +4,9 @@
  *   (speedCurve exists, that point is faster, the piece is shorter), undo it in one ⌘Z,
  *   then add a point with a double click and take it away with Canc (the piece stays);
  * - the end of the timeline: it scrolls to the end of the plan + 24 px and no further,
- *   grows only while a piece is dragged past the end, and a hole left behind is black.
+ *   grows only while a piece is dragged past the end, and a hole left behind is black;
+ * - the zoom: ctrl + small wheel deltas (what a trackpad pinch sends) zoom gradually
+ *   around the pointer, the plain wheel pans, zooming out stops at "the whole plan".
  * Each test records its own video.
  *
  * Isolated on purpose: the drago's edit.json is the one Attilio is looking at, and the
@@ -22,6 +24,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Browser, type BrowserContext, type Page } from "playwright/test";
+import { filmstripsLoaded } from "./drago";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const BUN = process.env.BUN_BIN ?? "bun";
@@ -73,8 +76,8 @@ let server: ChildProcess;
 let web: ChildProcess;
 let shared: Browser;
 
-/** A page in a context of its own, recording at 1440×900; `t0` ≈ second 0 of its video. */
-async function recorded(): Promise<{ context: BrowserContext; page: Page; t0: number }> {
+/** A page in a context of its own, recording at 1440×900. */
+async function recorded(): Promise<{ context: BrowserContext; page: Page }> {
   const context = await shared.newContext({
     baseURL: BASE,
     viewport: { width: 1440, height: 900 },
@@ -82,13 +85,16 @@ async function recorded(): Promise<{ context: BrowserContext; page: Page; t0: nu
   });
   const page = await context.newPage();
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
-  return { context, page, t0: Date.now() };
+  return { context, page };
 }
 /**
- * Save the video as ~/.topics/media/drago-editor/<name>, from `from` seconds on: the page
- * load before the gesture is cut (on a loaded Mac it alone can take 20 s), nothing else.
+ * Save the video as ~/.topics/media/drago-editor/<name>, from the gesture on: the page load
+ * before it is cut (on a loaded Mac it alone can take 20 s), nothing else. The cut is
+ * measured from the END of the recording (it stops when the page closes), because its
+ * start does not line up with the test's clock.
  */
-async function keepVideo(context: BrowserContext, page: Page, name: string, from = 0) {
+async function keepVideo(context: BrowserContext, page: Page, name: string, gestureAt = 0) {
+  const keep = gestureAt ? (Date.now() - gestureAt) / 1000 + 1.5 : 0;
   const video = page.video();
   await page.close();
   await context.close();
@@ -99,6 +105,8 @@ async function keepVideo(context: BrowserContext, page: Page, name: string, from
   const p = await video.path().catch(() => null);
   if (p && existsSync(p)) copyFileSync(p, raw);
   else await video.saveAs(raw);
+  const probe = spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", raw], { encoding: "utf8" });
+  const from = keep ? Math.max(0, Number(probe.stdout.trim()) - keep) : 0;
   // Re-encoded (fast VP8): a stream copy could only cut on a keyframe, every ~5 s here.
   const cut = from > 0 && spawnSync("ffmpeg", [
     "-v", "error", "-y", "-ss", from.toFixed(2), "-i", raw,
@@ -112,6 +120,9 @@ async function openProject(page: Page) {
   await expect(page.getByTestId("edit-editor")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("piece-volo")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved", { timeout: 15_000 });
+  // The filmstrips decode in the page's main thread: until they are in, every step of the
+  // test waits behind them (seconds each on a loaded machine) and the video drags.
+  await filmstripsLoaded(page);
 }
 
 /** The scrolling rows of the timeline: their width, scroll and where the last piece ends. */
@@ -170,7 +181,8 @@ test.describe.serial("curva di velocità sulla timeline", () => {
     };
     server = spawn(BUN, ["run", "server/index.ts"], { cwd: REPO, env, stdio: ["ignore", "pipe", "pipe"] });
     server.stderr?.on("data", (d) => process.stderr.write(`[server] ${d}`));
-    web = spawn(BUN, ["run", "tests/e2e/serve.ts", "--port", String(WEB_PORT), "--backend", API], { cwd: REPO, stdio: "ignore" });
+    web = spawn(BUN, ["run", "tests/e2e/serve.ts", "--port", String(WEB_PORT), "--backend", API], { cwd: REPO, stdio: ["ignore", "ignore", "pipe"] });
+    web.stderr?.on("data", (d) => process.stderr.write(`[serve] ${d}`));
     await waitUp(`${API}/api/edit?project=${PROJECT}`, server, "backend");
     await waitUp(BASE, web, "serve.ts");
 
@@ -185,11 +197,11 @@ test.describe.serial("curva di velocità sulla timeline", () => {
 
   test("trascina un punto in su, il piano salvato lo segue, ⌘Z lo riporta indietro", async () => {
     test.setTimeout(120_000);
-    const { context, page, t0 } = await recorded();
-    let from = 0;
+    const { context, page } = await recorded();
+    let gestureAt = 0;
     try {
     await openProject(page);
-    from = Math.max(0, (Date.now() - t0) / 1000 - 1);
+    gestureAt = Date.now();
     const piece = page.getByTestId("piece-volo");
     const before = await volo();
     expect(before.speedCurve).toBeUndefined();
@@ -200,7 +212,7 @@ test.describe.serial("curva di velocità sulla timeline", () => {
     const editor = piece.getByTestId("curve-editor");
     await expect(editor).toBeVisible();
     await expect(editor).toHaveAttribute("data-points", "2");
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(350);
 
     // Drag the first point up: live, the piece gets shorter before the release.
     const w0 = (await piece.boundingBox())!.width;
@@ -225,14 +237,14 @@ test.describe.serial("curva di velocità sulla timeline", () => {
     expect(after.speedCurve![1]!.speed).toBe(1);
     expect(after.in).toBe(before.in);
     expect(after.out).toBe(before.out);
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(450);
 
     // One ⌘Z undoes the whole gesture: no curve left, not an intermediate one.
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(async () => (await volo()).speedCurve === undefined, { timeout: 15_000 }).toBe(true);
     expect((await volo()).speed).toBe(1);
     await expect(editor).toHaveAttribute("data-points", "2");
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(400);
 
     // Double click on the line adds a point; Canc with it picked removes the point, not the piece.
     const box = (await piece.boundingBox())!;
@@ -240,7 +252,7 @@ test.describe.serial("curva di velocità sulla timeline", () => {
     await page.mouse.dblclick(box.x + box.width * 0.5, line.y + line.height / 2);
     await expect(editor).toHaveAttribute("data-points", "3");
     await expect.poll(async () => (await volo()).speedCurve?.length ?? 0, { timeout: 15_000 }).toBe(3);
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(400);
     await page.keyboard.press("Delete");
     await expect(editor).toHaveAttribute("data-points", "2");
     await expect.poll(async () => (await volo()).speedCurve?.length ?? 0, { timeout: 15_000 }).toBe(2);
@@ -249,23 +261,25 @@ test.describe.serial("curva di velocità sulla timeline", () => {
     // The inspector offers "Lisci": the next piece continues the same take.
     await page.getByTestId("speed-mode-curve").click();
     await expect(page.getByTestId("speed-smooth")).toBeEnabled();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(400);
     } finally {
-      await keepVideo(context, page, "curva.webm", from);
+      await keepVideo(context, page, "curva.webm", gestureAt);
     }
   });
 
   test("la timeline finisce col piano: si allunga solo trascinando oltre, il buco è nero", async () => {
     test.setTimeout(120_000);
-    const { context, page, t0 } = await recorded();
-    let from = 0;
+    const { context, page } = await recorded();
+    let gestureAt = 0;
     try {
       await openProject(page);
-      from = Math.max(0, (Date.now() - t0) / 1000 - 1);
       // Zoom in: the plan gets wider than the window, so there is something to scroll.
-      await page.keyboard.press("+");
-      await page.keyboard.press("+");
+      // +/− step 1.25× each: four presses ≈ 2.4×. That is the set-up: the video starts after
+      // it, once the wider filmstrips are in.
+      for (let i = 0; i < 4; i++) await page.keyboard.press("+");
       await expect.poll(async () => (await extent(page)).maxScroll).toBeGreaterThan(200);
+      await filmstripsLoaded(page);
+      gestureAt = Date.now();
 
       // 1. Scrolled all the way, the plan ends 24 px before the right edge: no empty seconds.
       await wheelToEnd(page);
@@ -337,7 +351,88 @@ test.describe.serial("curva di velocità sulla timeline", () => {
       expect(back.tail).toBeLessThanOrEqual(END_MARGIN + 2);
       await page.waitForTimeout(600);
     } finally {
-      await keepVideo(context, page, "fine-timeline.webm", from);
+      await keepVideo(context, page, "fine-timeline.webm", gestureAt);
+    }
+  });
+
+  test("zoom continuo attorno al puntatore: pinch a piccoli passi, rotella che scorre, limite al piano intero", async () => {
+    test.setTimeout(120_000);
+    const { context, page } = await recorded();
+    let gestureAt = 0;
+    try {
+      await openProject(page);
+      gestureAt = Date.now();
+      const tl = page.getByTestId("edit-timeline");
+      const box = tl.locator("[data-pps]");
+      const pps = async () => Number(await box.getAttribute("data-pps"));
+      const cutX = async () => (await page.getByTestId("piece-attacco").boundingBox())!.x;
+      const fit = await pps();
+
+      // The pointer on the cut between the two pieces: that instant must stay under it.
+      const x0 = await cutX();
+      const pb = (await page.getByTestId("piece-attacco").boundingBox())!;
+      const y = pb.y + pb.height / 2;
+      await page.mouse.move(x0, y);
+      await page.waitForTimeout(400);
+
+      // 1. Pinch in: 20 events of 10 px with ctrl (Chrome's pinch is a ctrl+wheel).
+      await page.keyboard.down("Control");
+      let prev = fit;
+      for (let i = 0; i < 20; i++) {
+        await page.mouse.wheel(0, -10);
+        await page.waitForTimeout(90);
+        const { now, cut } = await page.evaluate(() => ({
+          now: Number(document.querySelector("[data-pps]")!.getAttribute("data-pps")),
+          cut: document.querySelector('[data-testid="piece-attacco"]')!.getBoundingClientRect().x,
+        }));
+        expect(now / prev, `passo ${i + 1}: lo zoom sale a piccoli passi (≤ 1,3× per 10 px)`).toBeLessThanOrEqual(1.3);
+        expect(Math.abs(cut - x0), `passo ${i + 1}: il taglio resta sotto il puntatore`).toBeLessThanOrEqual(2);
+        prev = now;
+      }
+      await page.keyboard.up("Control");
+      // 200 px of pinch at ln2/100: about 4×, gradual, not 1.5× per event (that would be 3000×).
+      expect(prev / fit, "200 px di pinch ≈ 4×").toBeGreaterThan(3);
+      expect(prev / fit, "200 px di pinch ≈ 4×").toBeLessThan(5);
+      await page.waitForTimeout(500);
+
+      // 2. The plain wheel pans the time, the zoom stays.
+      const sl = async () => page.evaluate(() => document.querySelector<HTMLElement>(".timeline-editor-edit-area .ReactVirtualized__Grid")!.scrollLeft);
+      const s0 = await sl();
+      for (let i = 0; i < 5; i++) {
+        await page.mouse.wheel(0, 60);
+        await page.waitForTimeout(80);
+      }
+      expect(await sl(), "la rotella da sola scorre nel tempo").toBeGreaterThan(s0 + 100);
+      expect(await pps()).toBe(prev);
+      await page.waitForTimeout(400);
+
+      // 3. Pinch out past the limit: it stops at "the whole plan", no bounce.
+      const x1 = (await tl.boundingBox())!.x + 400;
+      await page.mouse.move(x1, y);
+      await page.keyboard.down("Control");
+      let last = prev;
+      for (let i = 0; i < 16; i++) {
+        await page.mouse.wheel(0, 24);
+        await page.waitForTimeout(70);
+        const now = await pps();
+        expect(now, "indietro non torna mai a salire").toBeLessThanOrEqual(last + 1e-9);
+        expect(now, "mai sotto il piano intero").toBeGreaterThanOrEqual(fit - 1e-6);
+        last = now;
+      }
+      await page.keyboard.up("Control");
+      expect(last).toBeCloseTo(fit, 4);
+      await page.waitForTimeout(400);
+
+      // 4. + from the keyboard: one fixed 1.25× step, around the playhead (which stays put).
+      const head = () => page.evaluate(() => document.querySelector(".timeline-editor-cursor")!.getBoundingClientRect().x);
+      const h0 = await head();
+      await page.keyboard.press("+");
+      await expect.poll(pps).toBeGreaterThan(fit * 1.2);
+      expect((await pps()) / fit).toBeCloseTo(1.25, 2);
+      expect(Math.abs((await head()) - h0), "+ zooma attorno alla testina").toBeLessThanOrEqual(2);
+      await page.waitForTimeout(500);
+    } finally {
+      await keepVideo(context, page, "zoom-timeline.webm", gestureAt);
     }
   });
 });

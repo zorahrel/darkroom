@@ -31,11 +31,6 @@ export function clientXToTime(clientX: number, rectLeft: number, scrollLeft: num
 }
 
 /** Zoom by a factor, clamped, so that +/- never run off either end. */
-export function zoom(pps: number, dir: 1 | -1): number {
-  const next = dir > 0 ? pps * 1.5 : pps / 1.5;
-  return Math.round(Math.max(MIN_PPS, Math.min(MAX_PPS, next)) * 100) / 100;
-}
-
 /** The zoom at which the whole plan (plus a little air) fits the visible width. */
 export function fitPps(duration: number, width: number): number {
   // The plan ends where the scroll ends: END_MARGIN px before the right edge.
@@ -266,7 +261,8 @@ export const KEY_HELP: [string, string][] = [
   ["w", "toglie la fine del pezzo dalla testina, il resto scorre"],
   ["⌫ · canc", "elimina il pezzo scelto e chiude il buco (sul vuoto: chiude il buco; su un punto della curva: toglie il punto)"],
   ["i · o", "sorgente: ingresso e uscita · programma: inizio e fine del pezzo alla testina"],
-  ["+ · −", "zoom della timeline"],
+  ["+ · −", "zoom della timeline, a passi, attorno alla testina"],
+  ["pinch · ⌘/ctrl + rotella", "zoom continuo attorno al puntatore · rotella da sola: scorre nel tempo"],
   ["\\", "adatta la timeline alla finestra"],
   ["n", "aggancio a beat, marker, bordi e testina"],
   ["s", "monitor: sorgente o programma"],

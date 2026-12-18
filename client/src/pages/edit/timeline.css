@@ -37,3 +37,6 @@
 .edit-tl .timeline-editor-edit-area .ReactVirtualized__Grid__innerScrollContainer {
   max-width: var(--tl-width) !important;
 }
+/* The zoom sets the scroll itself (anchored to the pointer): the browser must not move it
+   again to keep some row element in place. */
+.edit-tl .timeline-editor-edit-area .ReactVirtualized__Grid { overflow-anchor: none; }

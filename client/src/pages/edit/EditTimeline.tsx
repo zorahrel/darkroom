@@ -9,6 +9,9 @@ import {
   type EditItem, type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import type { SpeedPoint } from "../../../../shared/speedCurve";
+import {
+  KEY_STEP, keyAnchor, wheelPx, zoomAt, zoomFactor, zoomInput, zoomLimits, type ZoomView,
+} from "./timelineZoom";
 import { CURVE_GRID, curvePath, gridLabels, dragCurvePoint, speedLabel, speedTag, speedToY, type Band, type CurveDrag } from "./curveView";
 import type { Beats } from "./api";
 import { mediaUrl } from "./api";
@@ -68,8 +71,12 @@ type Props = {
   onChange: (plan: EditPlan, what: string) => void;
   onError: (msg: string) => void;
   onDropPayload: (p: DragPayload, t: number, trackId: string | null) => void;
-  /** Wheel with ⌥ / ⌘: zoom. */
-  onZoom: (dir: 1 | -1) => void;
+  /** Zoom that fits the whole plan: the zoom-out limit. */
+  fitPps: number;
+  /** A new zoom (px/s); null = back to "fit", which then follows the plan. */
+  onPps: (pps: number | null) => void;
+  /** Filled by the timeline: +/− from the keyboard zoom around the playhead. */
+  api?: React.RefObject<TimelineApi | null>;
   /** The curve point picked on the selected piece (⌫ removes it instead of the piece). */
   curvePoint: CurvePoint | null;
   onCurvePoint: (p: CurvePoint | null) => void;
@@ -78,6 +85,7 @@ type Props = {
 };
 
 export type CurvePoint = { id: string; index: number };
+export type TimelineApi = { zoomStep: (dir: 1 | -1) => void };
 
 type Gesture =
   | { kind: "move"; id: string; start: number; end: number; overlap: boolean; guide: number | null }
@@ -98,6 +106,16 @@ export default function EditTimeline(p: Props) {
   const [gen, setGen] = useState(0);
   const live = useRef(p);
   live.current = p;
+
+  // ---- zoom and pan (timelineZoom.ts) ------------------------------------------------
+  // Wheel events come faster than renders: they accumulate on `view` (the view we want),
+  // one zoom per animation frame is handed to the editor (`inFlight`), and the scroll that
+  // keeps the anchor in place is applied in the layout effect of the render that brings
+  // THAT zoom, before paint; never a later event's scroll on an earlier zoom, which the
+  // narrower rows would clamp.
+  const view = useRef<ZoomView>({ pps, scrollLeft: 0 });
+  const inFlight = useRef<ZoomView | null>(null);
+  const frameReq = useRef(0);
   /** The curve point under the hand (dragging) or the mouse (hover): its label shows. */
   const [curveHot, setCurveHot] = useState<{ index: number; dragging: boolean } | null>(null);
 
@@ -120,6 +138,12 @@ export default function EditTimeline(p: Props) {
   }, []);
 
   const duration = planDuration(plan);
+  // The DOM rounds scrollLeft to whole pixels: re-reading it after each of our own zoom
+  // steps would add up to half a pixel of drift per step. Only a scroll that is not ours
+  // (more than a pixel off) or a zoom from elsewhere replaces the exact view.
+  if (!inFlight.current && !frameReq.current && (view.current.pps !== pps || Math.abs(view.current.scrollLeft - scrollLeft) > 1)) {
+    view.current = { pps, scrollLeft };
+  }
   const { scale, split } = rulerStep(pps, fps);
   const scaleWidth = scale * pps;
   const dragEnd = gesture && (gesture.kind === "move" || gesture.kind === "resize") ? gesture.end : null;
@@ -161,6 +185,84 @@ export default function EditTimeline(p: Props) {
     }
     return data;
   }, [plan, fps, p.selectedId, alt, gen, duration]);
+
+  const zoomFrame = () => ({
+    viewport: width, planEnd: duration, limits: zoomLimits(live.current.fitPps, width, fps),
+  });
+  /**
+   * Scroll the rows to x, in whole pixels. The DOM keeps whole pixels: a fractional target
+   * reads back different, react-virtualized takes that for a user scroll, flags
+   * "isScrolling" and keeps re-using the rows it drew at the old zoom for 150 ms (the
+   * pieces stop following the zoom). Checked again on the next frame, in case the rows
+   * were not wide enough yet and the browser clamped it.
+   */
+  const scrollTo = (exact: number) => {
+    const x = Math.max(0, Math.round(exact));
+    ref.current?.setScrollLeft(x);
+    setScrollLeft(x);
+    requestAnimationFrame(() => {
+      // The component keeps its own copy of the scroll: if the rows ended up elsewhere,
+      // only the DOM can be told again (its scroll event then syncs the ruler).
+      const g = box.current?.querySelector<HTMLElement>(".timeline-editor-edit-area .ReactVirtualized__Grid");
+      if (g && Math.abs(g.scrollLeft - x) > 1) g.scrollLeft = x;
+    });
+  };
+  const zoomBy = (factor: number, anchorX: number) => {
+    view.current = zoomAt(view.current, factor, anchorX, zoomFrame());
+    if (frameReq.current) return;
+    frameReq.current = requestAnimationFrame(() => {
+      frameReq.current = 0;
+      const n = view.current;
+      if (Math.abs(n.pps - live.current.pps) < 1e-9) {
+        // Same zoom (at a limit, or already rendered): only the scroll can have moved.
+        scrollTo(n.scrollLeft);
+        return;
+      }
+      inFlight.current = n;
+      live.current.onPps(n.pps <= zoomLimits(live.current.fitPps, width, fps).min * (1 + 1e-6) ? null : n.pps);
+    });
+  };
+  useLayoutEffect(() => {
+    const n = inFlight.current;
+    if (!n) return;
+    inFlight.current = null;
+    // A zoom from elsewhere (fit, a clamp) won: the view resyncs on the next render.
+    if (Math.abs(n.pps - pps) > 1e-6) return;
+    scrollTo(n.scrollLeft);
+  }, [pps]);
+  useEffect(() => () => cancelAnimationFrame(frameReq.current), []);
+  if (p.api) p.api.current = {
+    zoomStep: (dir) => zoomBy(dir > 0 ? KEY_STEP : 1 / KEY_STEP, keyAnchor(view.current, live.current.time, width)),
+  };
+
+  // Native listener: React's wheel listeners are passive, and ctrl+wheel (the pinch) not
+  // prevented zooms the whole page instead of the timeline.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const px = wheelPx(e);
+        if (px) zoomBy(zoomFactor(px, zoomInput(e)), e.clientX - el.getBoundingClientRect().left);
+        return;
+      }
+      // A plain vertical wheel pans the time, as in Premiere and CapCut: the rows are few
+      // and fit, there is nothing to scroll vertically. Sideways (trackpad, ⇧) is native.
+      if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault();
+        const max = maxScrollLeft(timelineContentWidth(planDuration(live.current.plan), view.current.pps), el.getBoundingClientRect().width);
+        const target = Math.min(max, Math.max(0, view.current.scrollLeft + wheelPx(e)));
+        const dx = target - view.current.scrollLeft;
+        view.current = { ...view.current, scrollLeft: target };
+        // A zoom on its way: the pan rides with it (same px at any scale), else scroll now.
+        if (inFlight.current) inFlight.current = { ...inFlight.current, scrollLeft: Math.max(0, inFlight.current.scrollLeft + dx) };
+        else if (!frameReq.current) ref.current?.setScrollLeft(target);
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  });
 
   // ---- the playhead follows the program time ------------------------------------------
   useEffect(() => {
@@ -358,7 +460,8 @@ export default function EditTimeline(p: Props) {
   // ---- drops from the library --------------------------------------------------------
   const timeAt = (clientX: number) => {
     const r = box.current!.getBoundingClientRect();
-    return clientXToTime(clientX, r.left + HEAD_W, scrollLeft, pps);
+    // The box starts after the track heads: its left edge is the rows' left edge.
+    return clientXToTime(clientX, r.left, scrollLeft, pps);
   };
   const rowAt = (clientY: number): string | null => {
     const r = box.current!.getBoundingClientRect();
@@ -449,8 +552,7 @@ export default function EditTimeline(p: Props) {
       </div>
 
       <div ref={box} className="relative flex-1 min-w-0 edit-tl" style={{ "--tl-width": `${rowsWidth}px` } as React.CSSProperties}
-           data-content-width={Math.round(START_LEFT + contentWidth)} onDragOver={onDragOver} onDragLeave={() => setDrop(null)} onDrop={onDrop}
-           onWheel={(e) => { if (e.altKey || e.metaKey || e.ctrlKey) { e.preventDefault(); p.onZoom(e.deltaY < 0 ? 1 : -1); } }}>
+           data-content-width={Math.round(START_LEFT + contentWidth)} data-pps={pps} onDragOver={onDragOver} onDragLeave={() => setDrop(null)} onDrop={onDrop}>
         <Timeline
           ref={ref}
           editorData={editorData}
