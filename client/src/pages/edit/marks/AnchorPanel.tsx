@@ -1,6 +1,6 @@
 import { Anchor } from "lucide-react";
 import { frameAtSource, itemStartFrame, type EditItem, type EditPlan, type SourceDurations } from "../../../../../shared/editPlan";
-import { markColor, resolveItem, retimeReport, setAnchor, setRetimeEnd, type MarkRef, type Stretch } from "../../../../../shared/editMarks";
+import { SHORT_RAMP_FRAMES, markColor, resolveItem, retimeReport, setAnchor, setRetimeEnd, type MarkRef, type Stretch } from "../../../../../shared/editMarks";
 import { MARK_HEX } from "./markStyle";
 
 /**
@@ -87,6 +87,11 @@ export default function AnchorPanel({ plan, item, sourceDuration, apply, onError
             <StretchRow key={i} s={s} i={i} last={report.stretches.length - 1} fps={fps} s0={s0}
                         onNatural={(which, on) => run(`${which === "head" ? "primo" : "ultimo"} tratto di ${name} ${on ? "a velocità naturale (1x)" : "calcolato"}`,
                           () => setRetimeEnd(plan, item.id, which, on, opts))} />
+          ))}
+          {report.ramps.filter((q) => q.frames < SHORT_RAMP_FRAMES && Math.max(q.from, q.to) / Math.min(q.from, q.to) > 1.5).map((q) => (
+            <div key={q.frame} className="text-amber-300 leading-relaxed" data-testid="short-ramp" data-frame={q.frame} data-frames={q.frames}>
+              al fotogramma {q.frame} la velocità passa da {q.from.toFixed(2).replace(".", ",")}× a {q.to.toFixed(2).replace(".", ",")}× in {q.frames} fotogrammi: lo scatto si vede. Per ammorbidirlo lascia calcolare il tratto a 1x o allontana i mark
+            </div>
           ))}
           {report.stretches.length > 0 && Object.values(listOff(item, plan)).some((x) => Math.abs(x) >= 0.5) && (
             <button type="button" className="text-rose-300 hover:underline" data-testid="reanchor"

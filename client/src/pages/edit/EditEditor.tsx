@@ -791,7 +791,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
       </span>
       {saveBadge}
       {status && (
-        <span className={`text-[11px] truncate flex-1 basis-0 min-w-0 max-w-[640px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
+        <span className={`text-[11px] truncate max-w-[640px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
               data-testid="edit-status" title={status.text}>
           {status.error ? "⚠ " : ""}{status.text}
         </span>

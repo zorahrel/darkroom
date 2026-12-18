@@ -20,7 +20,7 @@
 
 import {
   EditError, MAX_SPEED, MIN_SPEED, curveMean, findItem, frameAtSource, itemEndFrame, itemFrames,
-  itemStartFrame, timelineFrameToSource, toFrame, sourceKey,
+  itemStartFrame, speedAtFrame, timelineFrameToSource, toFrame, sourceKey,
   type Anchor, type ClipMark, type EditItem, type EditPlan, type MarkColor, type Marker, type SourceDurations,
 } from "./editPlan.ts";
 import { CURVE_MAX_POINTS, curveProgress, type SpeedPoint } from "./speedCurve.ts";
@@ -418,10 +418,20 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
   }
 }
 
-/** What the panel shows: the stretches of an anchored piece as it is now, or why it cannot be solved. */
-export function retimeReport(plan: EditPlan, item: EditItem, sourceDuration?: number): { stretches: Stretch[]; error?: string } {
+/** A change of speed at an anchor: how many frames it takes, from which speed to which. */
+export type Ramp = { frame: number; frames: number; from: number; to: number };
+
+/** Under this many frames a big change of speed (over 1,5x) reads as a jolt: the panel says so. */
+export const SHORT_RAMP_FRAMES = 6;
+
+/**
+ * What the panel shows: the stretches of an anchored piece as it is now, or why it cannot be
+ * solved, and the speed change at every anchor measured on the curve the render plays (the
+ * solver shortens a ramp next to a stretch near 0,1x: a short one is declared, never hidden).
+ */
+export function retimeReport(plan: EditPlan, item: EditItem, sourceDuration?: number): { stretches: Stretch[]; ramps: Ramp[]; error?: string } {
   const r = item.retime;
-  if (!r) return { stretches: [] };
+  if (!r) return { stretches: [], ramps: [] };
   const fps = plan.fps;
   const s0 = itemStartFrame(item, fps);
   try {
@@ -430,9 +440,26 @@ export function retimeReport(plan: EditPlan, item: EditItem, sourceDuration?: nu
       const to = musicMark(plan, a.to);
       return { src: m.src, frame: toFrame(to.t, fps) - s0, name: m.label, toName: to.label };
     });
-    return { stretches: stretches(item, fps, targets, r, sourceDuration) };
+    const parts = stretches(item, fps, targets, r, sourceDuration);
+    const ramps: Ramp[] = [];
+    for (let i = 1; i < parts.length; i++) {
+      const k = parts[i]!.a;
+      const f0 = Math.max(parts[i - 1]!.a, k - 13);
+      const f1 = Math.min(parts[i]!.b - 1, k + 13);
+      const from = speedAtFrame(item, f0, fps);
+      const to = speedAtFrame(item, f1, fps);
+      const lo = Math.min(from, to) * 1.03;
+      const hi = Math.max(from, to) / 1.03;
+      let frames = 0;
+      for (let f = f0; f <= f1; f++) {
+        const v = speedAtFrame(item, f, fps);
+        if (v > lo && v < hi) frames++;
+      }
+      ramps.push({ frame: k + s0, frames, from, to });
+    }
+    return { stretches: parts, ramps };
   } catch (e) {
-    return { stretches: [], error: e instanceof Error ? e.message : String(e) };
+    return { stretches: [], ramps: [], error: e instanceof Error ? e.message : String(e) };
   }
 }
 

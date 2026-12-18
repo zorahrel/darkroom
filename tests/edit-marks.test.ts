@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
-  addClipMark, addMusicMark, listMarks, moveClipMark, moveMusicMark, neighbourMark, removeMark, resolveItem,
+  SHORT_RAMP_FRAMES, addClipMark, addMusicMark, listMarks, moveClipMark, moveMusicMark, neighbourMark, removeMark, resolveItem, retimeReport,
   setAnchor, setRetimeEnd, updateMark,
 } from "../shared/editMarks";
 import {
@@ -116,6 +116,8 @@ describe("aggancio", () => {
 
   test("dopo l'aggancio, a velocita' naturale: 1x davvero (±1%) e la clip finisce dove deve", () => {
     const it = piece(anchored());
+    // On the drago the ramp keeps its half second: nothing to declare.
+    for (const q of retimeReport(anchored(), it).ramps) expect(q.frames).toBeGreaterThanOrEqual(SHORT_RAMP_FRAMES);
     for (let k = DROP_F; k < 390; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
     expect(it.out).toBeCloseTo(ATTACK + (390 - DROP_F) / fps, 5);
   });
@@ -217,6 +219,10 @@ describe("aggancio", () => {
     expect(itemFrames(it, fps)).toBe(n);
     expect(Math.abs(frameAtSource(it, src, fps) + 144 - DROP_F)).toBeLessThan(0.05);
     for (let k = DROP_F - 144; k < n; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
+    // The shortened ramp is declared, not hidden.
+    const ramp = retimeReport(b, it).ramps.find((q) => q.frame === DROP_F)!;
+    expect(ramp.frames).toBeLessThan(SHORT_RAMP_FRAMES);
+    expect(ramp.to).toBeCloseTo(1, 2);
   });
 
   test("un aggancio a un mark che non c'e' non passa la validazione", () => {

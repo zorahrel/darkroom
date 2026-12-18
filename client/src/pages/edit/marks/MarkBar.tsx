@@ -51,7 +51,7 @@ export default function MarkBar(p: Props) {
         {!marks.length && <span className="text-neutral-400 whitespace-nowrap">nessun mark: M sulla musica, ⇧M sulla clip</span>}
         {marks.map((m) => (
           <MarkButton key={`${m.ref.kind}-${m.ref.id}`} m={m} fps={fps} on={sameMark(m.ref, p.selected)} atPlayhead={m.frame === here}
-                      onClick={() => { p.onSelect(m.ref); if (m.frame !== null) p.onSeek(m.frame / fps); }} />
+                      onClick={(e) => { (e.currentTarget as HTMLElement).blur(); p.onSelect(m.ref); if (m.frame !== null) p.onSeek(m.frame / fps); }} />
         ))}
       </div>
       {sel ? <MarkCard {...p} m={sel} /> : (
@@ -66,7 +66,7 @@ export default function MarkBar(p: Props) {
   );
 }
 
-function MarkButton({ m, fps, on, atPlayhead, onClick }: { m: MarkView; fps: number; on: boolean; atPlayhead: boolean; onClick: () => void }) {
+function MarkButton({ m, fps, on, atPlayhead, onClick }: { m: MarkView; fps: number; on: boolean; atPlayhead: boolean; onClick: (e: React.MouseEvent) => void }) {
   const hex = MARK_HEX[m.color];
   const clip = m.ref.kind === "clip";
   const pinned = !!m.anchor && Math.abs(m.anchor.off) < 0.5;
