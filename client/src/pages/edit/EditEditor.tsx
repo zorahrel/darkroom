@@ -500,9 +500,12 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     const meta = droppedMeta.find((m) => m.id === d.id);
     return { ...d, duration: d.plan ? planDuration(d.plan) : meta?.duration ?? 0, pieces: meta?.pieces ?? 0 };
   });
+  // The panel sits exactly on the library's slot: while it is open the slot widens to
+  // the panel, so nothing else (inspector, monitor) is covered or cut.
+  const leftW = historyOpen && !narrow ? Math.max(wLeft, 320) : wLeft;
   const historyPanel = historyOpen && (
     <HistoryPanel line={history.line} dropped={droppedList} top={headerH} onJump={jump}
-                  height={narrow ? undefined : topH} width={narrow ? Math.min(360, shellW) : Math.max(wLeft, 320)}
+                  height={narrow ? undefined : topH} width={narrow ? Math.min(360, shellW) : leftW}
                   onRestore={(id, label) => void restore(id, label)} onClose={() => setHistoryOpen(false)} />
   );
 
@@ -526,7 +529,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   // ---- pieces of the layout ---------------------------------------------------------
   const libraryPanel = (
-    <aside className="shrink-0 min-w-0 border-r border-neutral-900" style={narrow ? { height: 320 } : { width: wLeft }}>
+    <aside className="shrink-0 min-w-0 border-r border-neutral-900" style={narrow ? { height: 320 } : { width: leftW }}>
       <EditLibrary library={library} plan={plan} marks={marks} sourceId={monitor === "source" ? sourceClip?.id ?? null : null}
                    openClip={(c) => { setSourceClip(c); setMonitor("source"); say(`${clipName(c)} nel monitor sorgente: I e O per ingresso e uscita`); }} />
     </aside>
