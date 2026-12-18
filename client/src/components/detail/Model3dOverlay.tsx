@@ -114,17 +114,20 @@ export function Model3dOverlay({
   const grid = info.grid;
   // 30 px della foto (circa 15 sullo schermo a foto intera), portati in pixel della vista
   const far = grid && Math.abs(grid.viewPose.yaw) > 10 ? (grid.viewPose.yaw > 0 ? "right" : "left") : null;
-  const jawMask = grid?.jaw?.length ? jawMaskUrl(grid.jaw, info.model.w, info.model.h, 30 / Math.hypot(a, b), far) : null;
-  // Ruotato fuori dalla posa della foto, la testa girata e' piu' stretta di quella frontale della foto: oltre la sua
-  // sagoma spuntavano guancia, orecchio e orecchino della foto (viso doppio a strisce). Sotto il modello va il fondo
-  // del visore, dentro lo stesso livello dell'opacita': al 100% si vede solo il modello, al 50% resta la trasparenza.
-  const turned = !!grid && (gridOffset.yaw !== 0 || gridOffset.pitch !== 0);
+  // Maschera e pulizia solo alla posa della foto, dove si confronta con la foto vera. Ruotata su un'altra vista la
+  // testa si mostra intera come nel visore (decisione di Attilio): mascherata sembrava una maschera che galleggia.
+  const atPhoto = grid?.atPhoto !== false;
+  const jawMask = atPhoto && grid?.jaw?.length ? jawMaskUrl(grid.jaw, info.model.w, info.model.h, 30 / Math.hypot(a, b), far) : null;
+  // Su un'altra vista la testa girata e' piu' stretta di quella frontale della foto: oltre la sua sagoma spuntavano
+  // guancia, orecchio e orecchino della foto (viso doppio a strisce). Sotto il modello va il fondo del visore, dentro
+  // lo stesso livello dell'opacita': al 100% si vede solo il modello, al 50% resta la trasparenza.
+  const turned = !!grid && !atPhoto;
   // La vista del giro passa da un canvas: sotto la mascella restano solo i colori della pelle (via il pile di PanoHead).
   const [cleanSrc, setCleanSrc] = useState<string | null>(null);
   const jawKey = grid?.jaw ? JSON.stringify(grid.jaw) : "";
   useEffect(() => {
     const jaw = grid?.jaw;
-    if (!jaw?.length) return setCleanSrc(null);
+    if (!jaw?.length || !atPhoto) return setCleanSrc(null);
     let alive = true, made: string | null = null;
     const img = new Image();
     img.onload = () => {
@@ -158,8 +161,8 @@ export function Model3dOverlay({
       if (made) URL.revokeObjectURL(made);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [info.url, jawKey]);
-  const imgSrc = grid?.jaw?.length ? cleanSrc : pq(info.url);
+  }, [info.url, jawKey, atPhoto]);
+  const imgSrc = atPhoto && grid?.jaw?.length ? cleanSrc : pq(info.url);
   return (
     <>
       {useSplat ? (

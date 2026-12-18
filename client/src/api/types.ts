@@ -885,6 +885,8 @@ export type Model3dInfo =
         limits: Model3dCoverage | null;
         /** Linea della mascella della vista, in pixel della vista: sotto, l'overlay sulla foto si spegne. */
         jaw?: [number, number][] | null;
+        /** La vista mostrata e' quella della posa della foto: solo li' maschera della mascella e pulizia dei colori. */
+        atPhoto?: boolean;
       };
     };
 export type Model3dView = { yaw: number; pitch: number };

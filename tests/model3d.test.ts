@@ -261,9 +261,11 @@ describe("visore 3D a schermo intero", () => {
     expect(on.grid.photoPose.pitch).toBeCloseTo(1.6, 6);
     // la linea della mascella della vista arriva al client: sotto, l'overlay si spegne
     expect(on.grid.jaw).toEqual(jaw);
+    expect(on.grid.atPhoto).toBe(true);
     // ruotando oltre il limite il giro si ferma a -3 e prende la vista misurata piu' vicina
     const turned = model3dFor(PHOTO, version, { align: true, detect, pose, offset: { yaw: -30, pitch: 0 } });
-    expect(turned).toMatchObject({ grid: { target: { yaw: -3 }, gridView: { yaw: 3, pitch: 0 }, viewPose: { yaw: -4.8, pitch: 1.5 } }, transform: { a: 1, b: 0, tx: 1, ty: 0 } });
+    // su un'altra vista: atPhoto falso, il client la mostra intera come nel visore
+    expect(turned).toMatchObject({ grid: { target: { yaw: -3 }, gridView: { yaw: 3, pitch: 0 }, viewPose: { yaw: -4.8, pitch: 1.5 }, atPhoto: false }, transform: { a: 1, b: 0, tx: 1, ty: 0 } });
     rmSync(join(dirs().DATA_DIR, "model3d", "_frames", "visore-prova"), { recursive: true, force: true });
     rmSync(join(refsDir(), "3d-visore-grid"), { recursive: true, force: true });
   });

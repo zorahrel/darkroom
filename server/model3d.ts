@@ -107,7 +107,8 @@ export type Model3d =
 type View = { yaw: number; pitch: number };
 /** Dove sta la foto e quale vista della griglia le si mette sopra (convenzione della griglia: yaw + = testa girata
  *  verso la propria sinistra, pitch + = sguardo in su). */
-export type GridPlacement = { model: string; photoPose: View; target: View; viewPose: View; gridView: View; limits: Coverage | null; jaw: Pt[] | null };
+/** atPhoto: la vista mostrata e' quella scelta per la posa della foto (li' l'overlay si confronta con la foto vera). */
+export type GridPlacement = { model: string; photoPose: View; target: View; viewPose: View; gridView: View; limits: Coverage | null; jaw: Pt[] | null; atPhoto: boolean };
 
 /**
  * Allineamento per versione, in cache su disco (data/model3d/<foto>/v<N>.json): MediaPipe costa
@@ -518,7 +519,7 @@ function gridModel3dFor(
   }
   return {
     ...base, url: r.url, transform, version: r.photo, model: r.image, optics: null,
-    grid: { model, photoPose, target, viewPose: r.viewPose, gridView: r.gridView, limits, jaw: r.jaw ?? null },
+    grid: { model, photoPose, target, viewPose: r.viewPose, gridView: r.gridView, limits, jaw: r.jaw ?? null, atPhoto: !home || home.key === selected.key },
   };
 }
 
