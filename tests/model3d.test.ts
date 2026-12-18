@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { app } from "../server/app.ts";
 import { db } from "../server/db.ts";
-import { findModel, frameOptics, imageGridForFrame, listModels, listScans, model3dFor, nominalPose, similarity, type FacePoints, type Optics, type Pt, splatHeadCenter } from "../server/model3d.ts";
+import { findModel, frameOptics, imageGridForFrame, listModels, listScans, model3dFor, nominalPose, similarity, type FacePoints, type Optics, type Pt, splatHeadCenter, eyeSimilarity } from "../server/model3d.ts";
 import { currentProjectId, dirs, refsDir } from "../server/project.ts";
 import { importVersion } from "../server/lab.ts";
 
@@ -168,6 +168,19 @@ describe("visore 3D a schermo intero", () => {
     } finally {
       rmSync(file, { force: true });
     }
+  });
+
+  test("il giro si allinea sui due occhi: stessa distanza fra gli occhi e stesso centro della foto", () => {
+    const src: FacePoints = { w: 768, h: 768, eye_l: [300, 330], eye_r: [460, 330], chin: [380, 600] };
+    // foto: occhi distanti 230 px invece di 160, centro altrove, mento che il modello non rispetta (non deve contare)
+    const dst: FacePoints = { w: 1080, h: 1920, eye_l: [425, 900], eye_r: [655, 900], chin: [540, 1500] };
+    const t = eyeSimilarity(src, dst);
+    const map = ([x, y]: [number, number]): [number, number] => [t.a * x - t.b * y + t.tx, t.b * x + t.a * y + t.ty];
+    const [lx, ly] = map(src.eye_l), [rx, ry] = map(src.eye_r);
+    expect(lx).toBeCloseTo(425, 6); expect(ly).toBeCloseTo(900, 6);
+    expect(rx).toBeCloseTo(655, 6); expect(ry).toBeCloseTo(900, 6);
+    expect(Math.hypot(rx - lx, ry - ly) / 230).toBeCloseTo(1, 9);
+    expect(t.b).toBeCloseTo(0, 9);
   });
 
   test("la posa nominale si legge dal nome del fotogramma", () => {

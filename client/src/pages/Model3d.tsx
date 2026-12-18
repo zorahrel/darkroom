@@ -265,14 +265,14 @@ export default function Model3dPage() {
                   model={model}
                   view={view}
                   forcedView={gridFrameData?.gridView ?? null}
-                  overlay={effLayout === "overlay" && gridFrameData?.transform && gridFrameData.image && gridFrameData.photo && frame ? { photoUrl: frame.url, transform: gridFrameData.transform, image: gridFrameData.image, photo: gridFrameData.photo, opacity } : null}
+                  align={comparing && gridFrameData?.transform && gridFrameData.image && gridFrameData.photo ? { transform: gridFrameData.transform, image: gridFrameData.image, photo: gridFrameData.photo } : null}
                   onReady={() => setReady(true)}
                   onAngles={setAngles}
                   onDoubleTap={goFrontal}
                 />}
               </Suspense>
             )}
-            {model.kind === "splat" && effLayout === "overlay" && photoImg && <div className="pointer-events-none absolute inset-0" style={{ opacity: opacity / 100 }}>{photoImg}</div>}
+            {(model.kind === "splat" || comparing) && effLayout === "overlay" && photoImg && <div className="pointer-events-none absolute inset-0" style={{ opacity: opacity / 100 }}>{photoImg}</div>}
             {limitShown && (
               <p data-testid="model3d-limit" role="status" className="pointer-events-none absolute inset-x-0 bottom-3 mx-auto w-fit max-w-[90%] rounded bg-amber-500/90 px-3 py-1.5 text-center text-xs font-medium text-neutral-950">
                 {model.kind === "image-grid" ? "Qui finiscono le tue foto" : "Oltre qui le tue foto non arrivano: il modello inventa"}

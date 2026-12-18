@@ -44,6 +44,13 @@ export function similarity(src: Pt[], dst: Pt[]): Similarity {
 
 const facePts = (f: FacePoints): Pt[] => [f.eye_l, f.eye_r, f.chin];
 
+/** Similitudine esatta sui due occhi: la distanza fra gli occhi da' la scala, il loro centro la posizione, la loro
+ *  linea la rotazione. Per il giro di immagini: la testa del modello ha la stessa grandezza e lo stesso posto della foto. */
+export function eyeSimilarity(src: FacePoints, dst: FacePoints): Similarity {
+  return similarity([src.eye_l, src.eye_r], [dst.eye_l, dst.eye_r]);
+}
+
+
 /** Il render del modello nei refs del progetto corrente, se c'e'. Con `name` quello
  *  (`3d-<name>-frontale.png`), altrimenti il piu' recente: un modello nuovo (`bun run lab head3d`)
  *  diventa il predefinito appena installato, senza togliere i vecchi. */
@@ -299,6 +306,9 @@ export function imageGridAssetPath(name: string, asset: string): string | null {
 }
 
 /** Chooses the measured grid view nearest a real scan frame and aligns it by eye points. */
+/** Cambia quando cambia il modo di allineare: invalida la cache su disco. 2 = sui due occhi. */
+const GRID_ALIGN_VERSION = 2;
+
 export function imageGridForFrame(model: string, scan: string, frame: string, detect: typeof detectFaces = detectFaces) {
   if (!/^[\w-]+$/.test(model) || model.includes("..")) return { error: "modello non valido" };
   const framePath = scanFramePath(scan, frame);
@@ -329,19 +339,19 @@ export function imageGridForFrame(model: string, scan: string, frame: string, de
   const mtimes = [statSync(modelPath).mtimeMs, statSync(framePath).mtimeMs];
   if (existsSync(cachePath)) {
     const cached = JSON.parse(readFileSync(cachePath, "utf8"));
-    if (cached.mtimes?.[0] === mtimes[0] && cached.mtimes?.[1] === mtimes[1]) return { ...cached.result, photoPose, measuredPhoto: measuredPhoto ?? null };
+    if (cached.v === GRID_ALIGN_VERSION && cached.mtimes?.[0] === mtimes[0] && cached.mtimes?.[1] === mtimes[1]) return { ...cached.result, photoPose, measuredPhoto: measuredPhoto ?? null };
   }
   const found = detect([modelPath, framePath]);
   const modelFace = found[modelPath], photoFace = found[framePath];
   if (!modelFace || !photoFace) return { error: "viso non trovato" };
-  const transform = similarity(facePts(modelFace), facePts(photoFace));
+  const transform = eyeSimilarity(modelFace, photoFace);
   const result = {
     url: imageGridUrl(model, grid.views.replace("{yaw}", String(selected.gridYaw)).replace("{pitch}", String(selected.gridPitch))),
     key: selected.key, viewPose: { yaw: selected.yaw, pitch: selected.pitch }, gridView: { yaw: selected.gridYaw, pitch: selected.gridPitch }, viewWasMeasured: selected.measured,
     transform, image: { w: modelFace.w, h: modelFace.h }, photo: { w: photoFace.w, h: photoFace.h },
   };
   mkdirSync(cacheDir, { recursive: true });
-  writeFileSync(cachePath, JSON.stringify({ mtimes, result }));
+  writeFileSync(cachePath, JSON.stringify({ v: GRID_ALIGN_VERSION, mtimes, result }));
   return { ...result, photoPose, measuredPhoto: measuredPhoto ?? null };
 }
 

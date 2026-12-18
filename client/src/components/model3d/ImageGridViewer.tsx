@@ -4,10 +4,7 @@ import type { Model3dCoverage, Model3dEntry } from "../../api/types";
 import { clampToCoverage } from "./viewAngles";
 
 type Angles = { yaw: number; pitch: number };
-type Overlay = {
-  photoUrl: string; transform: { a: number; b: number; tx: number; ty: number };
-  image: { w: number; h: number }; photo: { w: number; h: number }; opacity: number;
-};
+type Align = { transform: { a: number; b: number; tx: number; ty: number }; image: { w: number; h: number }; photo: { w: number; h: number } };
 
 function template(url: string, yaw: number, pitch: number): string {
   return url.replace(/%7Byaw%7D|\{yaw\}/gi, String(yaw)).replace(/%7Bpitch%7D|\{pitch\}/gi, String(pitch));
@@ -19,9 +16,9 @@ function nearest(value: number, min: number, max: number, step: number, wrap = f
 }
 
 export default function ImageGridViewer({
-  model, view, forcedView, overlay, coverage, onDoubleTap, onReady, onAngles, onLimit,
+  model, view, forcedView, align, coverage, onDoubleTap, onReady, onAngles, onLimit,
 }: {
-  model: Model3dEntry; coverage?: Model3dCoverage | null; onLimit?: (blocked: boolean) => void; view?: Angles | null; forcedView?: Angles | null; overlay?: Overlay | null; onDoubleTap: () => void; onReady: () => void; onAngles: (a: Angles) => void;
+  model: Model3dEntry; coverage?: Model3dCoverage | null; onLimit?: (blocked: boolean) => void; view?: Angles | null; forcedView?: Angles | null; align?: Align | null; onDoubleTap: () => void; onReady: () => void; onAngles: (a: Angles) => void;
 }) {
   const angles = useMemo(() => forcedView ?? view ?? { yaw: 0, pitch: 0 }, [forcedView?.yaw, forcedView?.pitch, view?.yaw, view?.pitch]);
   const [drag, setDrag] = useState<Angles>(angles);
@@ -73,7 +70,10 @@ export default function ImageGridViewer({
   }, [model.name, yaw, pitch]);
 
   const format = (n: number) => `${n > 0 ? "+" : ""}${Math.round(n)}°`;
-  const stageScale = overlay && overlay.photo.w ? stageWidth / overlay.photo.w : 1;
+  // con una foto il riquadro ha le proporzioni della foto: un pixel della foto vale stageWidth / photo.w
+  const k = align && align.photo.w ? stageWidth / align.photo.w : 1;
+  const t = align?.transform;
+  const placed = align && t ? { position: "absolute" as const, left: 0, top: 0, width: align.image.w, height: align.image.h, maxWidth: "none", transformOrigin: "0 0", transform: `scale(${k}) matrix(${t.a},${t.b},${-t.b},${t.a},${t.tx},${t.ty})` } : null;
 
   return (
     <div
@@ -108,20 +108,13 @@ export default function ImageGridViewer({
       onPointerUp={(ev) => pointers.current.delete(ev.pointerId)}
       onPointerCancel={(ev) => pointers.current.delete(ev.pointerId)}
     >
-      <img src={lowUrl} alt="" draggable={false} data-testid="model3d-grid-low" onLoad={() => setLoadedLow(lowUrl)} className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain" style={{ opacity: fullReady ? 0 : 1 }} />
+      <img src={lowUrl} alt="" draggable={false} data-testid="model3d-grid-low" onLoad={() => setLoadedLow(lowUrl)} className={placed ? "pointer-events-none select-none" : "pointer-events-none absolute inset-0 h-full w-full select-none object-contain"} style={{ ...placed, opacity: fullReady ? 0 : 1 }} />
       <img src={fullUrl} alt="" draggable={false} data-testid="model3d-grid-full" data-loaded={fullReady ? "1" : "0"}
         ref={(el) => { if (el?.complete && el.naturalWidth > 0 && loadedFull !== fullUrl) setLoadedFull(fullUrl); }}
         onLoad={() => { setLoadedFull(fullUrl); onReady(); }}
-        className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain" style={{ opacity: fullReady ? 1 : 0 }} />
-      {overlay && fullReady && (() => {
-        const t = overlay.transform;
-        return <img
-          src={pq(overlay.photoUrl)} alt="" draggable={false}
-          className="pointer-events-none absolute left-0 top-0 select-none"
-          style={{ width: `${overlay.image.w * stageScale}px`, height: `${overlay.image.h * stageScale}px`, transformOrigin: "top left", transform: `matrix(${t.a},${t.b},${-t.b},${t.a},${t.tx * stageScale},${t.ty * stageScale})`, opacity: overlay.opacity / 100 }}
-        />;
-      })()}
-      <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-neutral-200 tabular-nums">{format(yaw)} · {format(pitch)}</span>
+        className={placed ? "pointer-events-none select-none" : "pointer-events-none absolute inset-0 h-full w-full select-none object-contain"} style={{ ...placed, opacity: fullReady ? 1 : 0 }} />
+
+      <span data-testid="model3d-grid-angles" className="pointer-events-none absolute right-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-neutral-200 tabular-nums">{format(yaw)} · {format(pitch)}</span>
     </div>
   );
 }
