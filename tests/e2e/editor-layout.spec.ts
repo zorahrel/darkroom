@@ -1,0 +1,359 @@
+/**
+ * E2E of the montage editor's layout on "drago" (9:16, data-layout="side") at three window
+ * sizes: the inspector has a ceiling, the curve panel fits without scrolling, the monitor's
+ * tab bar is as tall as the header, the picture starts right under it, and no colour pair
+ * in the editor falls under the contrast bar.
+ *
+ * Per size, three viewport screenshots in ~/.topics/media/drago-editor/impaginazione/:
+ *   <W>x<H>-1-niente.png      nothing selected
+ *   <W>x<H>-2-curva.png       piece selected, Curva, shapes menu closed, a graph point picked
+ *   <W>x<H>-3-cronologia.png  history open
+ * and every measure in misure.json (and on stdout as JSON).
+ *
+ * Nothing is saved: every PUT/POST to /api/edit is answered here without reaching the
+ * server (and counted: there must be none), so ~/Darkroom/projects/drago/edit.json is never
+ * written. The last test records a video on a throw-away project (isolated.ts).
+ *
+ * axe-core: node_modules/axe-core if present, else AXE_JS, else `npm pack axe-core` into /tmp
+ * (no dependency added to package.json).
+ *   E2E_LAYOUT_PORT (3549) backend, E2E_LAYOUT_WEB (4529) client of the video test.
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test, type Browser, type Page } from "playwright/test";
+import { BASE } from "./drago";
+import { openIsolated } from "./isolatedPage";
+
+const OUT = join(homedir(), ".topics/media/drago-editor/impaginazione");
+const KEYS = /^darkroom\.edit\./;
+const SIZES = [{ width: 1280, height: 800 }, { width: 1440, height: 900 }, { width: 1728, height: 1000 }];
+const INSPECTOR_MAX = 480;
+const CURVE_IDS = ["curve-panel-plot", "curve-toolbar", "curve-add", "curve-remove", "curve-magnet", "curve-length",
+  "curve-point-fields", "curve-point-time", "curve-point-speed", "curve-length-note", "speed-preset-menu"] as const;
+
+/** A dot that follows the mouse: the recorded video does not draw the pointer. */
+const SHOW_POINTER = () => {
+  addEventListener("DOMContentLoaded", () => {
+    const dot = document.createElement("div");
+    dot.style.cssText = "position:fixed;z-index:99999;width:18px;height:18px;margin:-9px 0 0 -9px;border-radius:50%;"
+      + "background:rgba(255,170,40,.85);box-shadow:0 0 0 2px #000;pointer-events:none;left:-50px;top:-50px";
+    document.body.appendChild(dot);
+    addEventListener("pointermove", (e: PointerEvent) => { dot.style.left = `${e.clientX}px`; dot.style.top = `${e.clientY}px`; }, true);
+    addEventListener("pointerdown", () => { dot.style.transform = "scale(.7)"; }, true);
+    addEventListener("pointerup", () => { dot.style.transform = ""; }, true);
+  });
+};
+
+// ---- axe-core ----------------------------------------------------------------------
+function axePath(): string {
+  const cands = [process.env.AXE_JS, join(process.cwd(), "node_modules/axe-core/axe.min.js"),
+    join(process.cwd(), "../../node_modules/axe-core/axe.min.js"), "/tmp/axe/package/axe.min.js"];
+  for (const c of cands) if (c && existsSync(c)) return c;
+  const dir = "/tmp/axe";
+  mkdirSync(dir, { recursive: true });
+  const pack = spawnSync("npm", ["pack", "axe-core"], { cwd: dir, encoding: "utf8" });
+  expect(pack.status, `npm pack axe-core: ${pack.stderr}`).toBe(0);
+  const tgz = readdirSync(dir).find((f) => /^axe-core-.*\.tgz$/.test(f))!;
+  expect(spawnSync("tar", ["xzf", tgz], { cwd: dir }).status).toBe(0);
+  return join(dir, "package/axe.min.js");
+}
+
+type AxeNode = { selector: string; text: string; fg?: string; bg?: string; ratio?: number; expected?: number; font?: string; summary: string; why?: string };
+type AxeViolation = { rule: string; impact: string | null; help: string; nodes: AxeNode[] };
+
+/** violations, plus the colour pairs axe could not decide ("incomplete": overlapping layers, images). */
+async function axeScan(page: Page): Promise<{ violations: AxeViolation[]; undecided: AxeNode[] }> {
+  if (!(await page.evaluate(() => "axe" in window))) await page.addScriptTag({ path: axePath() });
+  return page.evaluate(async () => {
+    const axe = (window as unknown as { axe: { run: (ctx: unknown, o: unknown) => Promise<{ violations: any[]; incomplete: any[] }> } }).axe;
+    const res = await axe.run({ include: [['[data-testid="edit-editor"]']] }, { resultTypes: ["violations", "incomplete"] });
+    const nodes = (v: any) => v.nodes.map((n: any) => {
+        const cc = (n.any ?? []).concat(n.all ?? [], n.none ?? []).find((c: any) => c.id === "color-contrast")?.data ?? {};
+        const el = document.querySelector(n.target[0]) as HTMLElement | null;
+        return {
+          selector: n.target.join(" "), text: (el?.textContent ?? "").trim().slice(0, 60),
+          fg: cc.fgColor, bg: cc.bgColor, ratio: cc.contrastRatio, expected: cc.expectedContrastRatio,
+          font: cc.fontSize ? `${cc.fontSize} ${cc.fontWeight}` : undefined, why: cc.messageKey,
+          summary: String(n.failureSummary ?? "").split("\n").slice(0, 2).join(" ").slice(0, 160),
+        };
+    });
+    const undecided = res.incomplete.filter((v) => v.id === "color-contrast").flatMap(nodes);
+    return { undecided, violations: res.violations.map((v) => ({
+      rule: v.id, impact: v.impact, help: v.help, nodes: nodes(v),
+    })) };
+  });
+}
+
+// ---- measures ------------------------------------------------------------------------
+type Box = { x: number; y: number; w: number; h: number };
+type ElemMeasure = { box: Box | null; fullyVisible: boolean; why?: string };
+
+/** Everything the brief asks for, read in one go; the aside is at scrollTop 0 when it is called. */
+const measure = (page: Page) => page.evaluate((ids) => {
+  const q = (t: string) => document.querySelector<HTMLElement>(`[data-testid="${t}"]`);
+  const box = (e: Element | null): Box | null => {
+    if (!e) return null;
+    const r = e.getBoundingClientRect();
+    return { x: +r.x.toFixed(1), y: +r.y.toFixed(1), w: +r.width.toFixed(1), h: +r.height.toFixed(1) };
+  };
+  const aside = q("edit-inspector-panel")!;
+  const ar = aside.getBoundingClientRect();
+  const vw = innerWidth, vh = innerHeight;
+  const visible = (e: Element | null): ElemMeasure => {
+    if (!e) return { box: null, fullyVisible: false, why: "assente" };
+    const r = e.getBoundingClientRect();
+    const b = box(e);
+    const inVp = r.left >= 0 && r.top >= 0 && r.right <= vw && r.bottom <= vh;
+    const inAside = r.left >= ar.left - 0.5 && r.top >= ar.top - 0.5 && r.right <= ar.right + 0.5 && r.bottom <= ar.bottom + 0.5;
+    const why = !inVp ? "fuori dal viewport" : !inAside ? "fuori dall'aside scrollabile" : undefined;
+    return { box: b, fullyVisible: inVp && inAside && r.width > 0 && r.height > 0, why };
+  };
+  const curve: Record<string, ElemMeasure> = {};
+  for (const id of ids) curve[id] = visible(q(id));
+  curve["nome-pezzo"] = visible(q("edit-inspector")?.querySelector("input") ?? null);
+  const header = document.querySelector('[data-testid="edit-editor"] header') as HTMLElement | null;
+  const tabs = q("monitor-tabs-bar");
+  const canvas = q("edit-preview-canvas") as HTMLCanvasElement | null;
+  let image: { w: number; h: number } | null = null;
+  if (canvas) {
+    const r = canvas.getBoundingClientRect();
+    const a = canvas.width / canvas.height;
+    const w = Math.min(r.width, r.height * a);
+    image = { w: +w.toFixed(1), h: +(w / a).toFixed(1) };
+  }
+  const hb = header?.getBoundingClientRect(), tb = tabs?.getBoundingClientRect(), cb = canvas?.getBoundingClientRect();
+  return {
+    inspectorWidth: +ar.width.toFixed(1),
+    asideScrollTop: aside.scrollTop, asideScrollHeight: aside.scrollHeight, asideClientHeight: aside.clientHeight,
+    canvas: box(canvas), image,
+    curve,
+    headerBottom: hb ? +hb.bottom.toFixed(1) : null,
+    tabsBottom: tb ? +tb.bottom.toFixed(1) : null,
+    tabsMinusHeader: hb && tb ? +(tb.bottom - hb.bottom).toFixed(1) : null,
+    bandAboveCanvas: tb && cb ? +(cb.top - tb.bottom).toFixed(1) : null,
+  };
+}, [...CURVE_IDS]);
+
+type Measures = Awaited<ReturnType<typeof measure>>;
+const all: Record<string, { state: Record<string, unknown>; axe: Record<string, AxeViolation[]>; undecided: Record<string, AxeNode[]> }> = {};
+const flush = () => {
+  mkdirSync(OUT, { recursive: true });
+  writeFileSync(join(OUT, "misure.json"), JSON.stringify(all, null, 2));
+};
+
+async function open(browser: Browser, viewport: { width: number; height: number }) {
+  const context = await browser.newContext({ baseURL: BASE, viewport });
+  let writes = 0;
+  const stray: string[] = [];
+  await context.route((u) => u.pathname === "/api/edit", async (route) => {
+    const req = route.request();
+    if (req.method() !== "GET") {
+      writes++;
+      return route.fulfill({ json: { ok: true, plan: JSON.parse(req.postData() ?? "{}"), duration: 0 } });
+    }
+    return route.continue();
+  });
+  const page = await context.newPage();
+  // Any other write under /api/edit (history, render) is not answered here: it is seen and fails the test.
+  page.on("request", (r) => {
+    const u = new URL(r.url());
+    if (r.method() !== "GET" && u.pathname.startsWith("/api/edit") && u.pathname !== "/api/edit") stray.push(`${r.method()} ${u.pathname}`);
+  });
+  page.on("pageerror", (e) => console.log("[pageerror]", e.message));
+  await page.goto("/p/drago/video");
+  await page.evaluate((re) => {
+    for (const k of Object.keys(localStorage)) if (new RegExp(re).test(k)) localStorage.removeItem(k);
+  }, KEYS.source);
+  await page.reload();
+  await expect(page.getByTestId("edit-editor")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("edit-preview-canvas")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('[data-testid^="piece-"]').first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForTimeout(600);
+  return { context, page, writes: () => writes + stray.length, stray: () => stray };
+}
+
+for (const vp of SIZES) {
+  const tag = `${vp.width}x${vp.height}`;
+  test(`impaginazione ${tag}: ispettore con tetto, curva senza scorrere, tab alla testata, contrasto`, async ({ browser }) => {
+    test.setTimeout(240_000);
+    const o = await open(browser, vp);
+    const { page } = o;
+    mkdirSync(OUT, { recursive: true });
+    const problems: string[] = [];
+    const rec: (typeof all)[string] = { state: {}, axe: {}, undecided: {} };
+    all[tag] = rec;
+    const shot = (name: string) => page.screenshot({ path: join(OUT, `${tag}-${name}.png`) });
+    const checkAxe = async (label: string) => {
+      const { violations: v, undecided } = await axeScan(page);
+      rec.axe[label] = v;
+      rec.undecided[label] = undecided;
+      const cc = v.find((x) => x.rule === "color-contrast");
+      if (cc) problems.push(`axe ${label}: color-contrast su ${cc.nodes.length} nodi (${cc.nodes.map((n) => `${n.selector} ${n.ratio}`).slice(0, 3).join("; ")})`);
+    };
+    await expect(page.getByTestId("edit-editor")).toHaveAttribute("data-layout", "side");
+
+    // ---- 1. nothing selected
+    const m1 = await measure(page);
+    rec.state["1-niente"] = m1;
+    if (m1.inspectorWidth > INSPECTOR_MAX) problems.push(`1-niente: ispettore ${m1.inspectorWidth} px > ${INSPECTOR_MAX}`);
+    await shot("1-niente");
+    await checkAxe("1-niente");
+
+    // ---- 2. piece selected, Curva, shapes menu, point picked
+    const piece = page.getByTestId("piece-drago");
+    await ((await piece.count()) ? piece : page.locator('[data-testid^="piece-"]').first()).click({ position: { x: 80, y: 40 } });
+    await page.getByTestId("speed-mode-curve").click();
+    await expect(page.getByTestId("speed-preset-list")).toBeVisible();
+    await expect(page.getByTestId("curve-panel-plot")).toBeVisible();
+    await page.waitForTimeout(300);
+    const menuOpen = await measure(page);
+    const list = await page.getByTestId("speed-preset-list").boundingBox();
+    const asideBox = (await page.getByTestId("edit-inspector-panel").boundingBox())!;
+    rec.state["2-curva-menu-aperto"] = { ...menuOpen, presetList: list, asideBox };
+    // The shapes menu is absolutely placed inside the scrollable aside: what sticks out of it is clipped.
+    if (list && (list.x < asideBox.x - 0.5 || list.x + list.width > asideBox.x + asideBox.width + 0.5)) {
+      problems.push(`2-curva-menu-aperto: la lista delle forme (x ${list.x.toFixed(0)}–${(list.x + list.width).toFixed(0)}) esce dall'ispettore (x ${asideBox.x.toFixed(0)}–${(asideBox.x + asideBox.width).toFixed(0)}): tagliata`);
+    }
+    await shot("2b-menu-forme-aperto"); // proof for the clipped list, not one of the three per size
+    await checkAxe("2-curva-menu-aperto");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("speed-preset-list")).toHaveCount(0);
+    // A click on a point without moving: it picks it and must not write.
+    const writesBefore = o.writes();
+    await page.getByTestId("curve-panel-point-2").click();
+    await expect(page.getByTestId("curve-point-time")).not.toHaveValue("");
+    await page.waitForTimeout(400);
+    expect(o.writes() - writesBefore, "un clic su un punto, senza trascinare, non scrive").toBe(0);
+    await page.mouse.move(vp.width - 5, 5); // pointer away from hover states
+    await page.getByTestId("edit-inspector-panel").evaluate((a) => { a.scrollTop = 0; });
+    const m2 = await measure(page);
+    rec.state["2-curva"] = { ...m2, pointFields: { time: await page.getByTestId("curve-point-time").inputValue(), speed: await page.getByTestId("curve-point-speed").inputValue() } };
+    if (m2.inspectorWidth > INSPECTOR_MAX) problems.push(`2-curva: ispettore ${m2.inspectorWidth} px > ${INSPECTOR_MAX}`);
+    for (const id of [...CURVE_IDS, "nome-pezzo"]) {
+      const e = m2.curve[id]!;
+      if (!e.fullyVisible) problems.push(`2-curva: ${id} non interamente visibile a scrollTop 0 (${e.why}, box ${JSON.stringify(e.box)})`);
+    }
+    await shot("2-curva");
+    await checkAxe("2-curva-menu-chiuso");
+
+    // ---- 3. history open
+    await page.getByTestId("history-toggle").click();
+    await expect(page.getByTestId("history-panel")).toBeVisible();
+    await page.waitForTimeout(300);
+    await page.mouse.move(vp.width - 5, 5);
+    const m3 = await measure(page);
+    rec.state["3-cronologia"] = m3;
+    if (m3.inspectorWidth > INSPECTOR_MAX) problems.push(`3-cronologia: ispettore ${m3.inspectorWidth} px > ${INSPECTOR_MAX}`);
+    await shot("3-cronologia");
+    await checkAxe("3-cronologia");
+
+    // ---- summary
+    const summary = {
+      size: tag,
+      inspectorPx: [m1.inspectorWidth, m2.inspectorWidth, m3.inspectorWidth],
+      canvas: m2.canvas, image: m2.image,
+      curveNotVisible: Object.entries(m2.curve).filter(([, e]) => !e.fullyVisible).map(([k, e]) => `${k}: ${e.why}`),
+      tabsMinusHeader: [m1.tabsMinusHeader, m2.tabsMinusHeader, m3.tabsMinusHeader],
+      bandAboveCanvas: [m1.bandAboveCanvas, m2.bandAboveCanvas, m3.bandAboveCanvas],
+      asideScroll: { scrollHeight: m2.asideScrollHeight, clientHeight: m2.asideClientHeight },
+      axe: Object.fromEntries(Object.entries(rec.axe).map(([k, v]) => [k, v.map((x) => `${x.rule}×${x.nodes.length}`)])),
+      writes: o.writes(),
+    };
+    console.log(`MISURE ${JSON.stringify(summary)}`);
+    for (const [label, vs] of Object.entries(rec.axe)) {
+      for (const v of vs) for (const n of v.nodes) {
+        console.log(`AXE ${tag} ${label} ${v.rule}: ${n.selector} «${n.text}» fg ${n.fg ?? "-"} bg ${n.bg ?? "-"} rapporto ${n.ratio ?? "-"} (serve ${n.expected ?? "-"}) ${n.font ?? ""}`);
+      }
+    }
+    for (const [label, ns] of Object.entries(rec.undecided)) {
+      if (ns.length) console.log(`AXE-INDECISI ${tag} ${label} color-contrast: ${ns.length} nodi senza verdetto (${[...new Set(ns.map((n) => n.why))].join(", ")}): ${ns.slice(0, 4).map((n) => `${n.selector} «${n.text.slice(0, 20)}»`).join(" | ")}`);
+    }
+    flush();
+    if (o.writes() !== 0) problems.push(`scritture: ${o.writes()} (${o.stray().join(", ")})`);
+    await o.context.close();
+    expect(problems, problems.join("\n")).toEqual([]);
+  });
+}
+
+// ---- the video, on a throw-away project -------------------------------------------------
+const PROJECT = "impaginazione-e2e";
+const FPS = 24;
+const plan = {
+  version: 1, revision: 0, fps: FPS, width: 1080, height: 1920,
+  tracks: [
+    { id: "v1", kind: "video", items: [{ id: "volo", label: "volo", source: "media/drago.mp4", in: 0, out: 16.25, start: 0, speed: 1, effects: {} }] },
+    { id: "a1", kind: "audio", items: [] },
+  ],
+  markers: [],
+};
+
+test("video 1440×900: pezzo, Curva, forma scelta (il menu si chiude), punto trascinato, campi con i numeri", async ({ browser }) => {
+  test.setTimeout(240_000);
+  mkdirSync(OUT, { recursive: true });
+  const raw = join(mkdtempSync(join(tmpdir(), "editor-layout-")), "raw.webm");
+  const app = await openIsolated(browser, {
+    project: PROJECT, name: "Impaginazione", plan,
+    apiPort: Number(process.env.E2E_LAYOUT_PORT ?? 3549),
+    webPort: Number(process.env.E2E_LAYOUT_WEB ?? 4529),
+    video: raw,
+  });
+  const t0 = Date.now(); // the page was created a moment ago: the recording starts here
+  const { page } = app;
+  let stopped = false;
+  const stop = async () => { if (!stopped) { stopped = true; await app.stop(); } };
+  try {
+    await app.context.addInitScript(SHOW_POINTER);
+    await page.goto(`/p/${PROJECT}/video`);
+    const piece = page.getByTestId("piece-volo");
+    await expect(piece).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved", { timeout: 15_000 });
+    await page.waitForTimeout(1500);
+    const gesture = (Date.now() - t0) / 1000;
+    const move = async (x: number, y: number, steps = 18) => { await page.mouse.move(x, y, { steps }); };
+    const centre = async (id: string) => { const b = (await page.getByTestId(id).boundingBox())!; return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+
+    await piece.click({ position: { x: 80, y: 40 } });
+    await page.waitForTimeout(900);
+    await page.getByTestId("speed-mode-curve").click();
+    await expect(page.getByTestId("speed-preset-list")).toBeVisible();
+    await page.waitForTimeout(1800); // the menu stays open long enough to read it
+    // "Personalizzata" (five points at 1x): the fast shapes need more source than this piece has.
+    const hero = await centre("speed-preset-custom");
+    await move(hero.x, hero.y);
+    await page.waitForTimeout(500);
+    await page.mouse.click(hero.x, hero.y);
+    await expect(page.getByTestId("speed-preset-list")).toHaveCount(0);
+    await expect(page.getByTestId("curve-panel-point-2")).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(1200);
+
+    // Drag an inner point of the graph: down (slower) and to the right, slowly.
+    const p = await centre("curve-panel-point-2");
+    await move(p.x, p.y);
+    await page.mouse.down();
+    for (let i = 1; i <= 30; i++) {
+      await page.mouse.move(p.x + i * 1.5, p.y + i * 2);
+      await page.waitForTimeout(40);
+    }
+    await page.waitForTimeout(500);
+    await page.mouse.up();
+    await page.waitForTimeout(600);
+    const time = await page.getByTestId("curve-point-time").inputValue();
+    const speed = await page.getByTestId("curve-point-speed").inputValue();
+    console.log(`CAMPI punto 2: tempo ${time} s, velocità ${speed}×`);
+    expect(time).not.toBe("");
+    expect(speed).not.toBe("");
+    await page.waitForTimeout(2200);
+    await stop();
+    expect(statSync(raw).size, "il video registrato non è vuoto").toBeGreaterThan(10_000);
+    const out = join(homedir(), ".topics/media/drago-editor/impaginazione.webm");
+    // From just before the gesture, at most 20 s; re-encoded so the cut starts on the exact frame.
+    const cut = spawnSync("ffmpeg", ["-v", "error", "-y", "-ss", Math.max(0, gesture - 1).toFixed(2), "-i", raw, "-t", "20",
+      "-c:v", "libvpx-vp9", "-b:v", "2M", "-deadline", "realtime", "-cpu-used", "8", "-an", out]);
+    expect(cut.status, String(cut.stderr)).toBe(0);
+    console.log("VIDEO", out, `da ${gesture.toFixed(1)} s`);
+  } finally {
+    await stop().catch(() => {});
+  }
+});
