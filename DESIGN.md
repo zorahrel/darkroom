@@ -99,6 +99,8 @@ Sistema (`ui-sans-serif, SF Pro Text`). Nell'editor il testo è piccolo: 10 px (
 
 ## Layout
 
+Montaggio col video verticale: monitor a destra alto quanto l'editor, aperto dove il video riempie l'altezza, schede sulla linea della testata; ispettore con tetto (340-480 px, 456 di partenza), la libreria prende il resto in colonne. Ispettore su una griglia sola: etichetta 96 px + 8, controlli dalla stessa colonna (`InspectorRow`). La fascia dei mark (tastini) va fra la maniglia della timeline e il righello.
+
 Pannelli a bordo sottile `neutral-800`, nessuno spazio decorativo: padding dei tasti 6/8/12 px orizzontali, 2/4/6 px verticali. Sotto i 1024 px le barre scorrono invece di andare a capo (`.fila-scorre`, `.barra-scorre`) perché l'altezza è la risorsa scarsa. Su touch ogni comando è almeno 44×44 px (`min-h-11 min-w-11`, spento da `sm`).
 
 ## Elevation & Depth
@@ -140,3 +142,4 @@ Angoli piccoli: `rounded-sm` 2 px (campi, checkbox, tasti s), `rounded` 4 px (ta
 - 23/09 Immagini: ogni immagine vive dentro Darkroom (foto, versione, reference), i confronti si mostrano lì, mai collage fuori (`feedback_tutto_in_darkroom`).
 - 27/07 Pane: dopo una verifica UI non chiudere il browser pane, lo vuole aperto per guardarci lui (`feedback_browser_pane`).
 - 18/12 «quando modifico un punto è difficile gestirlo in maniera precisa perché si allarga la timeline, ha senso, ma non riesco però a spostare il punto orizzontalmente comunque, cancellarlo o aggiungerne... l'UI dovrebbe essere perfetta e completa per tutto» → ogni editor di valori ha tutti i gesti (sposta in 2D, aggiungi, togli, numeri scrivibili, annulla) e la scala non cambia sotto il cursore durante un trascinamento.
+- 19/12 «rivedere bene tutta quanta l'interfaccia, l'impaginazione, perché ad esempio ora la parte solo grafica non mi sembra bene impaginata» → ispettore con tetto e griglia unica, preset in un menu che si chiude dopo la scelta, strumenti attaccati al grafico, niente scorrimento automatico; lo spazio liberato va al monitor.

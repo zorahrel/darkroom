@@ -7,6 +7,7 @@ import {
   type EdgeKind, type EffectMark, type EffectRef, type HitWhat,
 } from "../../../../../shared/editEffects";
 import { FLASH_C, PICK_C, ZOOM_C } from "./EffectMarks";
+import { LABEL_GAP, LABEL_W } from "../InspectorRow";
 
 /**
  * «Effetti» of the selected video piece, in the inspector: every effect with where it acts
@@ -91,7 +92,7 @@ export default function EffectsPanel({ plan, item, time, selected, onSelect, onS
 
       <div className="flex items-center gap-1 flex-wrap py-1.5"
            title={inside ? `aggiunge un colpo al fotogramma della testina (${head})` : "porta la testina dentro questo pezzo"}>
-        <span className="text-neutral-400 mr-1 tabular-nums">alla testina{inside ? ` · f ${head}` : ""}</span>
+        <span className="shrink-0 text-neutral-400 tabular-nums" style={{ width: LABEL_W + LABEL_GAP - 4 }}>alla testina{inside ? ` · f ${head}` : ""}</span>
         <button className={chip} disabled={!inside} onClick={() => add("flash")} data-testid="fx-add-flash">+ flash</button>
         <button className={chip} disabled={!inside} onClick={() => add("zoom")} data-testid="fx-add-zoom">+ colpo di zoom</button>
         <button className={chip} disabled={!inside} onClick={() => add("both")} data-testid="fx-add-both">+ entrambi</button>
@@ -112,7 +113,7 @@ export default function EffectsPanel({ plan, item, time, selected, onSelect, onS
 
       {missing.length > 0 && (
         <div className="flex items-center gap-1 flex-wrap pt-2">
-          <span className="text-neutral-400 mr-1">sul bordo</span>
+          <span className="shrink-0 text-neutral-400" style={{ width: LABEL_W + LABEL_GAP - 4 }}>sul bordo</span>
           {missing.map((e) => (
             <button key={e.kind} className={chip} title={e.hint} onClick={() => addEdge(e.kind, e.label)} data-testid={`fx-add-${e.kind}`}>
               + {e.label}
