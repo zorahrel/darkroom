@@ -3,7 +3,7 @@ import { api } from "../../api/client";
 import type { Model3dInfo } from "../../api/types";
 import type { OverlayBox } from "./ZoomStage";
 import { pq } from "../../api/http";
-import { jawMaskUrl } from "./jawMask";
+import { cleanBelowJaw, headPolygon, jawMaskUrl } from "./jawMask";
 
 /**
  * Il modello 3D scannerizzato di Attilio sopra la versione, in trasparenza: per confrontare
@@ -119,6 +119,47 @@ export function Model3dOverlay({
   // sagoma spuntavano guancia, orecchio e orecchino della foto (viso doppio a strisce). Sotto il modello va il fondo
   // del visore, dentro lo stesso livello dell'opacita': al 100% si vede solo il modello, al 50% resta la trasparenza.
   const turned = !!grid && (gridOffset.yaw !== 0 || gridOffset.pitch !== 0);
+  // La vista del giro passa da un canvas: sotto la mascella restano solo i colori della pelle (via il pile di PanoHead).
+  const [cleanSrc, setCleanSrc] = useState<string | null>(null);
+  const jawKey = grid?.jaw ? JSON.stringify(grid.jaw) : "";
+  useEffect(() => {
+    const jaw = grid?.jaw;
+    if (!jaw?.length) return setCleanSrc(null);
+    let alive = true, made: string | null = null;
+    const img = new Image();
+    img.onload = () => {
+      if (!alive) return;
+      const w = img.naturalWidth, h = img.naturalHeight;
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.fillStyle = "#fff";
+      ctx.beginPath();
+      headPolygon(jaw, w).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.fill();
+      const head = ctx.getImageData(0, 0, w, h).data;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0);
+      const px = ctx.getImageData(0, 0, w, h);
+      cleanBelowJaw(px.data, head);
+      ctx.putImageData(px, 0, 0);
+      c.toBlob((b) => {
+        if (!alive || !b) return;
+        made = URL.createObjectURL(b);
+        setCleanSrc(made);
+      });
+    };
+    img.src = pq(info.url);
+    return () => {
+      alive = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [info.url, jawKey]);
+  const imgSrc = grid?.jaw?.length ? cleanSrc : pq(info.url);
   return (
     <>
       {useSplat ? (
@@ -144,12 +185,12 @@ export function Model3dOverlay({
             </Suspense>
           </div>
         </div>
-      ) : (
+      ) : imgSrc ? (
         <div className="absolute inset-0 pointer-events-none" style={{ opacity }}>
         {turned && <div data-testid="model3d-backdrop" className="absolute inset-0 bg-neutral-900" />}
         <img
           // Il progetto nella query: /refs/ senza progetto risponde 404 e WebKit disegna l'icona rotta.
-          src={pq(info.url)}
+          src={imgSrc}
           alt="modello 3D"
           data-testid="model3d-img"
           draggable={false}
@@ -164,7 +205,7 @@ export function Model3dOverlay({
           }}
         />
         </div>
-      )}
+      ) : null}
       {grid && mode === "rotate" && onGridOffset && (
         <div
           data-no-zoom

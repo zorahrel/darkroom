@@ -32,3 +32,26 @@ export function jawMaskUrl(jaw: [number, number][], w: number, h: number, fade: 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><filter id="f" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${f(sigma)}"/></filter><path d="${path}" fill="white" filter="url(#f)"/></svg>`;
   return `url("data:image/svg+xml;utf8,${encodeURIComponent(svg)}")`;
 }
+
+/** Contorno della testa per la pulizia dei colori: sopra la mascella grezza (contorno intero, poi in orizzontale ai bordi). */
+export function headPolygon(jaw: [number, number][], w: number): [number, number][] {
+  const pts = jaw[0]![0] >= jaw[jaw.length - 1]![0] ? jaw : [...jaw].reverse();
+  return [[-1, -1], [w + 1, -1], [w + 1, pts[0]![1]], ...pts, [-1, pts[pts.length - 1]![1]]];
+}
+
+/**
+ * Sotto la mascella restano solo i colori della pelle illuminata: l'alpha scende a zero quando il rapporto rosso/verde va
+ * da 1,14 a 1,02 e quando la luminanza va da 58 a 28 (a -30 gradi accanto al mento restava una macchia bruna di pile e
+ * collo in ombra, luminanza 33, rosso/verde 1,48). Toglie il pile di PanoHead, verde o grigio scuro, che sul lato
+ * lontano di una vista girata sale sopra la quota della mascella (a +27 gradi da y 577, 18 mila pixel) e che nessun
+ * taglio geometrico prende senza tagliare anche la guancia. `head`: RGBA di una maschera, rosso > 127 = dentro la testa.
+ */
+export function cleanBelowJaw(px: Uint8ClampedArray, head: Uint8ClampedArray): void {
+  for (let i = 0; i < px.length; i += 4) {
+    if (head[i]! > 127 || px[i + 3] === 0) continue;
+    const ratio = (px[i]! + 1) / (px[i + 1]! + 1);
+    const lum = 0.299 * px[i]! + 0.587 * px[i + 1]! + 0.114 * px[i + 2]!;
+    const keep = Math.min(1, Math.max(0, (ratio - 1.02) / 0.12)) * Math.min(1, Math.max(0, (lum - 28) / 30));
+    px[i + 3] = Math.round(px[i + 3]! * keep);
+  }
+}

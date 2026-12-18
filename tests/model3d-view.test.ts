@@ -84,6 +84,14 @@ describe("maschera della mascella (overlay del giro sulla foto)", () => {
     const turned = decodeURIComponent(jawMaskUrl([[70, 20], [70, 50], [50, 70], [30, 50], [30, 20]], 100, 100, fade, "right"));
     expect(turned).toContain("L140.0,62.8 L70.0,62.8 L50.0,82.8 L30.0,62.8 L30.0,32.8 L-40.0,52.8");
     expect(turned).not.toContain("70.0,32.8");
+    // sotto la mascella: il pile (verde o grigio scuro) e le macchie brune molto scure spariscono, la pelle illuminata
+    // resta; sopra la mascella non si tocca nulla
+    const { cleanBelowJaw } = await import("../client/src/components/detail/jawMask.ts");
+    const px = new Uint8ClampedArray([30, 33, 26, 255, 40, 40, 40, 255, 120, 80, 60, 255, 43, 29, 23, 255, 30, 60, 30, 255]);
+    const head = new Uint8ClampedArray([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255]);
+    cleanBelowJaw(px, head);
+    expect([px[3], px[7], px[11], px[19]]).toEqual([0, 0, 255, 255]);
+    expect(px[15]).toBeLessThan(64);
     // oltre i bordi dell'immagine, cosi' la sfocatura non spegne i capelli in alto
     expect(svg).toContain("M-40.0,-40.0");
   });
