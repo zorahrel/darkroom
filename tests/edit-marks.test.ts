@@ -116,8 +116,8 @@ describe("aggancio", () => {
 
   test("dopo l'aggancio, a velocita' naturale: 1x davvero (±1%) e la clip finisce dove deve", () => {
     const it = piece(anchored());
-    // On the drago the ramp keeps its half second: nothing to declare.
-    for (const q of retimeReport(anchored(), it).ramps) expect(q.frames).toBeGreaterThanOrEqual(SHORT_RAMP_FRAMES);
+    // On the drago the speed change at the drop is small (about 0,9x to 1x): nothing to declare.
+    for (const q of retimeReport(anchored(), it).ramps) expect(q.jolt).toBe(false);
     for (let k = DROP_F; k < 390; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
     expect(it.out).toBeCloseTo(ATTACK + (390 - DROP_F) / fps, 5);
   });

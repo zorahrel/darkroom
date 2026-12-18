@@ -418,11 +418,15 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
   }
 }
 
-/** A change of speed at an anchor: how many frames it takes, from which speed to which. */
-export type Ramp = { frame: number; frames: number; from: number; to: number };
+/**
+ * A change of speed at an anchor: how many frames it takes, from which speed to which, and
+ * whether it reads as a jolt (short AND big: 0,90x to 1x in 3 frames is invisible).
+ */
+export type Ramp = { frame: number; frames: number; from: number; to: number; jolt: boolean };
 
-/** Under this many frames a big change of speed (over 1,5x) reads as a jolt: the panel says so. */
+/** Under this many frames a big change of speed (over JOLT_RATIO) reads as a jolt: the panel says so. */
 export const SHORT_RAMP_FRAMES = 6;
+export const JOLT_RATIO = 1.5;
 
 /**
  * What the panel shows: the stretches of an anchored piece as it is now, or why it cannot be
@@ -455,7 +459,8 @@ export function retimeReport(plan: EditPlan, item: EditItem, sourceDuration?: nu
         const v = speedAtFrame(item, f, fps);
         if (v > lo && v < hi) frames++;
       }
-      ramps.push({ frame: k + s0, frames, from, to });
+      const jolt = frames < SHORT_RAMP_FRAMES && Math.max(from, to) / Math.min(from, to) > JOLT_RATIO;
+      ramps.push({ frame: k + s0, frames, from, to, jolt });
     }
     return { stretches: parts, ramps };
   } catch (e) {
