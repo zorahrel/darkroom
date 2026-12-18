@@ -4,7 +4,7 @@ import { useOutletContext } from "react-router-dom";
 import type { OutletCtx } from "../../App";
 import { Bott, Title } from "../../ui";
 import {
-  findItem, planDuration, rippleDelete, sourceKey,
+  findItem, followMusic, musicTrack, planDuration, rippleDelete, sourceKey,
   type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import { clipFileUrl, editApi, type Beats, type EditState, type HistoryView, type LibraryClip, type RenderJob } from "./api";
@@ -30,7 +30,7 @@ import {
   clampSize, monitorPlacement, sideMonitorMax, sidePicture, sideRow, INSPECTOR_DEFAULT, INSPECTOR_MAX, INSPECTOR_MIN, MIN_MONITOR,
 } from "../video/layout";
 import {
-  KEY_HELP, addFromLibrary, applyCommand, fitPps, keyCommand, shuttle, transportTime, trackEnd,
+  KEY_HELP, addFromLibrary, applyCommand, clock, fitPps, keyCommand, shuttle, stepVerb, transportTime, trackEnd,
   type Command, type DragPayload,
 } from "./logic";
 
@@ -132,7 +132,11 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const say = (text: string, error = false) => setStatus({ text, error });
 
   // ---- data that comes after the plan -----------------------------------------------
-  const musicKey = plan.music ? `${String(plan.music.source)}@${plan.music.offset}@${Math.round(duration * fps)}` : "";
+  // The analysis is measured on the music clips: any cut, move or trim of them asks again.
+  const musicClips = musicTrack(plan)?.items ?? [];
+  const musicKey = musicClips.length
+    ? `${JSON.stringify(musicClips.map((i) => [i.source, i.in, i.out, i.start, i.speed]))}@${Math.round(duration * fps)}`
+    : "";
   useEffect(() => {
     if (!musicKey) { setBeats(null); return; }
     let gone = false;
@@ -165,7 +169,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         if (typeof r.plan?.revision === "number") revision.current = r.plan.revision;
         setSave((s) => (s.kind === "saving" ? { kind: "saved" } : s));
         const known = (r: string | number) => sourceKey(r) in sourcesRef.current;
-        if (p.tracks.some((t) => t.items.some((i) => !known(i.source))) || (p.music && !known(p.music.source))) {
+        if (p.tracks.some((t) => t.items.some((i) => !known(i.source)))) {
           void refreshSources();
         }
       } catch (e) {
@@ -295,8 +299,16 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   };
 
   // ---- edits ----------------------------------------------------------------------------
-  /** Every gesture is one named step: a drag, a key, a drop, a click. */
+  /**
+   * Every gesture is one named step: a drag, a key, a drop, a click. What belongs to the
+   * song (its marks, the beat grid) follows the music clips the gesture moved (`followMusic`).
+   */
   const apply = useCallback((next: EditPlan, what: string) => {
+    history.set(followMusic(history.plan, next), { label: what });
+    say(what);
+  }, [history]);
+  /** A whole plan put back as it was (a restored step): nothing follows. */
+  const applyAsIs = useCallback((next: EditPlan, what: string) => {
     history.set(next, { label: what });
     say(what);
   }, [history]);
@@ -306,7 +318,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     const el = document.activeElement;
     const it = selectedRef.current ? findItem(next, selectedRef.current) : null;
     const label = it && !what.includes("«") ? `${what} su «${it.label ?? it.id}»` : what;
-    history.set(next, { label, group: fieldGroup(el) });
+    history.set(followMusic(history.plan, next), { label, group: fieldGroup(el) });
     markCommitted(el);
     say(label);
   }, [history]);
@@ -318,11 +330,6 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   });
 
   const onDropPayload = (payload: DragPayload, t: number, trackId: string | null) => {
-    if (payload.kind === "audio" && trackId === "__music") {
-      const b = plan.beats;
-      apply({ ...plan, music: { source: payload.source, offset: 0, gain: plan.music?.gain ?? 1 }, beats: b }, `musica: ${payload.source.split("/").pop()}`);
-      return;
-    }
     const r = addFromLibrary(plan, payload, t, trackId ?? undefined);
     if (!r.ok) { say(r.error, true); return; }
     apply(r.plan, `aggiunto «${findItem(r.plan, r.selectedId!)?.label}» a ${timecode(t, fps)}`);
@@ -347,10 +354,14 @@ export default function EditEditor({ initial }: { initial: EditState }) {
       time, selectedId, sourceDuration: (ref) => sources[sourceKey(ref)]?.duration,
     });
     if (!r.ok) { say(r.error, true); return; }
+    // Named after the piece it acted on: «tagliata la musica a 0:05.20».
+    const id = r.selectedId ?? selectedId;
+    const on = (verb: string) => (id && findItem(plan, id) ? stepVerb(plan, id, verb) : verb);
     const label: Record<string, string> = {
-      split: "tagliato alla testina", rippleTrimStart: "tolto l'inizio fino alla testina",
-      rippleTrimEnd: "tolta la fine dalla testina", rippleDelete: "eliminato, buco chiuso",
-      markIn: "inizio del pezzo alla testina", markOut: "fine del pezzo alla testina",
+      split: `${on("tagliato")} a ${clock(time)}`, rippleTrimStart: `${on("rifilato")}: tolto l'inizio fino a ${clock(time)}`,
+      rippleTrimEnd: `${on("rifilato")}: tolta la fine da ${clock(time)}`,
+      rippleDelete: selectedId && findItem(plan, selectedId) ? `${stepVerb(plan, selectedId, "eliminato")}, buco chiuso` : "chiuso il buco",
+      markIn: `${on("rifilato")}: inizio a ${clock(time)}`, markOut: `${on("rifilato")}: fine a ${clock(time)}`,
     };
     apply(r.plan, label[cmd.kind] ?? cmd.kind);
     if (r.time !== undefined) setTime(r.time);
@@ -575,7 +586,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     try {
       const local = history.line.dropped.find((d) => d.id === id)?.plan;
       const p = local ?? (await editApi.step(id)).plan;
-      apply({ ...p, revision: plan.revision }, `ripristinato: ${label}`);
+      applyAsIs({ ...p, revision: plan.revision }, `ripristinato: ${label}`);
     } catch (e) {
       say(e instanceof Error ? e.message : String(e), true);
     }
@@ -660,12 +671,13 @@ export default function EditEditor({ initial }: { initial: EditState }) {
            style={narrow ? undefined : { width: side ? row.inspector : wRight }} data-testid="edit-inspector-panel">
       <EditInspector plan={view} item={selected} sources={sources} apply={applyMerged} onError={(m) => say(m, true)}
                      curve={{ edit: curveEdit, time, onSeek: (t) => { setRate(0); setTime(t); }, point: curvePoint, setPoint: setCurvePoint }}
-                     onDelete={() => { if (selected) { apply(rippleDelete(plan, selected.id), "eliminato, buco chiuso"); setSelectedId(null); } }} />
+                     onDelete={() => { if (selected) { apply(rippleDelete(plan, selected.id), `${stepVerb(plan, selected.id, "eliminato")}, buco chiuso`); setSelectedId(null); } }} />
       {selected && view.tracks.some((t) => t.kind === "video" && t.items.some((i) => i.id === selected.id)) && (
         <AnchorPanel plan={view} item={selected} sourceDuration={sourceDuration} apply={apply} onError={(m) => say(m, true)}
                      onPick={(ref) => { pickMark(ref); const m = listMarks(plan).find((x) => sameMark(x.ref, ref)); if (m?.frame != null) { setRate(0); setTime(m.frame / fps); } }} />
       )}
-      {selected && (
+      {/* Flash, zoom and dissolve are picture effects: an audio piece has its fades in the inspector. */}
+      {selected && view.tracks.find((t) => t.items.some((i) => i.id === selected.id))?.kind === "video" && (
         <EffectsPanel plan={view} item={selected} time={time} selected={effect} onSelect={pickEffect}
                       onSeek={(t) => { setRate(0); setTime(t); }} apply={apply} applyField={applyMerged} onError={(m) => say(m, true)} />
       )}

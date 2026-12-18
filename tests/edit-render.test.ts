@@ -195,6 +195,13 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
   const diff = (a: Uint8Array, b: Uint8Array) => a.reduce((s, x, i) => s + Math.abs(x - b[i]!), 0) / a.length;
   const mean = (a: Uint8Array) => a.reduce((s, x) => s + x, 0) / a.length;
 
+  /** The song and the second of it at timeline 0: the old `music`, or the music track's clip. */
+  const music = (): { source: string; offset: number } => {
+    if (planJson.music) return planJson.music;
+    const it = planJson.tracks.find((t: { id: string }) => t.id === "music").items[0];
+    return { source: it.source, offset: it.in - it.start };
+  };
+
   beforeAll(async () => {
     planJson = JSON.parse(readFileSync(join(DRAGO, "edit.json"), "utf8"));
     if (existsSync(join(DRAGO, "clips.json"))) {
@@ -205,7 +212,7 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
       for (const r of db.query<{ id: number; file: string }, []>("SELECT id, file FROM clips").all()) paths[`clip:${r.id}`] = r.file;
       db.close();
     }
-    paths[planJson.music.source] = join(DRAGO, planJson.music.source);
+    paths[music().source] = join(DRAGO, music().source);
     const missing = Object.values(paths).filter((p) => !existsSync(p));
     if (missing.length) throw new Error(`sorgenti del drago mancanti: ${missing.join(", ")}`);
     const plan = parsePlan(planJson);
@@ -236,8 +243,11 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
   test("frame 256 is attacco: source A at 10.33 + 6/24 (punch-in at 1.025), frame-exact", () => {
     const A = paths["clip:1"]!;
     const B = paths["clip:2"]!;
-    // Same geometry as the render: cover 1088x1920 times the zoom, centre crop.
-    const geom = (z: number) => `scale=w=trunc(1088*${z}/2)*2:h=trunc(1920*${z}/2)*2:flags=lanczos,crop=1080:1920`;
+    // Same geometry as the render: cover 1088x1920, centre crop, sub-pixel zoom about the centre.
+    const geom = (z: number) => {
+      const m = `(1-1/${z})/2`;
+      return `scale=1088:1920:flags=lanczos,crop=1080:1920,perspective=x0='W*${m}':y0='H*${m}':x1='W-W*${m}':y1='H*${m}':x2='W*${m}':y2='H-H*${m}':x3='W-W*${m}':y3='H-H*${m}':interpolation=cubic`;
+    };
     const zoomAt = (k: number) => 1 + 0.15 * Math.max(0, 1 - k / 24 / 0.3);
     const srcFrame = (k: number) => grey(["-ss", String(10.33 + k / 24), "-i", A], geom(zoomAt(k)));
     // Frame 256 is the 7th of attacco: of the source frames around it, the 7th must be the
@@ -258,11 +268,11 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
   test("the music starts at the declared offset (156 s): cross-correlation lag under 5 ms", async () => {
     const SR = 11025;
     const rendered = await decodeMono(out, SR);
-    const song = await decodeMono(paths[planJson.music.source]!, SR);
+    const song = await decodeMono(paths[music().source]!, SR);
     const from = 2 * SR;
     const len = 2 * SR;
     const maxLag = Math.round(0.1 * SR);
-    const base = (planJson.music.offset + 2) * SR;
+    const base = (music().offset + 2) * SR;
     let best = { lag: 0, score: -Infinity };
     for (let lag = -maxLag; lag <= maxLag; lag++) {
       let s = 0;
@@ -291,7 +301,7 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
   }, 60_000);
 
   test("beats from the song: 150 BPM, drop at 2:46.42, grid on the timeline", async () => {
-    const song = paths[planJson.music.source]!;
+    const song = paths[music().source]!;
     const a = await songAnalysis(song, { from: 156, to: 172 });
     expect(a.bpm).toBe(150);
     expect(a.drops.some((d) => Math.abs(d.t - 166.42) < 0.06)).toBe(true);

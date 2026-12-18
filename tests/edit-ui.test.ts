@@ -18,7 +18,6 @@ const drago = (): EditPlan => ({
     ] },
     { id: "a1", kind: "audio", items: [] },
   ],
-  music: { source: "audio/song.wav", offset: 156, gain: 1 },
   markers: [{ t: 10.417, label: "drop", kind: "drop" }],
   beats: { bpm: 150, firstBeat: 0.02 },
 });
@@ -57,7 +56,9 @@ describe("keys to commands", () => {
     expect(keyCommand({ key: "z", metaKey: true, shiftKey: true })).toEqual({ kind: "redo" });
     expect(keyCommand({ key: "Z", ctrlKey: true, shiftKey: true })).toEqual({ kind: "redo" });
     expect(keyCommand({ key: "r", metaKey: true })).toBeNull();
-    expect(keyCommand({ key: "b", metaKey: true })).toBeNull();
+    // ⌘B is the blade, as in Premiere and Resolve.
+    expect(keyCommand({ key: "b", metaKey: true })).toEqual({ kind: "split" });
+    expect(keyCommand({ key: "b", metaKey: true, shiftKey: true })).toBeNull();
     expect(keyCommand({ key: "x" })).toBeNull();
   });
 });

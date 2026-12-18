@@ -8,12 +8,12 @@ import { describe, expect, test } from "bun:test";
 import { buildRenderArgs } from "../server/edit";
 import { moveEffect } from "../shared/editEffects";
 import {
-  coverSize, frameAtSource, frameState, sourceAtFrame, sourceFrameIndex, validatePlan, videoSegments, zoomedSize,
+  frameAtSource, frameState, sourceAtFrame, sourceFrameIndex, validatePlan, videoSegments,
   type EditPlan, type FrameLayer,
 } from "../shared/editPlan";
 
 const plan: EditPlan = {
-  version: 1, fps: 24, width: 1080, height: 1920, markers: [], beats: null, music: null,
+  version: 1, fps: 24, width: 1080, height: 1920, markers: [], beats: null,
   tracks: [
     {
       id: "v1", kind: "video", items: [
@@ -28,11 +28,10 @@ const resolved = () => ({ path: "/src.mp4", width: 480, height: 848, duration: 3
 const graph = buildRenderArgs(plan, resolved, "/out.mp4").args;
 const filter = graph[graph.indexOf("-filter_complex") + 1]!.split(";");
 const fps = plan.fps;
-const base = coverSize(480, 848, 1080, 1920);
 
-/** Evaluate an ffmpeg expression of `t` (only what the render emits: min, max, + - * /). */
+/** Evaluate an ffmpeg expression of the frame number `on` at piece second `t` (only what the render emits: min, max, + - * /). */
 function evalExpr(expr: string, t: number): number {
-  const js = expr.replace(/\bmin\(/g, "Math.min(").replace(/\bmax\(/g, "Math.max(").replace(/\bt\b/g, `(${t})`);
+  const js = expr.replace(/\bmin\(/g, "Math.min(").replace(/\bmax\(/g, "Math.max(").replace(/\bon\b/g, `(${t * fps})`);
   return Function(`return (${js});`)() as number;
 }
 
@@ -72,12 +71,15 @@ describe("frameState = grafo ffmpeg del render", () => {
   });
 
   test("zoom della spinta lenta e del colpo di zoom, fotogramma per fotogramma", () => {
-    const push = /scale=w='trunc\(\d+\*(.+?)\/2\)\*2'/.exec(pieceChain(0))![1]!;
+    // The render zooms with a sub-pixel perspective whose corners are W*(1-1/Z)/2: no rounding,
+    // so the preview's zoom must equal Z exactly, frame by frame.
+    const zoomOf = (chain: string) => /perspective=x0='W\*\(1-1\/\((.+)\)\)\/2':y0=/.exec(chain)![1]!;
+    expect(pieceChain(0)).not.toContain("trunc(");
+    const push = zoomOf(pieceChain(0));
     for (let k = 0; k < 48; k += 5) {
-      const z = layerAt(k).zoom;
-      expect(zoomedSize(base.w, z)).toBe(Math.trunc((base.w * evalExpr(push, k / fps)) / 2) * 2);
+      expect(layerAt(k).zoom).toBeCloseTo(evalExpr(push, k / fps), 9);
     }
-    const punch = /scale=w='trunc\(\d+\*(.+?)\/2\)\*2'/.exec(pieceChain(1))![1]!;
+    const punch = zoomOf(pieceChain(1));
     for (let k = 12; k < 30; k += 3) {
       const z = layerAt(48 + k).zoom;
       expect(z).toBeCloseTo(evalExpr(punch, k / fps), 9);
@@ -173,7 +175,7 @@ describe("frameState = grafo ffmpeg del render", () => {
 describe("colpo spostato dall'editor: anteprima e render sullo stesso fotogramma", () => {
   // A curved piece (slow, then fast) with the drago's hit, moved by the editor operation.
   const curved: EditPlan = {
-    version: 1, fps, width: 1080, height: 1920, markers: [], beats: null, music: null,
+    version: 1, fps, width: 1080, height: 1920, markers: [], beats: null,
     tracks: [{ id: "v1", kind: "video", items: [
       { id: "volo", source: 1, in: 0, out: 2, start: 0, speed: 1, effects: {} },
       { id: "attacco", source: 1, in: 6, out: 12, start: 2, speed: 1,
@@ -192,8 +194,8 @@ describe("colpo spostato dall'editor: anteprima e render sullo stesso fotogramma
   test("il render taglia il flash e parte lo zoom esattamente sul fotogramma nuovo", () => {
     // The flash: the piece is cut at the hit frame and the stretch from there fades from white.
     expect(chains.some((l) => l.startsWith("[f1_1]trim=start_frame=" + target + ",") && l.includes("color=white"))).toBe(true);
-    // The zoom: frame-based expression that switches on at n >= target.
-    expect(chains.find((l) => l.startsWith("[1:v]") && l.includes("split="))!).toContain(`gte(n,${target})`);
+    // The zoom: frame-based expression (output frame `on`) that switches on at on >= target.
+    expect(chains.find((l) => l.startsWith("[1:v]") && l.includes("split="))!).toContain(`gte(on,${target})`);
   });
 
   test("frameState: flash pieno e zoom 1,15 sul fotogramma, niente un fotogramma prima", () => {

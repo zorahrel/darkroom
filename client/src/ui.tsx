@@ -507,7 +507,11 @@ export function NumberField({
          style={{ width: width }} title={title}>
       <input
         value={value}
-        onChange={(e) => { const n = Number(e.target.value.replace(/[^0-9.]/g, "")); if (Number.isFinite(n)) onChange(n); }}
+        onChange={(e) => {
+          // A field that goes below zero (a volume in dB) keeps the minus sign.
+          const n = Number(e.target.value.replace(min < 0 ? /[^0-9.-]/g : /[^0-9.]/g, ""));
+          if (Number.isFinite(n)) onChange(n);
+        }}
         onBlur={() => onChange(clamp(value))}
         onKeyDown={(e) => {
           e.stopPropagation();

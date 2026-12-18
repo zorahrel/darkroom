@@ -42,7 +42,6 @@ export default function EditLibrary({ library, plan, marks, openClip, sourceId }
   const [q, setQ] = useState("");
   const used = new Map<string, number>();
   for (const t of plan.tracks) for (const it of t.items) used.set(String(it.source), (used.get(String(it.source)) ?? 0) + 1);
-  if (plan.music) used.set(String(plan.music.source), (used.get(String(plan.music.source)) ?? 0) + 1);
   const needle = q.trim().toLowerCase();
   const clips = library.clips.filter((c) => !needle || `${clipName(c)} ${c.note ?? ""}`.toLowerCase().includes(needle));
   const audio = library.audio.filter((a) => !needle || a.source.toLowerCase().includes(needle));
