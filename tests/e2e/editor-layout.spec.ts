@@ -330,7 +330,7 @@ for (const vp of SIZES) {
 }
 
 // ---- the header keeps its height while a long status message is on screen ------------------
-test("testata: altezza stabile con lo stato «annullato…» visibile (cronologia aperta)", async ({ browser }) => {
+test("testata: altezza fissa e nota di stato non troncata (cronologia aperta)", async ({ browser }) => {
   test.setTimeout(120_000);
   const app = await openIsolated(browser, {
     project: "testata-e2e", name: "Testata", plan: { ...plan3(), revision: 0 },
@@ -350,22 +350,42 @@ test("testata: altezza stabile con lo stato «annullato…» visibile (cronologi
     });
     expect(put.ok).toBe(true);
     await expect(page.getByTestId("history-panel").getByTestId("history-label").last()).toHaveText("piano cambiato da un agente", { timeout: 10_000 });
+    const header = page.locator('[data-testid="edit-editor"] header').first();
+    const status = page.getByTestId("edit-status");
+    // With a status note on screen the header keeps its height and the note is not cut: read
+    // 10 times in 3 s, first with the "piano aggiornato da fuori" note, then with «annullato…».
+    const sample = async (label: string) => {
+      const heights: number[] = [], widths: number[] = [], cut: boolean[] = [], notes: string[] = [], canvas: number[] = [];
+      for (let i = 0; i < 10; i++) {
+        const b = (await header.boundingBox())!;
+        heights.push(b.height);
+        widths.push(b.width);
+        canvas.push((await page.getByTestId("edit-preview-canvas").boundingBox())!.height);
+        cut.push(await status.evaluate((e) => e.scrollWidth > e.clientWidth + 1));
+        notes.push((await status.textContent()) ?? "");
+        await page.waitForTimeout(300);
+      }
+      const lo = Math.min(...heights), hi = Math.max(...heights);
+      const box = (await status.boundingBox())!;
+      console.log(`TESTATA ${label}: altezza min ${lo} max ${hi} (10 campioni in 3 s); larghezza ${Math.min(...widths)}–${Math.max(...widths)}; canvas h ${Math.min(...canvas)}–${Math.max(...canvas)}; nota ${box.width.toFixed(0)}×${box.height.toFixed(0)} troncata=${cut.some(Boolean)}: ${notes[0]}`);
+      return { label, heights, widths, canvas, cut, note: notes[0], noteBox: box };
+    };
+    const states = [];
+    await expect(status).toBeVisible({ timeout: 10_000 });
+    await expect(status).toContainText("piano aggiornato da fuori");
+    states.push(await sample("piano aggiornato da fuori"));
     await page.locator("h1, h2").filter({ hasText: "Montaggio" }).first().click();
     await page.keyboard.press("Meta+z");
-    const header = page.locator('[data-testid="edit-editor"] header').first();
-    await expect(header).toContainText("annullato", { timeout: 10_000 });
-    const heights: number[] = [], widths: number[] = [];
-    for (let i = 0; i < 10; i++) {
-      const b = (await header.boundingBox())!;
-      heights.push(b.height);
-      widths.push(b.width);
-      await page.waitForTimeout(300);
-    }
-    const lo = Math.min(...heights), hi = Math.max(...heights);
-    console.log(`TESTATA altezza min ${lo} max ${hi} (10 campioni in 3 s); larghezza min ${Math.min(...widths)} max ${Math.max(...widths)}; testo: ${(await header.innerText()).replace(/\n+/g, " | ")}`);
+    await expect(status).toContainText("annullato", { timeout: 10_000 });
+    states.push(await sample("annullato"));
     mkdirSync(OUT, { recursive: true });
-    writeFileSync(join(OUT, "testata.json"), JSON.stringify({ heights, widths }, null, 2));
-    expect(hi - lo, `la testata cambia altezza (${lo}–${hi} px)`).toBeLessThanOrEqual(0.5);
+    writeFileSync(join(OUT, "testata.json"), JSON.stringify(states, null, 2));
+    for (const st of states) {
+      const lo = Math.min(...st.heights), hi = Math.max(...st.heights);
+      expect(hi - lo, `la testata cambia altezza con «${st.label}» (${lo}–${hi} px)`).toBeLessThanOrEqual(0.5);
+      expect(st.cut.some(Boolean), `la nota «${st.label}» è troncata`).toBe(false);
+      expect(Math.max(...st.canvas) - Math.min(...st.canvas), `il monitor si muove con «${st.label}»`).toBeLessThanOrEqual(0.5);
+    }
   } finally { await app.stop(); }
 });
 
