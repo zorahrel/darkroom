@@ -7,11 +7,13 @@
  *     brings the playhead back onto its frame;
  *  b. ⇧M on frame 180 marks the source second shown there; in its card «cade su» picks the
  *     drop: the saved curve puts that source second on frame 250 (frameAtSource, under
- *     0.1 frames off) and the piece keeps its length in frames;
- *  c. ⌘Z takes the anchor away: no retime in the saved plan, the second is off the drop.
+ *     0.1 frames off) and the piece keeps its length in frames; «1× naturale» on the last
+ *     stretch then plays everything after the drop at 1x (±1%), still the same length;
+ *  c. ⌘Z gives the computed last stretch back, a second ⌘Z takes the anchor away: no
+ *     retime in the saved plan, the second is off the drop.
  *
- * A second block records the same gestures at a readable pace (M, ⇧M, anchor to the drop,
- * «1× naturale» on the last stretch, ⌘Z) into ~/.topics/media/drago-editor/mark-aggancio.webm
+ * A second block records the same gestures at a readable pace (M, a click on the mark, ⇧M on
+ * frame 170, anchor to the drop, «1× naturale» on the last stretch, ⌘Z) into ~/.topics/media/drago-editor/mark-aggancio.webm
  * (≤ 20 s) and a 1440x900 screenshot with the bar, the open card and the anchor panel.
  *
  * Isolated (isolatedPage.ts): this checkout's backend on its own port, a temp project whose
@@ -24,7 +26,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "playwright/test";
 import {
-  findItem, frameAtSource, itemFrames, itemStartFrame, timelineFrameToSource, validatePlan,
+  findItem, frameAtSource, itemFrames, itemStartFrame, speedAtFrame, timelineFrameToSource, validatePlan,
   type EditItem, type EditPlan,
 } from "../../shared/editPlan";
 import { timecode } from "../../client/src/pages/video/time";
@@ -36,6 +38,8 @@ const DROP_F = 250;
 const MUSIC_F = 60;
 /** Clip mark of step b: inside «attacco» (frames 144–335), 70 frames before the drop. */
 const CLIP_F = 180;
+/** Clip mark of the demo: the first stretch comes out near 0,1x, where «1× naturale» used to be refused. */
+const DEMO_CLIP_F = 170;
 const MEDIA = process.env.E2E_MARKS_MEDIA ?? join(homedir(), ".topics/media/drago-editor");
 const OUT_VIDEO = join(MEDIA, "mark-aggancio.webm");
 const OUT_SHOT = join(MEDIA, "mark-aggancio.png");
@@ -147,7 +151,27 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     await expect(clip).toHaveAttribute("data-frame", String(DROP_F));
     await expect(card.getByTestId("anchor-state")).toHaveText("esatto");
 
-    // c. ⌘Z: the anchor goes, the curve comes back, the second is off the drop again.
+    // «1× naturale» on the last stretch: after the drop the clip plays at real time.
+    const panel = page.getByTestId("anchor-panel");
+    await panel.getByTestId("natural-tail").click();
+    await expect.poll(async () => (await attacco()).retime?.tail ?? null, { timeout: 15_000 }).toBe("natural");
+    await saved(page);
+    const natural = await attacco();
+    const local = DROP_F - S0;
+    for (const x of [local + 0.5, local + 10, (local + N0) / 2, N0 - 0.5]) {
+      const v = speedAtFrame(natural, x, FPS);
+      expect(Math.abs(v - 1), `velocità al fotogramma ${S0 + x}: ${v}`).toBeLessThanOrEqual(0.01);
+    }
+    expect(Math.abs(offDrop(natural, mark.src)), "con l'ultimo tratto a 1x il mark resta sul drop").toBeLessThan(0.1);
+    expect(itemFrames(natural, FPS), "durata del pezzo invariata anche a 1x").toBe(N0);
+    await expect(panel.getByTestId("stretch").last()).toHaveAttribute("data-mode", "natural");
+
+    // c. ⌘Z: the computed last stretch comes back, the anchor stays.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await attacco()).retime?.tail ?? null, { timeout: 15_000 }).toBeNull();
+    await saved(page);
+    expect((await attacco()).retime?.anchors).toEqual([{ mark: mark.id, to: dropId }]);
+    // ⌘Z again: the anchor goes, the curve comes back, the second is off the drop again.
     await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(async () => (await attacco()).retime?.anchors.length ?? 0, { timeout: 15_000 }).toBe(0);
     await saved(page);
@@ -197,33 +221,42 @@ test.describe.serial("mark e aggancio: dimostrazione", () => {
     await page.waitForTimeout(800);
     demoAt = Date.now();
 
-    // M on the music.
+    // M on the music, then a click on the drop's button and one on the new mark's.
     await seekFrame(page, MUSIC_F);
     await page.keyboard.press("m");
     await expect(markButton(page, "music", MUSIC_F)).toHaveCount(1);
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(1000);
+    await markButton(page, "music", DROP_F).click();
+    await expect(page.getByTestId("program-time")).toHaveText(timecode(DROP_F / FPS, FPS));
+    await page.waitForTimeout(700);
+    await markButton(page, "music", MUSIC_F).click();
+    await expect(page.getByTestId("program-time")).toHaveText(timecode(MUSIC_F / FPS, FPS));
+    await page.waitForTimeout(900);
 
-    // ⇧M on the clip, at frame 180.
-    await seekFrame(page, CLIP_F);
+    // ⇧M on the clip, at frame 170.
+    await seekFrame(page, DEMO_CLIP_F);
     await page.keyboard.press("Shift+M");
     const card = page.getByTestId("mark-card");
     await expect(card).toHaveAttribute("data-kind", "clip");
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(1200);
 
     // Anchored to the drop.
     const dropId = (await app.plan<EditPlan>()).markers.find((m) => m.kind === "drop")!.id!;
     await card.getByTestId("anchor-select").selectOption(dropId);
     await expect(markButton(page, "clip", DROP_F)).toHaveCount(1);
+    await expect(card.getByTestId("anchor-state")).toHaveText("esatto");
     const panel = page.getByTestId("anchor-panel");
     await panel.scrollIntoViewIfNeeded();
     await expect(panel.getByTestId("stretch")).toHaveCount(2);
-    await page.waitForTimeout(1800);
+    await page.waitForTimeout(1500);
 
     // «1× naturale» on the last stretch.
     await panel.getByTestId("natural-tail").click();
     await expect(panel.getByTestId("stretch").last()).toHaveAttribute("data-mode", "natural");
+    await expect(page.getByTestId("retime-error")).toHaveCount(0);
     await saved(page);
     const it = findItem(await app.plan<EditPlan>(), "attacco")!;
+    expect(it.retime?.tail).toBe("natural");
     expect(Math.abs(offDrop(it, it.marks![0]!.src))).toBeLessThan(0.1);
     expect(itemFrames(it, FPS)).toBe(N0);
     await page.waitForTimeout(400);
@@ -232,12 +265,12 @@ test.describe.serial("mark e aggancio: dimostrazione", () => {
     mkdirSync(MEDIA, { recursive: true });
     await page.screenshot({ path: OUT_SHOT });
     console.log("SCREENSHOT", OUT_SHOT);
-    await page.waitForTimeout(1400);
+    await page.waitForTimeout(1200);
 
     // ⌘Z: back to the computed last stretch (the anchor stays).
     await page.keyboard.press("ControlOrMeta+z");
     await expect(panel.getByTestId("stretch").last()).toHaveAttribute("data-mode", "auto");
-    await page.waitForTimeout(1800);
+    await page.waitForTimeout(1500);
     demoEnd = Date.now();
   });
 });
