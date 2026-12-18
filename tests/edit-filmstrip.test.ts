@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gridStride, slotWidth, stripSlots, stripTiles, tileStyle, type StripMeta } from "../client/src/pages/edit/filmstripGrid.ts";
-import { zoom } from "../client/src/pages/edit/logic.ts";
+import { MAX_PPS } from "../client/src/pages/edit/logic.ts";
+import { KEY_STEP } from "../client/src/pages/edit/timelineZoom.ts";
 import type { EditItem } from "../shared/editPlan.ts";
 import { filmstrip, filmstripImage, filmstripLayout } from "../server/filmstrip.ts";
 
@@ -19,7 +20,8 @@ const tilesAt = (pps: number) => stripTiles(slotsAt(pps), meta);
 /** The zoom chain the "+" key walks, from the whole plan to the closest view. */
 const chain = (() => {
   const out = [6];
-  while (out.length < 12) out.push(zoom(out.at(-1)!, 1));
+  // The "+" key: fixed KEY_STEP steps (timelineZoom.ts), clamped at the closest view.
+  while (out.length < 12) out.push(Math.min(MAX_PPS, out.at(-1)! * KEY_STEP));
   return out;
 })();
 
