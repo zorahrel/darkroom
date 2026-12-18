@@ -18,7 +18,7 @@ import SourceMonitor, { type SourceApi } from "./SourceMonitor";
 import { EditPreview } from "./preview/EditPreview";
 import Handle from "../video/Handle";
 import { timecode } from "../video/time";
-import { clampSize, monitorPlacement, sideMonitorMax, MIN_MONITOR } from "../video/layout";
+import { clampSize, monitorPlacement, sideMonitorDefault, sideMonitorMax, sidePicture, MIN_MONITOR } from "../video/layout";
 import {
   KEY_HELP, addFromLibrary, applyCommand, fitPps, keyCommand, shuttle, transportTime, trackEnd, zoom,
   type Command, type DragPayload,
@@ -38,6 +38,13 @@ const KEY_LEFT = "darkroom.edit.libraryWidth";
 const KEY_RIGHT = "darkroom.edit.inspectorWidth";
 const KEY_MONITOR = "darkroom.edit.side.monitorWidth";
 const KEY_HEIGHT = "darkroom.edit.timelineHeight";
+const DEFAULT_LEFT = 230;
+const DEFAULT_RIGHT = 320;
+const DEFAULT_TIMELINE = 250;
+/** The timeline is never shorter than this: ruler and the video track stay readable. */
+const MIN_TIMELINE = 150;
+/** Height under and over the picture in the side column: monitor tabs and transport bar. */
+const SIDE_CONTROLS = 60;
 const SAVE_DEBOUNCE = 400;
 /** How often the open editor checks whether the plan changed elsewhere. */
 const LIVE_POLL = 1000;
@@ -322,12 +329,18 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const [shellH, setShellH] = useState(700);
   const [shellW, setShellW] = useState(1200);
   const [headerH, setHeaderH] = useState(44);
+  /** Bottom padding of the page this editor takes for itself (see measure). */
+  const [claim, setClaim] = useState(0);
   useLayoutEffect(() => {
     const measure = () => {
       const el = shell.current;
       if (!el) return;
       const parent = el.parentElement;
-      const below = parent ? parseFloat(getComputedStyle(parent).paddingBottom) || 0 : 0;
+      const pad = parent ? parseFloat(getComputedStyle(parent).paddingBottom) || 0 : 0;
+      // The page keeps 4.5rem at the bottom for the phone's tab bar, which is hidden from
+      // md up: on a desktop that band was empty, height the vertical player could use.
+      const below = window.matchMedia("(min-width: 768px)").matches ? Math.min(pad, 8) : pad;
+      setClaim(pad - below);
       setShellH(Math.max(360, window.innerHeight - el.getBoundingClientRect().top - below));
       setShellW(el.getBoundingClientRect().width);
       if (header.current) setHeaderH(Math.ceil(header.current.getBoundingClientRect().height));
@@ -343,9 +356,9 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const narrow = shellW < 760;
   const side = !narrow && monitorPlacement(plan.width, plan.height) === "side";
   const aspect = plan.width / plan.height;
-  const [hTimeline, setHTimeline] = useState(() => read(KEY_HEIGHT, 250, 150));
-  const [wLeft, setWLeft] = useState(() => read(KEY_LEFT, 230, 160));
-  const [wRight, setWRight] = useState(() => read(KEY_RIGHT, 320, 240));
+  const [hTimeline, setHTimeline] = useState(() => read(KEY_HEIGHT, DEFAULT_TIMELINE, MIN_TIMELINE));
+  const [wLeft, setWLeft] = useState(() => read(KEY_LEFT, DEFAULT_LEFT, 160));
+  const [wRight, setWRight] = useState(() => read(KEY_RIGHT, DEFAULT_RIGHT, 240));
   const [wMonitor, setWMonitor] = useState<number | null>(() => {
     const v = Number(localStorage.getItem(KEY_MONITOR));
     return Number.isFinite(v) && v >= MIN_MONITOR ? v : null;
@@ -353,10 +366,14 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const H_HANDLE = 6;
   const bodyH = shellH - headerH;
   const topH = Math.max(170, bodyH - H_HANDLE - hTimeline);
-  const timelineLimit = (v: number) => Math.max(150, Math.min(bodyH - H_HANDLE - 170, v));
-  const monitorMax = sideMonitorMax(bodyH, shellW, aspect);
-  const monitorW = clampSize(wMonitor ?? monitorMax, MIN_MONITOR, monitorMax);
+  const timelineLimit = (v: number) => Math.max(MIN_TIMELINE, Math.min(bodyH - H_HANDLE - 170, v));
+  // The side column runs the whole height of the editor, header row included: a vertical
+  // picture is bound by the height, so every row it shares is a smaller player.
+  const monitorMax = sideMonitorMax(shellH, shellW, aspect, SIDE_CONTROLS);
+  const monitorW = clampSize(wMonitor ?? sideMonitorDefault(monitorMax), MIN_MONITOR, monitorMax);
+  const picture = sidePicture(monitorW, shellH, aspect, SIDE_CONTROLS);
   const store = (k: string) => (v: number) => localStorage.setItem(k, String(Math.round(v)));
+  const reset = (k: string, set: () => void) => () => { localStorage.removeItem(k); set(); };
 
   // Timeline width (for "fit"): everything left of the side monitor.
   const timelineW = narrow ? shellW : side ? shellW - monitorW - 5 : shellW;
@@ -581,7 +598,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
                        aspect={sourceClip.width && sourceClip.height ? `${sourceClip.width} / ${sourceClip.height}` : "9 / 16"} />
       ) : (
         <>
-          <div className="flex-1 min-h-0 w-full flex items-center justify-center">
+          <div className={`${side ? "shrink" : "flex-1"} min-h-0 w-full flex items-center justify-center`}
+               style={side ? { height: picture.height } : undefined}>
             <EditPreview
               plan={view} sources={knownSources} time={time} playing={playing} rate={rate || 1}
               onTime={setTime} onEnded={() => setRate(0)}
@@ -664,96 +682,115 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     );
   }
 
-  return (
-    <div ref={shell} className="relative flex flex-col text-neutral-200 overflow-hidden" style={{ height: shellH }} data-testid="edit-editor">
-      <header ref={header} className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-neutral-800">
-        <Title>Montaggio</Title>
-        <span className="text-[12px] text-neutral-400 tabular-nums">
-          {view.tracks.reduce((n, t) => n + t.items.length, 0)} pezzi · {timecode(duration, fps)} · {plan.width}×{plan.height} · {fps} fps
-          {plan.beats ? ` · ${plan.beats.bpm} BPM` : ""}
+  const headerBar = (
+    <header ref={header} className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-neutral-800">
+      <Title>Montaggio</Title>
+      <span className="text-[12px] text-neutral-400 tabular-nums">
+        {view.tracks.reduce((n, t) => n + t.items.length, 0)} pezzi · {timecode(duration, fps)} · {plan.width}×{plan.height} · {fps} fps
+        {plan.beats ? ` · ${plan.beats.bpm} BPM` : ""}
+      </span>
+      {saveBadge}
+      {status && (
+        <span className={`text-[11px] truncate max-w-[420px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
+              data-testid="edit-status" title={status.text}>
+          {status.error ? "⚠ " : ""}{status.text}
         </span>
-        {saveBadge}
-        {status && (
-          <span className={`text-[11px] truncate max-w-[420px] ${status.error ? "text-rose-300" : "text-neutral-300"}`}
-                data-testid="edit-status" title={status.text}>
-            {status.error ? "⚠ " : ""}{status.text}
-          </span>
-        )}
-        <div className="ml-auto flex items-center gap-1.5">
-          <Bott size="s" weight="quiet" active={snap} onClick={() => setSnap((v) => !v)} title="aggancio a beat, marker, bordi e testina  n">
-            aggancio {snap ? "sì" : "no"}
-          </Bott>
-          {historyButtons}
-          <Bott size="s" weight="quiet" onClick={() => setHelp((h) => !h)}>
-            <Keyboard aria-hidden />tasti
-          </Bott>
-          {exportBox}
-          {jobError && <span className="text-[11px] text-rose-300 max-w-[260px] truncate" title={jobError}>{jobError}</span>}
-          <Bott size="m" weight="primary" onClick={() => void exportPlan()} data-testid="export"
-                disabled={!!job && (job.status === "queued" || job.status === "running")}
-                title="rende il piano con ffmpeg sul server: il video finisce fra le clip del progetto">
-            <Download aria-hidden />
-            {job && (job.status === "queued" || job.status === "running") ? "esporto…" : "esporta"}
-          </Bott>
-        </div>
-      </header>
+      )}
+      <div className="ml-auto flex items-center gap-1.5">
+        <Bott size="s" weight="quiet" active={snap} onClick={() => setSnap((v) => !v)} title="aggancio a beat, marker, bordi e testina  n">
+          aggancio {snap ? "sì" : "no"}
+        </Bott>
+        {historyButtons}
+        <Bott size="s" weight="quiet" onClick={() => setHelp((h) => !h)}>
+          <Keyboard aria-hidden />tasti
+        </Bott>
+        {exportBox}
+        {jobError && <span className="text-[11px] text-rose-300 max-w-[260px] truncate" title={jobError}>{jobError}</span>}
+        <Bott size="m" weight="primary" onClick={() => void exportPlan()} data-testid="export"
+              disabled={!!job && (job.status === "queued" || job.status === "running")}
+              title="rende il piano con ffmpeg sul server: il video finisce fra le clip del progetto">
+          <Download aria-hidden />
+          {job && (job.status === "queued" || job.status === "running") ? "esporto…" : "esporta"}
+        </Bott>
+      </div>
+    </header>
+  );
 
-      {side ? (
-        <div className="flex flex-1 min-h-0">
-          <div className="flex-1 min-w-0 flex flex-col">
-            <div className="flex min-h-0" style={{ height: topH }}>
-              {libraryPanel}
-              <Handle toward="col" value={wLeft} title="larghezza della libreria"
-                      compute={(v0, d) => Math.max(160, Math.min(460, v0 + d))} onChange={setWLeft} onEnd={store(KEY_LEFT)} />
-              {inspectorPanel}
+  const helpPanel = help && (
+    <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center" onClick={() => setHelp(false)}>
+      <div className="bg-neutral-950 border border-neutral-800 rounded-sm p-4 max-w-[760px]" onClick={(e) => e.stopPropagation()}
+           data-testid="keys-panel">
+        <div className="text-[12px] text-neutral-300 mb-2">tasti</div>
+        <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-[11.5px]">
+          {[...KEY_HELP, ...HISTORY_KEY_HELP].map(([k, v]) => (
+            <div key={k} className="flex gap-3">
+              <span className="w-32 shrink-0 text-neutral-200">{k}</span>
+              <span className="text-neutral-400">{v}</span>
             </div>
-            <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline"
-                    compute={(v0, d) => timelineLimit(v0 - d)} onChange={setHTimeline} onEnd={store(KEY_HEIGHT)} />
-            {timelinePanel}
-          </div>
-          <Handle toward="col" value={monitorW} title="larghezza del monitor"
-                  compute={(v0, d) => clampSize(v0 - d, MIN_MONITOR, monitorMax)} onChange={setWMonitor} onEnd={store(KEY_MONITOR)} />
-          {monitorPanel}
+          ))}
         </div>
-      ) : (
-        <>
+        <div className="mt-3 text-[10.5px] text-neutral-400">
+          Ogni modifica si salva da sola in edit.json; «esporta» lo rende in un video nuovo fra le clip del progetto.
+          Tutto cade sul fotogramma ({fps} fps).
+        </div>
+      </div>
+    </div>
+  );
+
+  const rowHandle = (
+    <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline" testId="handle-timeline"
+            compute={(v0, d) => timelineLimit(v0 - d)} onChange={setHTimeline} onEnd={store(KEY_HEIGHT)}
+            onReset={reset(KEY_HEIGHT, () => setHTimeline(timelineLimit(DEFAULT_TIMELINE)))} />
+  );
+  const libraryHandle = (
+    <Handle toward="col" value={wLeft} title="larghezza della libreria" testId="handle-library"
+            compute={(v0, d) => Math.max(160, Math.min(460, v0 + d))} onChange={setWLeft} onEnd={store(KEY_LEFT)}
+            onReset={reset(KEY_LEFT, () => setWLeft(DEFAULT_LEFT))} />
+  );
+
+  if (side) {
+    // Vertical video: the program monitor is a column on the right edge as tall as the
+    // whole editor; the header, library, inspector and timeline share the rest.
+    return (
+      <div ref={shell} className="relative flex text-neutral-200 overflow-hidden" style={{ height: shellH, marginBottom: -claim }}
+           data-testid="edit-editor" data-layout="side">
+        <div className="flex-1 min-w-0 flex flex-col">
+          {headerBar}
           <div className="flex min-h-0" style={{ height: topH }}>
             {libraryPanel}
-            <Handle toward="col" value={wLeft} title="larghezza della libreria"
-                    compute={(v0, d) => Math.max(160, Math.min(460, v0 + d))} onChange={setWLeft} onEnd={store(KEY_LEFT)} />
-            {monitorPanel}
-            <Handle toward="col" value={wRight} title="larghezza dell'ispettore"
-                    compute={(v0, d) => Math.max(240, Math.min(720, v0 - d))} onChange={setWRight} onEnd={store(KEY_RIGHT)} />
+            {libraryHandle}
             {inspectorPanel}
           </div>
-          <Handle toward="row" value={hTimeline} title="quanto spazio prende la timeline"
-                  compute={(v0, d) => timelineLimit(v0 - d)} onChange={setHTimeline} onEnd={store(KEY_HEIGHT)} />
+          {rowHandle}
           {timelinePanel}
-        </>
-      )}
-
-      {historyPanel}
-
-      {help && (
-        <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center" onClick={() => setHelp(false)}>
-          <div className="bg-neutral-950 border border-neutral-800 rounded-sm p-4 max-w-[760px]" onClick={(e) => e.stopPropagation()}
-               data-testid="keys-panel">
-            <div className="text-[12px] text-neutral-300 mb-2">tasti</div>
-            <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-[11.5px]">
-              {[...KEY_HELP, ...HISTORY_KEY_HELP].map(([k, v]) => (
-                <div key={k} className="flex gap-3">
-                  <span className="w-32 shrink-0 text-neutral-200">{k}</span>
-                  <span className="text-neutral-400">{v}</span>
-                </div>
-              ))}
-            </div>
-            <div className="mt-3 text-[10.5px] text-neutral-400">
-              Ogni modifica si salva da sola in edit.json; «esporta» lo rende in un video nuovo fra le clip del progetto.
-              Tutto cade sul fotogramma ({fps} fps).
-            </div>
-          </div>
         </div>
-      )}
+        <Handle toward="col" value={monitorW} title="larghezza del monitor: più larga, video più grande" testId="handle-monitor"
+                compute={(v0, d) => clampSize(v0 - d, MIN_MONITOR, monitorMax)} onChange={setWMonitor} onEnd={store(KEY_MONITOR)}
+                onReset={reset(KEY_MONITOR, () => setWMonitor(null))} />
+        {monitorPanel}
+        {historyPanel}
+        {helpPanel}
+      </div>
+    );
+  }
+
+  return (
+    <div ref={shell} className="relative flex flex-col text-neutral-200 overflow-hidden" style={{ height: shellH, marginBottom: -claim }}
+         data-testid="edit-editor" data-layout="top">
+      {headerBar}
+      <div className="flex min-h-0" style={{ height: topH }}>
+        {libraryPanel}
+        {libraryHandle}
+        {monitorPanel}
+        <Handle toward="col" value={wRight} title="larghezza dell'ispettore" testId="handle-inspector"
+                compute={(v0, d) => Math.max(240, Math.min(720, v0 - d))} onChange={setWRight} onEnd={store(KEY_RIGHT)}
+                onReset={reset(KEY_RIGHT, () => setWRight(DEFAULT_RIGHT))} />
+        {inspectorPanel}
+      </div>
+      {rowHandle}
+      {timelinePanel}
+      {historyPanel}
+      {helpPanel}
     </div>
   );
 }
