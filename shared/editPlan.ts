@@ -80,7 +80,32 @@ export type EditItem = {
   effects: Effects;
   /** Linear gain, audio items only (video items are rendered muted). */
   gain?: number;
+  /**
+   * Clip marks: named moments of the SOURCE ("the dragons show up", "the attack"). Anchored
+   * to a source second like the hits: a speed change moves them on the timeline, never off
+   * the action. Video pieces only (see shared/editMarks.ts).
+   */
+  marks?: ClipMark[];
+  /** The anchors the speed curve was solved for (shared/editMarks.ts, `solveRetime`). */
+  retime?: Retime;
 };
+
+/** Mark colours, Resolve style: a name, the hex lives in the UI. */
+export const MARK_COLORS = ["orange", "yellow", "sky", "green", "pink", "purple"] as const;
+export type MarkColor = (typeof MARK_COLORS)[number];
+
+export type ClipMark = { id: string; src: number; label: string; color?: MarkColor };
+
+/** "Clip mark `mark` falls exactly on timeline mark `to`". */
+export type Anchor = { mark: string; to: string };
+
+/**
+ * Time remapping by anchors: each clip mark is pinned to a timeline mark, and the curve is
+ * solved so that every pinned source second shows on its frame. `head` / `tail` say how the
+ * stretch before the first anchor and after the last one plays: "natural" = real time (1x,
+ * which moves `in` / `out`), otherwise the speed that keeps `in` / `out` where they are.
+ */
+export type Retime = { anchors: Anchor[]; head?: "natural"; tail?: "natural" };
 
 export type TrackKind = "video" | "audio";
 export type EditTrack = { id: string; kind: TrackKind; items: EditItem[] };
@@ -97,7 +122,11 @@ export type Music = {
 };
 
 export type MarkerKind = "drop" | "cut" | "note";
-export type Marker = { t: number; label: string; kind: MarkerKind };
+/**
+ * A timeline mark (the music's moments: the drop, "they arrive"). `id` is filled by
+ * validation for plans saved before marks had one (m1, m2…): anchors point at it.
+ */
+export type Marker = { id?: string; t: number; label: string; kind: MarkerKind; color?: MarkColor };
 
 /** Beat grid on the TIMELINE: beats fall at firstBeat + k * 60 / bpm. */
 export type Beats = { bpm: number; firstBeat: number };
@@ -561,6 +590,40 @@ function checkEffects(e: unknown, where: string, errors: string[]): Effects {
   return e as Effects;
 }
 
+/** The clip marks and the anchors of a piece (`marks`, `retime`). */
+function checkClipMarks(raw: Record<string, unknown>, where: string, errors: string[], audio: boolean): void {
+  const ids = new Set<string>();
+  if (raw.marks !== undefined) {
+    if (!Array.isArray(raw.marks)) errors.push(`${where}: marks deve essere un elenco`);
+    else {
+      if (audio && raw.marks.length) errors.push(`${where}: i mark di clip valgono solo sui pezzi video`);
+      raw.marks.forEach((m, i) => {
+        const w = `${where}, mark ${i + 1}`;
+        if (!isObj(m) || typeof m.id !== "string" || !m.id || !isNum(m.src) || m.src < 0 || typeof m.label !== "string") {
+          errors.push(`${w}: vuole {id, src (secondo della sorgente), label}`);
+          return;
+        }
+        if (ids.has(m.id)) errors.push(`${w}: id "${m.id}" ripetuto`);
+        ids.add(m.id);
+        if (m.color !== undefined && !MARK_COLORS.includes(m.color as MarkColor)) errors.push(`${w}: colore sconosciuto "${String(m.color)}"`);
+      });
+    }
+  }
+  if (raw.retime === undefined) return;
+  const r = raw.retime;
+  if (!isObj(r) || !Array.isArray(r.anchors)) {
+    errors.push(`${where}: retime vuole {anchors: [{mark, to}]}`);
+    return;
+  }
+  for (const k of ["head", "tail"] as const) {
+    if (r[k] !== undefined && r[k] !== "natural") errors.push(`${where}: retime.${k} puo' essere solo "natural"`);
+  }
+  r.anchors.forEach((a, i) => {
+    if (!isObj(a) || typeof a.mark !== "string" || typeof a.to !== "string") errors.push(`${where}, aggancio ${i + 1}: vuole {mark, to}`);
+    else if (!ids.has(a.mark)) errors.push(`${where}, aggancio ${i + 1}: il mark di clip "${a.mark}" non c'e'`);
+  });
+}
+
 export type ValidationResult = { ok: true; plan: EditPlan } | { ok: false; errors: string[] };
 
 /**
@@ -626,6 +689,7 @@ export function validatePlan(input: unknown, ctx: { sourceDuration?: SourceDurat
       if (raw.gain !== undefined && (!isNum(raw.gain) || raw.gain < 0 || raw.gain > 4)) errors.push(`${name}: gain va da 0 a 4`);
       if (raw.label !== undefined && typeof raw.label !== "string") errors.push(`${name}: label deve essere un testo`);
       const effects = checkEffects(raw.effects, name, errors);
+      checkClipMarks(raw, name, errors, kind === "audio");
       if (errors.length > before) continue;
       const item: EditItem = {
         ...(raw as unknown as EditItem),
@@ -674,12 +738,26 @@ export function validatePlan(input: unknown, ctx: { sourceDuration?: SourceDurat
   }
 
   const markers: Marker[] = [];
-  for (const [i, m] of (Array.isArray(p.markers) ? p.markers : []).entries()) {
+  const rawMarkers = Array.isArray(p.markers) ? p.markers : [];
+  const taken = new Set(rawMarkers.map((m) => (isObj(m) && typeof m.id === "string" ? m.id : "")));
+  let nextId = 1;
+  for (const [i, m] of rawMarkers.entries()) {
     if (!isObj(m) || !isNum(m.t) || m.t < 0 || typeof m.label !== "string" || !["drop", "cut", "note"].includes(m.kind as string)) {
       errors.push(`marker ${i + 1}: vuole {t >= 0, label, kind: drop|cut|note}`);
-    } else markers.push({ t: m.t, label: m.label, kind: m.kind as MarkerKind });
+      continue;
+    }
+    if (m.color !== undefined && !MARK_COLORS.includes(m.color as MarkColor)) errors.push(`marker ${i + 1}: colore sconosciuto "${String(m.color)}"`);
+    let id = typeof m.id === "string" && m.id ? m.id : "";
+    if (id && markers.some((x) => x.id === id)) errors.push(`marker ${i + 1}: id "${id}" ripetuto`);
+    // Plans saved before marks had ids: m1, m2… in order, never one already in use.
+    while (!id) { const c = `m${nextId++}`; if (!taken.has(c)) id = c; }
+    markers.push({ id, t: m.t, label: m.label, kind: m.kind as MarkerKind, ...(m.color ? { color: m.color as MarkColor } : {}) });
   }
   if (p.markers !== undefined && !Array.isArray(p.markers)) errors.push("markers deve essere un elenco");
+  // An anchor points at a timeline mark that must exist.
+  for (const tr of tracks) for (const it of tr.items) for (const a of it.retime?.anchors ?? []) {
+    if (!markers.some((m) => m.id === a.to)) errors.push(`pezzo "${it.id}": l'aggancio di "${a.mark}" punta a un mark della musica che non c'e' ("${a.to}")`);
+  }
 
   let beats: Beats | null = null;
   if (p.beats != null) {
@@ -827,8 +905,16 @@ export function splitAt(plan: EditPlan, itemId: string, t: number): EditPlan {
   const { fadeOut, pushIn, hits, ...headFx } = item.effects;
   const tailFx: Effects = {};
   if (fadeOut !== undefined) tailFx.fadeOut = fadeOut;
-  const left: EditItem = { ...item, out: cut, effects: { ...headFx } };
-  const right: EditItem = { ...item, id: uniqueId(plan, item.id), in: cut, start: (s + k) / fps, effects: tailFx };
+  // Anchors were solved for the whole piece: after a cut each half is a curve of its own.
+  const { marks, retime: _retime, ...whole } = item;
+  const left: EditItem = { ...whole, out: cut, effects: { ...headFx } };
+  const right: EditItem = { ...whole, id: uniqueId(plan, item.id), in: cut, start: (s + k) / fps, effects: tailFx };
+  if (marks?.length) {
+    const l = marks.filter((m) => m.src < cut);
+    const r = marks.filter((m) => m.src >= cut);
+    if (l.length) left.marks = l;
+    if (r.length) right.marks = r;
+  }
   if (hits?.length) {
     const l = hits.filter((h) => h.src < cut);
     const r = hits.filter((h) => h.src >= cut);
@@ -1190,9 +1276,12 @@ export function smoothRun(plan: EditPlan, itemId: string): EditPlan {
   if (last.effects.fadeOut) effects.fadeOut = last.effects.fadeOut;
   if (hits.length) effects.hits = hits;
   const curve = fitCurve(pts, last.out - first.in, total, fps, false);
+  const { retime: _retime, marks: _marks, ...head } = first;
+  const marks = run.flatMap((x) => x.marks ?? []);
   const merged: EditItem = {
-    ...first, out: last.out, speedCurve: curve, speed: round6(curveMean(curve)), effects,
+    ...head, out: last.out, speedCurve: curve, speed: round6(curveMean(curve)), effects,
     ...(run.some((x) => x.label) ? { label: run.map((x) => x.label ?? x.id).join(" + ") } : {}),
+    ...(marks.length ? { marks } : {}),
   };
   return withTrack(plan, ti, [...items.slice(0, a), merged, ...items.slice(b + 1)]);
 }

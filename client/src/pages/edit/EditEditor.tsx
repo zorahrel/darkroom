@@ -17,6 +17,11 @@ import EditInspector from "./EditInspector";
 import { useCurveEditing } from "./curve/useCurveEditing";
 import EffectsPanel from "./effects/EffectsPanel";
 import { findEffect, removeEffect, type EffectRef } from "../../../../shared/editEffects";
+import {
+  addClipMark, addMusicMark, durationsOf, listMarks, neighbourMark, removeMark, sameMark, type MarkRef,
+} from "../../../../shared/editMarks";
+import MarkBar from "./marks/MarkBar";
+import AnchorPanel from "./marks/AnchorPanel";
 import SourceMonitor, { type SourceApi } from "./SourceMonitor";
 import { EditPreview } from "./preview/EditPreview";
 import Handle from "../video/Handle";
@@ -46,6 +51,8 @@ const DEFAULT_RIGHT = 320;
 const DEFAULT_TIMELINE = 250;
 /** The timeline is never shorter than this: ruler and the video track stay readable. */
 const MIN_TIMELINE = 150;
+/** The mark bar on top of the timeline (marks/MarkBar): always on view. */
+const MARK_BAR = 30;
 /** Height under and over the picture in the side column: monitor tabs and transport bar. */
 const SIDE_CONTROLS = 60;
 const SAVE_DEBOUNCE = 400;
@@ -88,7 +95,13 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const [effect, setEffect] = useState<EffectRef | null>(null);
   const pickEffect = (ref: EffectRef | null) => {
     setEffect(ref);
-    if (ref) { setSelectedId(ref.itemId); setCurvePoint(null); }
+    if (ref) { setSelectedId(ref.itemId); setCurvePoint(null); setMark(null); }
+  };
+  /** The mark picked on the timeline or the bar: Canc removes it, the bar shows its card. */
+  const [mark, setMark] = useState<MarkRef | null>(null);
+  const pickMark = (ref: MarkRef | null) => {
+    setMark(ref);
+    if (ref) { setEffect(null); setCurvePoint(null); if (ref.kind === "clip") setSelectedId(ref.itemId); }
   };
   const [snap, setSnap] = useState(true);
   const [pps, setPps] = useState<number | null>(null);
@@ -109,6 +122,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   const fps = plan.fps;
   const duration = planDuration(view);
+  const sourceDuration = useMemo(() => durationsOf(sources), [sources]);
   const say = (text: string, error = false) => setStatus({ text, error });
 
   // ---- data that comes after the plan -----------------------------------------------
@@ -337,6 +351,18 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     if (r.selectedId !== undefined) setSelectedId(r.selectedId);
   };
 
+  /** M / ⇧M: a mark at the playhead, picked so it can be named right away. */
+  const addMark = (clip: boolean) => {
+    try {
+      const r = clip ? addClipMark(plan, time) : addMusicMark(plan, time);
+      const made = listMarks(r.plan).find((m) => sameMark(m.ref, r.ref))!;
+      apply(r.plan, `${clip ? "mark di clip" : "mark"} «${made.label}» a ${timecode(time, fps)}`);
+      pickMark(r.ref);
+    } catch (e) {
+      say(e instanceof Error ? e.message : String(e), true);
+    }
+  };
+
   // ---- layout ----------------------------------------------------------------------------
   const shell = useRef<HTMLDivElement>(null);
   const header = useRef<HTMLElement>(null);
@@ -379,8 +405,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   });
   const H_HANDLE = 6;
   const bodyH = shellH - headerH;
-  const topH = Math.max(170, bodyH - H_HANDLE - hTimeline);
-  const timelineLimit = (v: number) => Math.max(MIN_TIMELINE, Math.min(bodyH - H_HANDLE - 170, v));
+  const topH = Math.max(170, bodyH - H_HANDLE - hTimeline - MARK_BAR);
+  const timelineLimit = (v: number) => Math.max(MIN_TIMELINE, Math.min(bodyH - H_HANDLE - MARK_BAR - 170, v));
   // The side column runs the whole height of the editor, header row included: a vertical
   // picture is bound by the height, so every row it shares is a smaller player.
   const monitorMax = sideMonitorMax(shellH, shellW, aspect, SIDE_CONTROLS);
@@ -399,8 +425,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const timelineApi = useRef<TimelineApi | null>(null);
 
   // ---- keys -----------------------------------------------------------------------------
-  const keyState = useRef({ run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit, effect });
-  keyState.current = { run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit, effect };
+  const keyState = useRef({ run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit, effect, mark, addMark });
+  keyState.current = { run, plan, time, monitor, rate, curvePoint, selectedId, curveEdit, effect, mark, addMark };
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
@@ -435,7 +461,32 @@ export default function EditEditor({ initial }: { initial: EditState }) {
           if (src) { cmd.kind === "markIn" ? src.markIn() : src.markOut(); return; }
           s.run(cmd);
           return;
+        case "addMark": s.addMark(cmd.clip); return;
+        case "markNav": {
+          setRate(0);
+          const t = neighbourMark(s.plan, s.time, cmd.dir);
+          if (t === null) say(cmd.dir > 0 ? "nessun mark dopo la testina" : "nessun mark prima della testina");
+          else {
+            setTime(t);
+            const at = listMarks(s.plan).find((m) => m.frame === Math.round(t * s.plan.fps));
+            if (at) setMark(at.ref);
+          }
+          return;
+        }
         case "rippleDelete": {
+          // A picked mark: ⌫ takes the mark away (and its anchors), never the piece.
+          if (s.mark) {
+            try {
+              const m = listMarks(s.plan).find((x) => sameMark(x.ref, s.mark));
+              const label = `eliminato il mark «${m?.label ?? ""}»`;
+              history.set(removeMark(s.plan, s.mark), { label });
+              say(label);
+              setMark(null);
+            } catch (err) {
+              say(err instanceof Error ? err.message : String(err), true);
+            }
+            return;
+          }
           // A picked effect: ⌫ takes the effect away, never the piece.
           if (s.effect) {
             try {
@@ -470,8 +521,9 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         case "help": setHelp((h) => !h); return;
         case "escape":
           setHelp(false);
-          // First Esc lets go of the effect or the curve point, the second of the piece.
-          if (s.effect) setEffect(null);
+          // First Esc lets go of the mark, the effect or the curve point, the second of the piece.
+          if (s.mark) setMark(null);
+          else if (s.effect) setEffect(null);
           else if (s.curvePoint) setCurvePoint(null);
           else setSelectedId(null);
           return;
@@ -559,6 +611,11 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     if (curvePoint.index >= n) setCurvePoint(null);
   }, [plan, selectedId, curvePoint]);
 
+  // The picked mark must still exist (undo, delete).
+  useEffect(() => {
+    if (mark && !listMarks(plan).some((m) => sameMark(m.ref, mark))) setMark(null);
+  }, [plan, mark]);
+
   // The picked effect belongs to the selected piece, and must still exist (undo, delete).
   useEffect(() => {
     if (effect && (effect.itemId !== selectedId || !findEffect(plan, effect))) setEffect(null);
@@ -584,6 +641,10 @@ export default function EditEditor({ initial }: { initial: EditState }) {
       <EditInspector plan={view} item={selected} sources={sources} apply={applyMerged} onError={(m) => say(m, true)}
                      curve={{ edit: curveEdit, time, onSeek: (t) => { setRate(0); setTime(t); }, point: curvePoint, setPoint: setCurvePoint }}
                      onDelete={() => { if (selected) { apply(rippleDelete(plan, selected.id), "eliminato, buco chiuso"); setSelectedId(null); } }} />
+      {selected && view.tracks.some((t) => t.kind === "video" && t.items.some((i) => i.id === selected.id)) && (
+        <AnchorPanel plan={view} item={selected} sourceDuration={sourceDuration} apply={apply} onError={(m) => say(m, true)}
+                     onPick={(ref) => { pickMark(ref); const m = listMarks(plan).find((x) => sameMark(x.ref, ref)); if (m?.frame != null) { setRate(0); setTime(m.frame / fps); } }} />
+      )}
       {selected && (
         <EffectsPanel plan={view} item={selected} time={time} selected={effect} onSelect={pickEffect}
                       onSeek={(t) => { setRate(0); setTime(t); }} apply={apply} applyField={applyMerged} onError={(m) => say(m, true)} />
@@ -646,16 +707,21 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   );
 
   const timelinePanel = (
-    <div className="shrink-0 min-h-0" style={{ height: narrow ? 280 : hTimeline }}>
+    <div className="shrink-0 min-h-0 flex flex-col" style={{ height: (narrow ? 280 : hTimeline) + MARK_BAR }}>
+      <MarkBar plan={view} time={time} selected={mark} sourceDuration={sourceDuration} onSelect={pickMark}
+               onSeek={(t) => { setRate(0); setTime(t); }} onAdd={addMark} apply={apply} onError={(m) => say(m, true)} />
+      <div className="flex-1 min-h-0">
       <EditTimeline
         plan={view} sources={sources} beats={beats} time={time} playing={playing} pps={zoomPps} snap={snap}
-        selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setCurvePoint(null); setEffect(null); }}
+        selectedId={selectedId} onSelect={(id) => { setSelectedId(id); setCurvePoint(null); setEffect(null); setMark(null); }}
         curvePoint={curvePoint} curveEdit={curveEdit} scalePlan={draft ? plan : undefined}
         effect={effect} onEffect={pickEffect} onDraft={setDraft}
         onSeek={(t) => { setRate(0); setTime(t); }}
         onChange={apply} onError={(m) => say(m, true)} onDropPayload={onDropPayload}
         fitPps={fit} onPps={setPps} api={timelineApi}
+        mark={mark} onMark={pickMark} sourceDuration={sourceDuration}
       />
+      </div>
     </div>
   );
 
