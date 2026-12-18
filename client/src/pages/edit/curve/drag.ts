@@ -126,7 +126,15 @@ export function dragTarget(g: PointDrag, dx: number, dy: number, mods: DragMods 
 
 /** The plan for a target (moveCurvePoint keeps t between the neighbours). */
 export const planFor = (g: PointDrag, to: DragTarget): EditPlan =>
-  moveCurvePoint(g.base, g.itemId, g.index, to.t === undefined ? { speed: to.speed } : { t: to.t, speed: to.speed }, g.opts);
+  moveCurvePoint(g.base, g.itemId, g.index, to.t === undefined ? { speed: to.speed } : { t: to.t, speed: to.speed }, keepPoint(g.opts, g.index));
+
+/**
+ * With a fixed length and a finite source the dragged point takes exactly what the finger
+ * asks and the OTHER points are lowered to make room (CurveOpts.fit.keep), instead of the
+ * point stopping on the edge of the clip.
+ */
+export const keepPoint = (opts: CurveOpts, index: number): CurveOpts =>
+  opts.keepFrames && opts.sourceDuration !== undefined ? { ...opts, fit: { keep: index } } : opts;
 
 /**
  * The plan for a target the plan may refuse (with a fixed length: a speed that would need
