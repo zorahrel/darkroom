@@ -108,6 +108,14 @@ export function useCurveEditing(p: {
       : `il pezzo dura ${secs(itemFrames(it, next.fps) / next.fps)} s`;
   }, []);
 
+  /** «curva abbassata del N%» when the fixed length made the edit lower the whole curve. */
+  const fitNote = (before: { speed: number }[], next: EditPlan, itemId: string) => {
+    const after = curveOf(findItem(next, itemId)!);
+    const k = after[0]!.speed / before[0]!.speed;
+    const pct = Math.round((1 - k) * 100);
+    return pct >= 1 ? ` · curva abbassata del ${pct}% per stare nella clip` : "";
+  };
+
   const nameOf = (plan: EditPlan, itemId: string) => {
     const it = findItem(plan, itemId);
     return it?.label ?? itemId;
@@ -115,8 +123,9 @@ export function useCurveEditing(p: {
 
   const remove = useCallback((itemId: string, index: number) => {
     const l = live.current;
-    attempt(() => removeCurvePoint(l.plan, itemId, index, opts(l.plan, itemId)),
-      (next) => `tolto un punto della curva di «${nameOf(l.plan, itemId)}» · ${lengthNote(next, itemId)}`,
+    const kept = curveOf(findItem(l.plan, itemId)!).filter((_, i) => i !== index);
+    attempt(() => removeCurvePoint(l.plan, itemId, index, { ...opts(l.plan, itemId), fit: true }),
+      (next) => `tolto un punto della curva di «${nameOf(l.plan, itemId)}» · ${lengthNote(next, itemId)}${fitNote(kept, next, itemId)}`,
       () => l.setPoint(null));
   }, [attempt, opts, lengthNote]);
 
@@ -146,7 +155,7 @@ export function useCurveEditing(p: {
 
   const preset = useCallback((itemId: string, id: SpeedPresetId, label: string) => {
     const l = live.current;
-    attempt(() => applySpeedPreset(l.plan, itemId, id, opts(l.plan, itemId)),
+    attempt(() => applySpeedPreset(l.plan, itemId, id, { ...opts(l.plan, itemId), fit: true }),
       (next) => `curva «${label}» su «${nameOf(l.plan, itemId)}» · ${lengthNote(next, itemId)}`,
       () => l.setPoint(null));
   }, [attempt, opts, lengthNote]);

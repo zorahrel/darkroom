@@ -1028,15 +1028,35 @@ export type CurveOpts = {
   keepFrames?: number;
   /** Seconds of the source: with keepFrames, `out` may not pass it (the edit is refused). */
   sourceDuration?: number;
+  /**
+   * With keepFrames, when the new curve would need source past its end, lower the whole
+   * curve by the same factor until it ends exactly there instead of refusing. For edits
+   * that do not type a value (removing a point, a preset): refusing them left a piece that
+   * already used the whole clip with no way to take a point off.
+   */
+  fit?: boolean;
 };
 
 /** The `out` that makes a curved piece last `frames` frames from its `in`. */
 function fixedOut(item: EditItem, frames: number, fps: number, sourceDuration?: number): number {
   const out = round6(item.in + (meanSpeed(item) * frames) / fps);
   if (sourceDuration !== undefined && out > sourceDuration + 1e-6) {
-    throw new EditError(`durata fissa: servirebbe la sorgente fino a ${out.toFixed(2)} s, ma finisce a ${sourceDuration.toFixed(2)} s`);
+    throw new EditError(
+      `durata fissa: la sorgente finisce a ${sourceDuration.toFixed(2).replace(".", ",")} s e cosi' servirebbe fino a ${out.toFixed(2).replace(".", ",")} s: ` +
+        "abbassa un altro punto o spegni «durata fissa»",
+    );
   }
   return out;
+}
+
+/** The curve scaled down so that, `frames` long from `in`, it ends exactly at the source's end. */
+function fitCurveToSource(item: EditItem, points: SpeedPoint[], frames: number, fps: number, sourceDuration: number): SpeedPoint[] {
+  const need = (curveMean(points) * frames) / fps;
+  const room = sourceDuration - item.in;
+  if (need <= room + 1e-6) return points;
+  const k = room / need;
+  // floor, not round: rounding up by 1e-4 would ask for a sliver past the end again
+  return points.map((p) => ({ t: p.t, speed: Math.max(MIN_SPEED, Math.floor(p.speed * k * 1e4) / 1e4) }));
 }
 
 /** Put a curve on a piece (null: back to constant speed at the curve's average). */
@@ -1047,7 +1067,10 @@ export function setSpeedCurve(plan: EditPlan, itemId: string, points: SpeedPoint
     return retime(plan, itemId, { ...rest, speed: round6(meanSpeed(item)) });
   }
   if (track.kind !== "video") throw new EditError("la curva di velocita' vale solo sui pezzi video");
-  const clean = points.map((p) => ({ t: round6(p.t), speed: Math.round(p.speed * 1e4) / 1e4 }));
+  let clean = points.map((p) => ({ t: round6(p.t), speed: Math.round(p.speed * 1e4) / 1e4 }));
+  if (opts.fit && opts.keepFrames && opts.sourceDuration !== undefined) {
+    clean = fitCurveToSource(item, clean, opts.keepFrames, plan.fps, opts.sourceDuration);
+  }
   const errors = curveErrors(clean);
   if (errors.length) throw new EditError(errors.join("; "));
   const changed: EditItem = { ...item, speedCurve: clean, speed: round6(curveMean(clean)) };

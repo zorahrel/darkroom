@@ -164,6 +164,35 @@ describe("durata fissa", () => {
   });
 });
 
+describe("durata fissa su un pezzo che usa gia' tutta la clip", () => {
+  // Un punto lento accorcia la sorgente usata: la clip finisce proprio dove finisce il pezzo.
+  const onFullClip = () => {
+    const p = moveCurvePoint(custom(), "a", 2, { speed: 0.3 }, { keepFrames: 48, sourceDuration: 10 });
+    const q = findItem(p, "a")!;
+    return { p, q, clip: { keepFrames: 48, sourceDuration: q.out } };
+  };
+  test("senza fit togliere quel punto e' rifiutato, con un messaggio che dice cosa fare", () => {
+    const { p, clip } = onFullClip();
+    expect(() => removeCurvePoint(p, "a", 2, clip)).toThrow(/sorgente.*abbassa un altro punto o spegni/);
+  });
+  test("con fit la curva si abbassa, i fotogrammi restano e la fine non passa la clip", () => {
+    const { p, q, clip } = onFullClip();
+    const next = removeCurvePoint(p, "a", 2, { ...clip, fit: true });
+    const it = findItem(next, "a")!;
+    expect(pts(next).length).toBe(curveOf(q).length - 1);
+    expect(itemFrames(it, 24)).toBe(48);
+    expect(it.out).toBeLessThanOrEqual(q.out + 1e-9);
+    expect(it.out).toBeGreaterThan(q.out - 0.01);
+    expect(pts(next)[0]!.speed).toBeLessThan(1);
+  });
+  test("fit non cambia nulla quando la curva sta gia' nella clip", () => {
+    const o = { keepFrames: 48, sourceDuration: 10 };
+    const a = removeCurvePoint(custom(), "a", 2, o);
+    const b = removeCurvePoint(custom(), "a", 2, { ...o, fit: true });
+    expect(pts(b)).toEqual(pts(a));
+  });
+});
+
 describe("adding and removing", () => {
   test("add lands on the curve where it is drawn; remove takes it away", () => {
     const p = custom();
