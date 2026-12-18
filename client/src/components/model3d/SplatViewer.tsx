@@ -21,6 +21,7 @@ export default function SplatViewer({
   splatUrl,
   meshUrl,
   center,
+  headCenter,
   optics,
   poseKey,
   coverage,
@@ -34,6 +35,8 @@ export default function SplatViewer({
   splatUrl: string;
   meshUrl?: string | null;
   center: number[];
+  /** Dove ruota il modello: il centro della testa, non quello dei punti del viso (vedi splatHeadCenter nel server). */
+  headCenter?: number[] | null;
   optics: Model3dOptics;
   poseKey: string;
   coverage?: Model3dCoverage | null;
@@ -80,7 +83,8 @@ export default function SplatViewer({
 
     const scene = new THREE.Scene();
     const pivot = new THREE.Group();
-    pivot.position.set(center[0]!, center[1]!, center[2]!);
+    const pc = headCenter ?? center;
+    pivot.position.set(pc[0]!, pc[1]!, pc[2]!);
     scene.add(pivot);
     live.current = { pivot, camera };
     applyPose();
@@ -90,7 +94,7 @@ export default function SplatViewer({
     if (meshUrl) {
       // Unlit vertex colours: the light is already in the photos the colours come from.
       const holder = new THREE.Group();
-      holder.position.set(-center[0]!, -center[1]!, -center[2]!);
+      holder.position.set(-pc[0]!, -pc[1]!, -pc[2]!);
       pivot.add(holder);
       new GLTFLoader().load(
         meshUrl,
@@ -116,7 +120,7 @@ export default function SplatViewer({
         });
     } else {
       const splats = new DropInViewer({ sharedMemoryForWorkers: false, gpuAcceleratedSort: false, showLoadingUI: false });
-      splats.position.set(-center[0]!, -center[1]!, -center[2]!);
+      splats.position.set(-pc[0]!, -pc[1]!, -pc[2]!);
       pivot.add(splats);
       splats
         .addSplatScene(splatUrl, { format: SceneFormat.Splat, showLoadingUI: false, progressiveLoad: false, splatAlphaRemovalThreshold: 5 })
@@ -139,7 +143,7 @@ export default function SplatViewer({
       renderer.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [splatUrl, meshUrl, center]);
+  }, [splatUrl, meshUrl, center, headCenter]);
 
   const angles = () => {
     const l = live.current;

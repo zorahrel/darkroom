@@ -1,7 +1,7 @@
 import {
   CURVE_MAX_SPEED, CURVE_MIN_SPEED, curveSpeedAt, SPEED_PRESETS, type SpeedPoint, type SpeedPresetId,
 } from "../../../../shared/speedCurve";
-import { curveOf, findItem, moveCurvePoint, type EditItem, type EditPlan } from "../../../../shared/editPlan";
+import type { EditItem } from "../../../../shared/editPlan";
 
 /**
  * Geometry of the speed curve as the timeline draws it: speed on a log scale (0.1x at the
@@ -73,37 +73,6 @@ export function speedTag(item: EditItem): string {
   if (item.speedCurve) return `~${speedLabel(item.speed)}×`;
   // A speed fitted to a beat is a long decimal (0.777143): the label shows two digits.
   return item.speed !== 1 ? `${String(Math.round(item.speed * 100) / 100).replace(".", ",")}×` : "";
-}
-
-export type CurveDrag = {
-  /** The plan when the gesture started: every move is computed from it, never accumulated. */
-  base: EditPlan;
-  itemId: string;
-  index: number;
-  /** The point when the gesture started. */
-  t0: number;
-  speed0: number;
-  /** Piece width in px when the gesture started (the piece stretches while dragging). */
-  width: number;
-  band: Band;
-};
-
-/**
- * The plan after dragging a curve point by (dx, dy) px. Up is faster on the log scale;
- * `fine` (Shift) moves five times slower; near 1x it sticks to 1x unless `fine`.
- * The end points only move vertically (moveCurvePoint keeps them at t = 0 and 1).
- */
-export function dragCurvePoint(g: CurveDrag, dx: number, dy: number, fine = false): EditPlan {
-  const k = fine ? 0.2 : 1;
-  const decades = (-dy * k * LOG_SPAN) / g.band.height;
-  let speed = clampCurveSpeed(g.speed0 * 10 ** decades);
-  // Within 1.5 px of the 1x line it sticks to 1x (Shift lets go of it).
-  if (!fine && (Math.abs(Math.log10(speed)) * g.band.height) / LOG_SPAN < 1.5) speed = 1;
-  const item = findItem(g.base, g.itemId);
-  const last = item ? curveOf(item).length - 1 : 0;
-  const inner = g.index > 0 && g.index < last;
-  const t = inner ? g.t0 + (dx * k) / Math.max(1, g.width) : undefined;
-  return moveCurvePoint(g.base, g.itemId, g.index, { speed, ...(t !== undefined ? { t } : {}) });
 }
 
 /** The preset a curve is exactly (as applied), or null once a point has been touched. */

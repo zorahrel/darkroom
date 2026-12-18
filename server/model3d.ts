@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { db } from "./db.ts";
 import { dirs, refsDir } from "./project.ts";
@@ -153,7 +153,10 @@ export function model3dFor(
 /** Dove arrivano le foto vere (gradi, camera rispetto al centro dei punti del viso): oltre, il modello inventa. */
 export type Coverage = { yaw: [number, number]; pitch: [number, number] };
 export type ModelEntry = {
+  /** Centro della testa (mediana delle posizioni degli splat): il visore ruota il modello qui. */
+  headCenter?: number[] | null;
   name: string;
+  kind: "splat" | "image-grid";
   splatUrl: string;
   /** Mesh texturizzata (glTF binario) accanto allo splat: il visore la preferisce, una superficie non si sfalda. */
   meshUrl: string | null;
@@ -162,7 +165,40 @@ export type ModelEntry = {
   frontalUrl: string | null;
   poseable: boolean;
   mtime: number;
+  gridUrl?: string;
+  viewsUrl?: string;
+  lowUrl?: string;
+  poses?: Record<string, Pt | null>;
+  measured?: Record<string, [number, number, string] | null>;
+  yaw?: { min: number; max: number; step: number; wrap: boolean };
+  pitch?: { min: number; max: number; step: number };
+  size?: number;
+  lowSize?: number;
 };
+
+const headCenters = new Map<string, { mtime: number; c: number[] | null }>();
+/** Centro della testa: mediana per asse delle posizioni dello .splat (32 byte per gaussiana, posizione = 3 float32 in testa).
+ *  Il centro dei punti del viso sta sulla faccia, 0,10 m davanti: ruotando li' con la camera a 0,28 m (distanza da selfie)
+ *  a 180 gradi la nuca arriva a 4 cm dalla camera e la camera finisce dentro la testa. */
+export function splatHeadCenter(file: string): number[] | null {
+  try {
+    const mtime = statSync(file).mtimeMs;
+    const hit = headCenters.get(file);
+    if (hit && hit.mtime === mtime) return hit.c;
+    const buf = readFileSync(file);
+    const n = Math.floor(buf.byteLength / 32);
+    if (n === 0) return null;
+    const step = Math.max(1, Math.floor(n / 50_000));
+    const axes: number[][] = [[], [], []];
+    const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+    for (let i = 0; i < n; i += step) for (let k = 0; k < 3; k++) axes[k]!.push(view.getFloat32(i * 32 + k * 4, true));
+    const c = axes.map((a) => a.sort((x, y) => x - y)[a.length >> 1]!);
+    headCenters.set(file, { mtime, c });
+    return c;
+  } catch {
+    return null;
+  }
+}
 
 /** `3d-<nome>-coverage.json` accanto al modello, se c'e' e ha la forma giusta. */
 export function readCoverage(file: string): Coverage | null {
@@ -182,7 +218,7 @@ export type ScanEntry = { name: string; frames: ScanFrame[] };
 export function listModels(): ModelEntry[] {
   const dir = refsDir();
   if (!existsSync(dir)) return [];
-  return readdirSync(dir)
+  const splats = readdirSync(dir)
     .filter((n) => /^3d-.+\.splat$/.test(n))
     .map((n) => {
       const stem = n.slice(0, -".splat".length);
@@ -192,16 +228,121 @@ export function listModels(): ModelEntry[] {
       const center = existsSync(lm) ? ((JSON.parse(readFileSync(lm, "utf8")).center as number[]) ?? null) : null;
       return {
         name: stem.slice(3),
+        kind: "splat" as const,
         splatUrl: `/refs/${encodeURIComponent(n)}`,
         meshUrl: existsSync(join(dir, mesh)) ? `/refs/${encodeURIComponent(mesh)}` : null,
         coverage: readCoverage(join(dir, `${stem}-coverage.json`)),
         center,
+        headCenter: splatHeadCenter(join(dir, n)),
         frontalUrl: existsSync(join(dir, frontal)) ? `/refs/${encodeURIComponent(frontal)}` : null,
         poseable: existsSync(lm),
         mtime: statSync(join(dir, n)).mtimeMs,
       };
     })
     .sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
+  const grids = readdirSync(dir)
+    .filter((n) => /^3d-[\w-]+$/.test(n) && existsSync(join(dir, n, "grid.json")))
+    .flatMap((n) => {
+      try {
+        const folder = join(dir, n);
+        const grid = JSON.parse(readFileSync(join(folder, "grid.json"), "utf8")) as ImageGridManifest;
+        if (grid.type !== "image-grid" || grid.version !== 1 || typeof grid.views !== "string" || typeof grid.low !== "string") return [];
+        const posesFile = join(folder, "poses.json");
+        const poses = existsSync(posesFile) ? JSON.parse(readFileSync(posesFile, "utf8")).frames as Record<string, Pt | null> : {};
+        const mtime = statSync(join(folder, "grid.json")).mtimeMs;
+        return [{
+          name: n.slice(3), kind: "image-grid" as const, splatUrl: "", meshUrl: null,
+          coverage: readGridLimits(grid),
+          center: null, frontalUrl: imageGridUrl(n.slice(3), grid.frontal), poseable: true, mtime,
+          gridUrl: imageGridUrl(n.slice(3), "grid.json"), viewsUrl: imageGridUrl(n.slice(3), grid.views),
+          lowUrl: imageGridUrl(n.slice(3), grid.low), poses, measured: grid.measured ?? {},
+          yaw: grid.yaw, pitch: grid.pitch, size: grid.size, lowSize: grid.low_size,
+        }];
+      } catch { return []; }
+    })
+    .sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
+  // The first entry is the newest splat: an image grid must never become the default model.
+  return [...splats, ...grids];
+}
+
+/** Limiti di vista della griglia (grid.json "limits"): fuori il render di PanoHead non e' pulito, il visore si ferma. */
+function readGridLimits(grid: { limits?: unknown }): Coverage | null {
+  const l = grid.limits as { yaw?: unknown; pitch?: unknown } | undefined;
+  const pair = (x: unknown) => Array.isArray(x) && x.length === 2 && x.every((v) => typeof v === "number" && Number.isFinite(v)) && x[0] < x[1];
+  return l && pair(l.yaw) && pair(l.pitch) ? { yaw: l.yaw as [number, number], pitch: l.pitch as [number, number] } : null;
+}
+
+type ImageGridManifest = {
+  type: "image-grid"; version: 1; size: number; low_size: number;
+  yaw: { min: number; max: number; step: number; wrap: boolean };
+  pitch: { min: number; max: number; step: number };
+  views: string; low: string; frontal: string; limits?: { yaw: [number, number]; pitch: [number, number] };
+  measured?: Record<string, [number, number, string] | null>;
+};
+
+function imageGridUrl(name: string, asset: string): string {
+  return `/api/model3d/image/${encodeURIComponent(name)}/${asset.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+/** Image-grid asset path. Only known relative assets inside refs/3d-<name>/ are served. */
+export function imageGridAssetPath(name: string, asset: string): string | null {
+  if (!/^[\w-]+$/.test(name) || name.includes("..") || !asset || asset.startsWith("/") || asset.includes("\\")) return null;
+  const parts = asset.split("/");
+  if (parts.some((part) => !/^[\w.-]+$/.test(part) || part === "..")) return null;
+  const root = resolve(refsDir(), `3d-${name}`);
+  const path = resolve(root, ...parts);
+  if (!path.startsWith(root + sep) || !existsSync(join(root, "grid.json")) || !existsSync(path)) return null;
+  try {
+    const realRoot = realpathSync(root), realPath = realpathSync(path);
+    return realPath.startsWith(realRoot + sep) ? realPath : null;
+  } catch { return null; }
+}
+
+/** Chooses the measured grid view nearest a real scan frame and aligns it by eye points. */
+export function imageGridForFrame(model: string, scan: string, frame: string, detect: typeof detectFaces = detectFaces) {
+  if (!/^[\w-]+$/.test(model) || model.includes("..")) return { error: "modello non valido" };
+  const framePath = scanFramePath(scan, frame);
+  const folder = resolve(refsDir(), `3d-${model}`);
+  const manifestPath = join(folder, "grid.json");
+  const posesPath = join(folder, "poses.json");
+  if (!framePath || !existsSync(manifestPath)) return { error: "griglia o fotogramma non trovato" };
+  const grid = JSON.parse(readFileSync(manifestPath, "utf8")) as ImageGridManifest;
+  const measuredPhoto = existsSync(posesPath) ? JSON.parse(readFileSync(posesPath, "utf8")).frames?.[frame] as Pt | null : null;
+  const photoPose = measuredPhoto ? { yaw: measuredPhoto[0], pitch: measuredPhoto[1] } : nominalPose(frame);
+  const keys = grid.views.match(/\{yaw\}|\{pitch\}/g);
+  if (!keys || !grid.yaw || !grid.pitch) return { error: "griglia non valida" };
+  const rows: { key: string; path: string; yaw: number; pitch: number; gridYaw: number; gridPitch: number; score: number; measured: boolean }[] = [];
+  const wrapDistance = (a: number, b: number) => Math.abs((((a - b) % 360) + 540) % 360 - 180);
+  for (let yaw = grid.yaw.min; yaw <= grid.yaw.max; yaw += grid.yaw.step) for (let pitch = grid.pitch.min; pitch <= grid.pitch.max; pitch += grid.pitch.step) {
+    const key = `y${yaw}_p${pitch}.webp`;
+    const raw = grid.measured?.[key];
+    const pose = raw ? { yaw: raw[0], pitch: raw[1] } : { yaw, pitch };
+    const path = imageGridAssetPath(model, grid.views.replace("{yaw}", String(yaw)).replace("{pitch}", String(pitch)));
+    if (!path) continue;
+    rows.push({ key, path, yaw: pose.yaw, pitch: pose.pitch, gridYaw: yaw, gridPitch: pitch, score: Math.hypot(wrapDistance(pose.yaw, photoPose.yaw), pose.pitch - photoPose.pitch), measured: !!raw });
+  }
+  const selected = rows.sort((a, b) => a.score - b.score)[0];
+  if (!selected) return { error: "nessuna vista disponibile" };
+  const modelPath = selected.path;
+  const cacheDir = join(dirs().DATA_DIR, "model3d", "_grid", model);
+  const cachePath = join(cacheDir, `${scan}-${frame}-${selected.key}.json`);
+  const mtimes = [statSync(modelPath).mtimeMs, statSync(framePath).mtimeMs];
+  if (existsSync(cachePath)) {
+    const cached = JSON.parse(readFileSync(cachePath, "utf8"));
+    if (cached.mtimes?.[0] === mtimes[0] && cached.mtimes?.[1] === mtimes[1]) return { ...cached.result, photoPose, measuredPhoto: measuredPhoto ?? null };
+  }
+  const found = detect([modelPath, framePath]);
+  const modelFace = found[modelPath], photoFace = found[framePath];
+  if (!modelFace || !photoFace) return { error: "viso non trovato" };
+  const transform = similarity(facePts(modelFace), facePts(photoFace));
+  const result = {
+    url: imageGridUrl(model, grid.views.replace("{yaw}", String(selected.gridYaw)).replace("{pitch}", String(selected.gridPitch))),
+    key: selected.key, viewPose: { yaw: selected.yaw, pitch: selected.pitch }, gridView: { yaw: selected.gridYaw, pitch: selected.gridPitch }, viewWasMeasured: selected.measured,
+    transform, image: { w: modelFace.w, h: modelFace.h }, photo: { w: photoFace.w, h: photoFace.h },
+  };
+  mkdirSync(cacheDir, { recursive: true });
+  writeFileSync(cachePath, JSON.stringify({ mtimes, result }));
+  return { ...result, photoPose, measuredPhoto: measuredPhoto ?? null };
 }
 
 /** Posa dichiarata dal nome del fotogramma ("09-girato-sx-45-su-12"): yaw positivo = testa

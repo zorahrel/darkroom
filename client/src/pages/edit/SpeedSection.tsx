@@ -7,12 +7,13 @@ import {
 import { SPEED_PRESETS, type SpeedPoint } from "../../../../shared/speedCurve";
 import { curvePath, presetOf, speedLabel } from "./curveView";
 import { clampSpeed } from "./logic";
+import CurvePanel, { type CurvePanelCtx } from "./curve/CurvePanel";
 
 /**
  * The "Velocità" section of the inspector: constant (one number, drops the curve) or
- * curve (CapCut's presets, each with its shape, and "Lisci" to turn the steps of a run of
- * pieces of the same take into one ramp). The points themselves are dragged on the
- * timeline, on the piece.
+ * curve (CapCut's presets, each with its shape, "Lisci" to turn the steps of a run of
+ * pieces of the same take into one ramp, and the big graph where the points are edited
+ * with precision; the same points can be dragged on the timeline piece too).
  */
 
 const SPEED_STEPS = [0.25, 0.5, 1, 2];
@@ -30,8 +31,11 @@ function Shape({ points, w = 46, h = 20 }: { points: readonly SpeedPoint[]; w?: 
   );
 }
 
-export default function SpeedSection({ plan, item, isVideo, run }: {
+export default function SpeedSection({ plan, item, isVideo, run, srcDur, curve }: {
   plan: EditPlan; item: EditItem; isVideo: boolean; run: Run;
+  srcDur: number | undefined;
+  /** Shared curve editing (also drives the timeline overlay); absent: presets only. */
+  curve?: CurvePanelCtx;
 }) {
   const curved = !!item.speedCurve;
   const [mode, setMode] = useState<"constant" | "curve">(curved ? "curve" : "constant");
@@ -91,7 +95,7 @@ export default function SpeedSection({ plan, item, isVideo, run }: {
           <div className="grid grid-cols-4 gap-1">
             {SPEED_PRESETS.map((p) => (
               <button key={p.id} data-testid={`speed-preset-${p.id}`} title={p.hint}
-                      onClick={() => run(`curva «${p.label}» su «${name}»`, () => applySpeedPreset(plan, item.id, p.id))}
+                      onClick={() => curve ? curve.edit.preset(item.id, p.id, p.label) : run(`curva «${p.label}» su «${name}»`, () => applySpeedPreset(plan, item.id, p.id))}
                       className={`flex flex-col items-center gap-0.5 px-1 py-1 rounded-sm border text-[9.5px] leading-[11px] ${
                         active === p.id ? "border-[#e8974a] text-orange-200 bg-orange-950/20" : "border-neutral-800 text-neutral-400 hover:text-neutral-100 hover:border-neutral-600"}`}>
                 <span className={active === p.id ? "text-amber-300" : "text-amber-200/70"}><Shape points={p.points} /></span>
@@ -109,11 +113,12 @@ export default function SpeedSection({ plan, item, isVideo, run }: {
               Lisci
             </button>
             <span className="text-[10px] text-neutral-500 leading-snug">
-              {curved ? `${item.speedCurve!.length} punti · ` : ""}trascina i punti sulla timeline · doppio clic aggiunge · ⌥-clic o canc toglie
+              {curved ? `${item.speedCurve!.length} punti` : "curva piatta: trascina un punto per cominciare"}
             </span>
           </div>
         </div>
       )}
+      {isVideo && mode === "curve" && curve && <CurvePanel item={item} fps={plan.fps} srcDur={srcDur} ctx={curve} />}
     </div>
   );
 }

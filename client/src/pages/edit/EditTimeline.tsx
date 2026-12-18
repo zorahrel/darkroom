@@ -4,15 +4,16 @@ import "@xzdarcy/react-timeline-editor/dist/react-timeline-editor.css";
 import "./timeline.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  addCurvePoint, canPlace, curveOf, findItem, frameAtSource, itemEndFrame, itemFrames, itemStartFrame, meanSpeed, move,
-  planDuration, removeCurvePoint, slipItem, sourceAtFrame, sourceKey, toFrame, trimEnd, trimStart,
+  canPlace, curveOf, findItem, frameAtSource, itemEndFrame, itemFrames, itemStartFrame, meanSpeed, move,
+  planDuration, slipItem, sourceAtFrame, sourceKey, toFrame, trimEnd, trimStart,
   type EditItem, type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import type { SpeedPoint } from "../../../../shared/speedCurve";
 import {
   KEY_STEP, keyAnchor, wheelPx, zoomAt, zoomFactor, zoomInput, zoomLimits, type ZoomView,
 } from "./timelineZoom";
-import { CURVE_GRID, curvePath, gridLabels, dragCurvePoint, speedLabel, speedTag, speedToY, type Band, type CurveDrag } from "./curveView";
+import { CURVE_GRID, curvePath, gridLabels, speedLabel, speedTag, speedToY, type Band } from "./curveView";
+import type { CurveEditing } from "./curve/useCurveEditing";
 import type { Beats } from "./api";
 import { mediaUrl } from "./api";
 import {
@@ -21,6 +22,8 @@ import {
   type DragPayload,
 } from "./logic";
 import { useFrame } from "./useFrames";
+import EffectMarks, { videoLanes } from "./effects/EffectMarks";
+import type { EffectRef } from "../../../../shared/editEffects";
 
 /**
  * The timeline: `@xzdarcy/react-timeline-editor` draws the rows, the ruler, the playhead
@@ -46,7 +49,8 @@ import { useFrame } from "./useFrames";
  * The speed curve of the selected video piece is edited ON the piece (CurveEditor): no
  * extra row, so the layout never jumps when the selection changes, and the curve sits
  * exactly over the frames it re-times. While a point is dragged the plan travels as a
- * draft (`onDraft`): preview and piece length follow live, and the gesture lands in the
+ * draft (`curveEdit`, shared with the inspector): preview and piece length follow live, the
+ * horizontal scale stays on the committed plan (`scalePlan`), and the gesture lands in the
  * undo history once, on release.
  */
 
@@ -79,9 +83,15 @@ type Props = {
   api?: React.RefObject<TimelineApi | null>;
   /** The curve point picked on the selected piece (⌫ removes it instead of the piece). */
   curvePoint: CurvePoint | null;
-  onCurvePoint: (p: CurvePoint | null) => void;
-  /** The plan while a curve point is dragged (null: the gesture ended). */
+  /** Every edit of the curve (drag, add, remove) goes through here, as in the inspector. */
+  curveEdit: CurveEditing;
+  /** The plan the horizontal scale follows: the committed one while a curve point is dragged. */
+  scalePlan?: EditPlan;
+  /** The plan while an effect is dragged (null: the gesture ended). */
   onDraft: (plan: EditPlan | null) => void;
+  /** The effect picked on the timeline or in the inspector (effects/EffectMarks). */
+  effect: EffectRef | null;
+  onEffect: (ref: EffectRef) => void;
 };
 
 export type CurvePoint = { id: string; index: number };
@@ -137,7 +147,7 @@ export default function EditTimeline(p: Props) {
     return () => ro.disconnect();
   }, []);
 
-  const duration = planDuration(plan);
+  const duration = planDuration(p.scalePlan ?? plan);
   // The DOM rounds scrollLeft to whole pixels: re-reading it after each of our own zoom
   // steps would add up to half a pixel of drift per step. Only a scroll that is not ours
   // (more than a pixel off) or a zoom from elsewhere replaces the exact view.
@@ -251,7 +261,7 @@ export default function EditTimeline(p: Props) {
       // and fit, there is nothing to scroll vertically. Sideways (trackpad, ⇧) is native.
       if (!e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
         e.preventDefault();
-        const max = maxScrollLeft(timelineContentWidth(planDuration(live.current.plan), view.current.pps), el.getBoundingClientRect().width);
+        const max = maxScrollLeft(timelineContentWidth(planDuration(live.current.scalePlan ?? live.current.plan), view.current.pps), el.getBoundingClientRect().width);
         const target = Math.min(max, Math.max(0, view.current.scrollLeft + wheelPx(e)));
         const dx = target - view.current.scrollLeft;
         view.current = { ...view.current, scrollLeft: target };
@@ -392,70 +402,12 @@ export default function EditTimeline(p: Props) {
 
   // ---- the speed curve of the selected piece --------------------------------------------
   const startCurveDrag = (e: React.PointerEvent, id: string, index: number, band: Band) => {
-    if (e.button !== 0) return;
-    // Ours, not the timeline's: no move of the piece, no slip.
-    e.preventDefault();
-    e.stopPropagation();
-    const cur = live.current;
-    const it = findItem(cur.plan, id);
-    if (!it) return;
-    const name = it.label ?? it.id;
-    if (e.altKey) {
-      try {
-        cur.onChange(removeCurvePoint(cur.plan, id, index), `tolto un punto della curva di «${name}»`);
-        cur.onCurvePoint(null);
-      } catch (err) {
-        cur.onError(err instanceof Error ? err.message : String(err));
-      }
-      return;
-    }
-    cur.onCurvePoint({ id, index });
-    const pt = curveOf(it)[index]!;
-    const g: CurveDrag = {
-      base: cur.plan, itemId: id, index, t0: pt.t, speed0: pt.speed,
-      width: (itemFrames(it, fps) / fps) * pps, band,
-    };
-    const x0 = e.clientX, y0 = e.clientY;
-    let last: EditPlan | null = null;
-    setCurveHot({ index, dragging: true });
-    const mv = (ev: PointerEvent) => {
-      try {
-        last = dragCurvePoint(g, ev.clientX - x0, ev.clientY - y0, ev.shiftKey);
-        live.current.onDraft(last);
-      } catch { /* a position the plan refuses: the last good one stays */ }
-    };
-    const up = () => {
-      window.removeEventListener("pointermove", mv);
-      window.removeEventListener("pointerup", up);
-      window.removeEventListener("pointercancel", up);
-      setCurveHot(null);
-      const l = live.current;
-      l.onDraft(null);
-      const moved = last && findItem(last, id);
-      if (last && moved && JSON.stringify(moved.speedCurve) !== JSON.stringify(it.speedCurve)) {
-        const p2 = curveOf(moved)[index];
-        l.onChange(last, `curva di «${name}»: punto a ${speedLabel(p2?.speed ?? 1)}×, il pezzo dura ${(itemFrames(moved, fps) / fps).toFixed(2).replace(".", ",")} s`);
-      }
-    };
-    window.addEventListener("pointermove", mv);
-    window.addEventListener("pointerup", up);
-    window.addEventListener("pointercancel", up);
+    const it = findItem(live.current.plan, id);
+    if (!it || e.button !== 0) return;
+    if (!e.altKey) setCurveHot({ index, dragging: true });
+    p.curveEdit.pointerDown(e, id, index, { band, width: (itemFrames(it, fps) / fps) * pps, pps, snapPx: 3 }, () => setCurveHot(null));
   };
-  const addPointAt = (id: string, u: number) => {
-    const cur = live.current;
-    const it = findItem(cur.plan, id);
-    if (!it) return;
-    try {
-      const next = addCurvePoint(cur.plan, id, u);
-      if (next === cur.plan) return;
-      const pts = curveOf(findItem(next, id)!);
-      const index = pts.reduce((best, q, i) => (Math.abs(q.t - u) < Math.abs(pts[best]!.t - u) ? i : best), 0);
-      cur.onChange(next, `aggiunto un punto alla curva di «${it.label ?? it.id}»`);
-      cur.onCurvePoint({ id, index });
-    } catch (err) {
-      cur.onError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const addPointAt = (id: string, u: number) => p.curveEdit.add(id, u);
 
   // ---- drops from the library --------------------------------------------------------
   const timeAt = (clientX: number) => {
@@ -509,7 +461,7 @@ export default function EditTimeline(p: Props) {
       <PieceBlock
         item={it} fps={fps} pps={pps} kind={kind}
         selected={selected}
-        curve={kind === "video" && selected && !alt && g?.kind !== "move" ? {
+        curve={kind === "video" && selected && g?.kind !== "move" ? {
           point: p.curvePoint?.id === it.id ? p.curvePoint.index : null,
           hot: curveHot,
           onHover: (index) => setCurveHot((h) => (h?.dragging ? h : index === null ? null : { index, dragging: false })),
@@ -615,6 +567,9 @@ export default function EditTimeline(p: Props) {
             <div className="absolute w-[2px] -ml-px bg-emerald-400" style={{ left: x(drop.t), top: H_TIME, height: H_GAP + rowsHeight }} />
           )}
         </div>
+        <EffectMarks plan={plan} pps={pps} scrollLeft={scrollLeft} width={width} time={time} snap={p.snap}
+                     lanes={videoLanes(rows.map((r) => ({ id: r.id, kind: r.kind, height: ROW_H[r.kind]! })), H_TIME + H_GAP)}
+                     selected={p.effect} onSelect={p.onEffect} onDraft={p.onDraft} onChange={p.onChange} />
         {!plan.tracks.some((t) => t.items.length) && (
           <div className="pointer-events-none absolute left-0 right-0 text-center text-[11px] text-neutral-400"
                style={{ top: H_TIME + H_GAP + 22 }}>
@@ -642,16 +597,8 @@ function PieceBlock({ item, fps, pps, kind, selected, curve, overlap, slipDt, al
   const frames = itemFrames(item, fps);
   const w = (frames / fps) * pps;
   const h = ROW_H[kind]! - 4;
-  const fx = item.effects;
-  const tags = [
-    speedTag(item),
-    fx.flashIn ? "flash" : "",
-    fx.punchIn ? "colpo" : "",
-    fx.pushIn ? "spinta" : "",
-    fx.dissolveIn ? "dissolv." : "",
-    fx.fadeIn ? "fade in" : "",
-    fx.fadeOut ? "fade out" : "",
-  ].filter(Boolean);
+  // Effects are drawn where they act, by effects/EffectMarks: only the speed is tagged here.
+  const tags = [speedTag(item)].filter(Boolean);
   const url = kind === "video" && known ? mediaUrl(item.source) : null;
   const tw = Math.max(18, Math.round(h * 0.5625));
   const n = url ? Math.min(400, Math.max(1, Math.ceil(w / tw))) : 0;

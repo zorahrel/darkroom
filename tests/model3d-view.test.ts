@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as THREE from "three";
-import { allowed, anglesOf, modelViewAngles, outside, pivotForView } from "../client/src/components/model3d/viewAngles.ts";
+import { allowed, anglesOf, clampToCoverage, modelViewAngles, outside, pivotForView } from "../client/src/components/model3d/viewAngles.ts";
 
 const center = new THREE.Vector3(0.01, -0.02, 0.07);
 const cov = { yaw: [-45, 45] as [number, number], pitch: [-20, 20] as [number, number] };
@@ -31,5 +31,39 @@ describe("angoli di vista del visore", () => {
     expect(allowed({ yaw: 60, pitch: 0 }, { yaw: 58, pitch: 0 }, cov)).toBe(true);
     expect(allowed({ yaw: 60, pitch: 0 }, { yaw: 61, pitch: 0 }, cov)).toBe(false);
     expect(allowed({ yaw: 44, pitch: 0 }, { yaw: 99, pitch: 0 }, null)).toBe(true);
+  });
+
+  test("il giro di immagini si ferma ai limiti della copertura, senza girare oltre", () => {
+    const lim = { yaw: [-60, 60] as [number, number], pitch: [-10, 25] as [number, number] };
+    expect(clampToCoverage({ yaw: 30, pitch: 10 }, lim)).toEqual({ angles: { yaw: 30, pitch: 10 }, blocked: false });
+    expect(clampToCoverage({ yaw: 75, pitch: -15 }, lim)).toEqual({ angles: { yaw: 60, pitch: -10 }, blocked: true });
+    expect(clampToCoverage({ yaw: 0, pitch: -10 }, lim)).toEqual({ angles: { yaw: 0, pitch: -10 }, blocked: false });
+    expect(clampToCoverage({ yaw: -200, pitch: 40 }, lim)).toEqual({ angles: { yaw: -60, pitch: 25 }, blocked: true });
+    expect(clampToCoverage({ yaw: 170, pitch: 0 }, null)).toEqual({ angles: { yaw: 170, pitch: 0 }, blocked: false });
+  });
+
+  test("ruotando attorno al centro della testa la camera non entra mai nella testa (?view=40 e 180 sul predefinito)", () => {
+    // Misure vere del predefinito 3d-scan-20261208-studio: camera della foto frontale a 0,277 m dal centro dei punti
+    // del viso, testa che arriva fino a 0,28 m dietro quel centro. Testa sintetica: ellissoide attorno al suo centro,
+    // 0,10 m dietro il centro dei punti del viso (stessa distanza misurata fra i due centri).
+    const face = new THREE.Vector3(0, 0, 0);
+    const head = new THREE.Vector3(0, 0, 0.1);
+    const camera = new THREE.Vector3(0, 0, -0.277);
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i < 400; i++) {
+      const u = Math.acos(1 - (2 * (i + 0.5)) / 400), v = i * 2.399963;
+      pts.push(new THREE.Vector3(0.08 * Math.sin(u) * Math.cos(v), 0.12 * Math.cos(u), 0.18 * Math.sin(u) * Math.sin(v)).add(head));
+    }
+    const nearest = (pivotAt: THREE.Vector3, yaw: number) => {
+      const q = pivotForView({ yaw, pitch: 0 }, camera, pivotAt);
+      return Math.min(...pts.map((p) => p.clone().sub(pivotAt).applyQuaternion(q).add(pivotAt).distanceTo(camera)));
+    };
+    // il difetto: attorno al centro dei punti del viso la nuca arriva sulla camera
+    expect(nearest(face, 180)).toBeLessThan(0.05);
+    // la correzione: attorno al centro della testa resta sempre davanti, a distanza da ritratto
+    for (const yaw of [0, 40, 90, 180, -90]) expect(nearest(head, yaw)).toBeGreaterThan(0.15);
+    // e la vista chiesta e' quella che la camera vede davvero
+    const q = pivotForView({ yaw: 40, pitch: 0 }, camera, head);
+    expect(modelViewAngles(q, camera, head).yaw).toBeCloseTo(40, 6);
   });
 });

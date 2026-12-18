@@ -1,13 +1,13 @@
 /**
- * E2E of the timeline on a throw-away project:
- * - the speed curve: select a piece, drag a point of its curve up, read the SAVED plan back
- *   (speedCurve exists, that point is faster, the piece is shorter), undo it in one ⌘Z,
- *   then add a point with a double click and take it away with Canc (the piece stays);
+ * E2E of the speed curve on the timeline: select a piece, drag a point of its curve up,
+ * read the SAVED plan back (speedCurve exists, that point is faster, the piece is
+ * shorter), undo it in one ⌘Z, then add a point with a double click and take it away with
+ * Canc (the piece stays). Then, each on its own throw-away project and ports:
  * - the end of the timeline: it scrolls to the end of the plan + 24 px and no further,
  *   grows only while a piece is dragged past the end, and a hole left behind is black;
  * - the zoom: ctrl + small wheel deltas (what a trackpad pinch sends) zoom gradually
- *   around the pointer, the plain wheel pans, zooming out stops at "the whole plan".
- * Each test records its own video.
+ *   around the pointer, the plain wheel pans, zooming out stops at "the whole plan",
+ *   + steps 1.25x around the playhead.
  *
  * Isolated on purpose: the drago's edit.json is the one Attilio is looking at, and the
  * live backend may not know speed curves yet. This spec starts THIS checkout's backend
@@ -16,26 +16,22 @@
  * (dist/ of this checkout). Everything is removed at the end.
  *
  *   E2E_CURVE_SOURCE   the video to cut (default: the drago clip)
- *   E2E_CURVE_PORT     backend port (default 3547), E2E_CURVE_WEB client port (default 4527)
+ *   E2E_CURVE_PORT     backend port (default 3547), E2E_CURVE_WEB client port (default 4527);
+ *   the end-of-timeline test uses the next pair up (3549/4529), the zoom test 3550/4530.
  */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { existsSync, renameSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { expect, test, type Browser, type BrowserContext, type Page } from "playwright/test";
+import { expect, test, type Browser, type Page } from "playwright/test";
 import { filmstripsLoaded } from "./drago";
+import { openIsolated, type IsolatedPage } from "./isolatedPage";
 
-const REPO = fileURLToPath(new URL("../..", import.meta.url));
-const BUN = process.env.BUN_BIN ?? "bun";
-const SOURCE = process.env.E2E_CURVE_SOURCE
-  ?? join(homedir(), "Darkroom/projects/drago/data/video/drago-partenza/clip_higgsfield_1072p_17s_20261217190230.mp4");
 const API_PORT = Number(process.env.E2E_CURVE_PORT ?? 3547);
 const WEB_PORT = Number(process.env.E2E_CURVE_WEB ?? 4527);
-const API = `http://127.0.0.1:${API_PORT}`;
-const BASE = `http://127.0.0.1:${WEB_PORT}`;
 const PROJECT = "curva-e2e";
 const MEDIA = join(homedir(), ".topics/media/drago-editor");
+const OUT = join(MEDIA, "curva.webm");
 const END_MARGIN = 24; // client/src/pages/edit/logic.ts
 
 type Point = { t: number; speed: number };
@@ -54,75 +50,130 @@ const plan = {
   markers: [],
 };
 
-async function readPlan(): Promise<Plan> {
-  const res = await fetch(`${API}/api/edit?project=${PROJECT}`);
-  expect(res.ok).toBe(true);
-  return (await res.json()).plan as Plan;
-}
+let app: IsolatedPage;
+let page: Page;
+const readPlan = () => app.plan<Plan>();
 const volo = async () => (await readPlan()).tracks[0]!.items.find((i) => i.id === "volo")!;
 
-async function waitUp(url: string, proc: ChildProcess, name: string) {
-  const deadline = Date.now() + 60_000;
-  for (;;) {
-    if (proc.exitCode !== null) throw new Error(`${name} uscito con ${proc.exitCode}`);
-    try { if ((await fetch(url)).status < 500) return; } catch { /* not yet */ }
-    if (Date.now() > deadline) throw new Error(`${name} non risponde su ${url}`);
-    await new Promise((r) => setTimeout(r, 300));
-  }
-}
-
-let root: string;
-let server: ChildProcess;
-let web: ChildProcess;
-let shared: Browser;
-
-/** A page in a context of its own, recording at 1440×900. */
-async function recorded(): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await shared.newContext({
-    baseURL: BASE,
-    viewport: { width: 1440, height: 900 },
-    recordVideo: { dir: join(root, "video"), size: { width: 1440, height: 900 } },
+test.describe.serial("curva di velocità sulla timeline", () => {
+  test.beforeAll(async ({ browser }) => {
+    test.setTimeout(120_000);
+    // This spec pins the stretching behaviour (the piece gets shorter): durata fissa off.
+    app = await openIsolated(browser, {
+      project: PROJECT, name: "Curva e2e", plan, apiPort: API_PORT, webPort: WEB_PORT, video: OUT,
+      storage: { "darkroom.edit.curveFixedLength": "0" },
+    });
+    page = app.page;
   });
-  const page = await context.newPage();
-  page.on("pageerror", (e) => console.log("[pageerror]", e.message));
-  return { context, page };
-}
-/**
- * Save the video as ~/.topics/media/drago-editor/<name>, from the gesture on: the page load
- * before it is cut (on a loaded Mac it alone can take 20 s), nothing else. The cut is
- * measured from the END of the recording (it stops when the page closes), because its
- * start does not line up with the test's clock.
- */
-async function keepVideo(context: BrowserContext, page: Page, name: string, gestureAt = 0) {
-  const keep = gestureAt ? (Date.now() - gestureAt) / 1000 + 1.5 : 0;
-  const video = page.video();
-  await page.close();
-  await context.close();
-  if (!video) return;
-  mkdirSync(MEDIA, { recursive: true });
-  const out = join(MEDIA, name);
-  const raw = join(root, `raw-${name}`);
-  const p = await video.path().catch(() => null);
-  if (p && existsSync(p)) copyFileSync(p, raw);
-  else await video.saveAs(raw);
-  const probe = spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", raw], { encoding: "utf8" });
-  const from = keep ? Math.max(0, Number(probe.stdout.trim()) - keep) : 0;
-  // Re-encoded (fast VP8): a stream copy could only cut on a keyframe, every ~5 s here.
-  const cut = from > 0 && spawnSync("ffmpeg", [
-    "-v", "error", "-y", "-ss", from.toFixed(2), "-i", raw,
-    "-c:v", "libvpx", "-b:v", "3M", "-deadline", "realtime", "-cpu-used", "8", "-an", out,
-  ]).status === 0;
-  if (!cut) copyFileSync(raw, out);
-  console.log("VIDEO", out, cut ? `(da ${from.toFixed(1)} s della registrazione)` : "(intero)");
-}
-async function openProject(page: Page) {
+  test.afterAll(async () => { await app?.stop(); });
+
+  test("trascina un punto in su, il piano salvato lo segue, ⌘Z lo riporta indietro", async () => {
+    test.setTimeout(60_000);
+    await page.goto(`/p/${PROJECT}/video`);
+    await expect(page.getByTestId("edit-editor")).toBeVisible({ timeout: 30_000 });
+    const piece = page.getByTestId("piece-volo");
+    await expect(piece).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved", { timeout: 15_000 });
+    const before = await volo();
+    expect(before.speedCurve).toBeUndefined();
+
+    // Select: the flat curve of its constant speed appears on the piece.
+    await piece.click({ position: { x: 30, y: 40 } });
+    await expect(piece).toHaveAttribute("data-selected", "1");
+    const editor = piece.getByTestId("curve-editor");
+    await expect(editor).toBeVisible();
+    await expect(editor).toHaveAttribute("data-points", "2");
+    await page.waitForTimeout(600);
+
+    // Drag the first point up: live, the piece gets shorter before the release.
+    const w0 = (await piece.boundingBox())!.width;
+    const pt = (await piece.getByTestId("curve-point-0").locator("circle").first().boundingBox())!;
+    const x = pt.x + pt.width / 2, y = pt.y + pt.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (let i = 1; i <= 14; i++) {
+      await page.mouse.move(x, y - i);
+      await page.waitForTimeout(45);
+    }
+    await expect(page.getByTestId("curve-label")).toContainText("×");
+    const wLive = (await piece.boundingBox())!.width;
+    await page.waitForTimeout(400);
+    await page.mouse.up();
+    expect(wLive, "durante il trascinamento il pezzo si accorcia dal vivo").toBeLessThan(w0 - 5);
+
+    // The saved plan: a curve, its first point faster than 1x, the piece shorter.
+    await expect.poll(async () => (await volo()).speedCurve?.[0]?.speed ?? 0, { timeout: 15_000 }).toBeGreaterThan(1.3);
+    const after = await volo();
+    expect(after.speedCurve!.length).toBe(2);
+    expect(after.speedCurve![1]!.speed).toBe(1);
+    expect(after.in).toBe(before.in);
+    expect(after.out).toBe(before.out);
+    await page.waitForTimeout(900);
+
+    // One ⌘Z undoes the whole gesture: no curve left, not an intermediate one.
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect.poll(async () => (await volo()).speedCurve === undefined, { timeout: 15_000 }).toBe(true);
+    expect((await volo()).speed).toBe(1);
+    await expect(editor).toHaveAttribute("data-points", "2");
+    await page.waitForTimeout(700);
+
+    // Double click on the line adds a point; Canc with it picked removes the point, not the piece.
+    const box = (await piece.boundingBox())!;
+    const line = (await piece.getByTestId("curve-point-1").locator("circle").first().boundingBox())!;
+    await page.mouse.dblclick(box.x + box.width * 0.5, line.y + line.height / 2);
+    await expect(editor).toHaveAttribute("data-points", "3");
+    await expect.poll(async () => (await volo()).speedCurve?.length ?? 0, { timeout: 15_000 }).toBe(3);
+    await page.waitForTimeout(700);
+    await page.keyboard.press("Delete");
+    await expect(editor).toHaveAttribute("data-points", "2");
+    await expect.poll(async () => (await volo()).speedCurve?.length ?? 0, { timeout: 15_000 }).toBe(2);
+    expect((await readPlan()).tracks[0]!.items.map((i) => i.id)).toEqual(["volo", "attacco"]);
+
+    // The inspector offers "Lisci": the next piece continues the same take.
+    await page.getByTestId("speed-mode-curve").click();
+    await expect(page.getByTestId("speed-smooth")).toBeEnabled();
+    await page.waitForTimeout(800);
+  });
+});
+
+// ---- end of the timeline and zoom: helpers ----------------------------------------------
+
+/** A fresh isolated editor on its own ports, opened on the project, filmstrips loaded. */
+async function openEditor(browser: Browser, ports: [number, number], video: string): Promise<IsolatedPage> {
+  const app = await openIsolated(browser, {
+    project: PROJECT, name: "Curva e2e", plan, apiPort: ports[0], webPort: ports[1], video,
+  });
+  const page = app.page;
   await page.goto(`/p/${PROJECT}/video`);
   await expect(page.getByTestId("edit-editor")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("piece-volo")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved", { timeout: 15_000 });
-  // The filmstrips decode in the page's main thread: until they are in, every step of the
-  // test waits behind them (seconds each on a loaded machine) and the video drags.
+  // The filmstrips decode in the page's main thread: until they are in, every step waits
+  // behind them (seconds each on a loaded machine) and the video drags.
   await filmstripsLoaded(page);
+  return app;
+}
+
+/**
+ * Keep only the gesture in the video: the page load before it is cut (on a loaded Mac it
+ * alone can take 20 s). Measured from the END of the recording (it stops when the page
+ * closes), because its start does not line up with the test's clock. Re-encoded (fast
+ * VP8): a stream copy could only cut on a keyframe, every ~5 s here.
+ */
+function keepGesture(file: string, gestureAt: number, stoppedAt: number) {
+  if (!gestureAt || !existsSync(file)) return;
+  const keep = (stoppedAt - gestureAt) / 1000 + 1.5;
+  const probe = spawnSync("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file], { encoding: "utf8" });
+  const from = Math.max(0, Number(probe.stdout.trim()) - keep);
+  if (!from) return;
+  const tmp = `${file}.cut.webm`;
+  const r = spawnSync("ffmpeg", [
+    "-v", "error", "-y", "-ss", from.toFixed(2), "-i", file,
+    "-c:v", "libvpx", "-b:v", "3M", "-deadline", "realtime", "-cpu-used", "8", "-an", tmp,
+  ]);
+  if (r.status === 0) renameSync(tmp, file);
+  else rmSync(tmp, { force: true });
+  console.log("VIDEO", file, r.status === 0 ? `(dal gesto, ultimi ${keep.toFixed(1)} s)` : "(intero)");
 }
 
 /** The scrolling rows of the timeline: their width, scroll and where the last piece ends. */
@@ -154,125 +205,16 @@ async function wheelToEnd(page: Page) {
   }
 }
 
-test.describe.serial("curva di velocità sulla timeline", () => {
-  test.beforeAll(async ({ browser }) => {
-    test.setTimeout(120_000);
-    expect(existsSync(SOURCE), `sorgente mancante: ${SOURCE}`).toBe(true);
-    expect(existsSync(join(REPO, "dist/index.html")), "manca dist/: bun run build:client").toBe(true);
-    root = mkdtempSync(join(tmpdir(), "darkroom-curve-e2e-"));
-    const proj = join(root, PROJECT);
-    mkdirSync(join(proj, "media"), { recursive: true });
-    symlinkSync(SOURCE, join(proj, "media/drago.mp4"));
-    writeFileSync(join(proj, "edit.json"), JSON.stringify(plan, null, 2));
-    writeFileSync(join(root, "projects.json"), JSON.stringify([
-      { id: PROJECT, name: "Curva e2e", root: proj, kind: "video", views: ["video"], active: true, created_at: Date.now() },
-    ]));
-    const env = {
-      ...process.env,
-      PORT: String(API_PORT),
-      DARKROOM_REGISTRY: join(root, "projects.json"),
-      DARKROOM_PROJECTS_DIR: root,
-      GALLERY_ROOT: join(root, "default"),
-      DARKROOM_DB: join(root, "default.db"),
-      DARKROOM_WORKER_LOCK: join(root, "worker.lock"),
-      DARKROOM_RUNNER_LOCK: join(root, "runner.lock"),
-      CHATGPT_CDP_PORT: "19299",
-      DARKROOM_NO_AUTOBUILD: "1",
-    };
-    server = spawn(BUN, ["run", "server/index.ts"], { cwd: REPO, env, stdio: ["ignore", "pipe", "pipe"] });
-    server.stderr?.on("data", (d) => process.stderr.write(`[server] ${d}`));
-    web = spawn(BUN, ["run", "tests/e2e/serve.ts", "--port", String(WEB_PORT), "--backend", API], { cwd: REPO, stdio: ["ignore", "ignore", "pipe"] });
-    web.stderr?.on("data", (d) => process.stderr.write(`[serve] ${d}`));
-    await waitUp(`${API}/api/edit?project=${PROJECT}`, server, "backend");
-    await waitUp(BASE, web, "serve.ts");
-
-    shared = browser;
-  });
-
-  test.afterAll(async () => {
-    server?.kill();
-    web?.kill();
-    if (root) rmSync(root, { recursive: true, force: true });
-  });
-
-  test("trascina un punto in su, il piano salvato lo segue, ⌘Z lo riporta indietro", async () => {
-    test.setTimeout(120_000);
-    const { context, page } = await recorded();
+test.describe.serial("la timeline finisce col video", () => {
+  let app: IsolatedPage;
+  const out = join(MEDIA, "fine-timeline.webm");
+  test("la timeline finisce col piano: si allunga solo trascinando oltre, il buco è nero", async ({ browser }) => {
+    test.setTimeout(180_000);
+    app = await openEditor(browser, [API_PORT + 2, WEB_PORT + 2], out);
+    const page = app.page;
+    const readPlan = () => app.plan<Plan>();
     let gestureAt = 0;
     try {
-    await openProject(page);
-    gestureAt = Date.now();
-    const piece = page.getByTestId("piece-volo");
-    const before = await volo();
-    expect(before.speedCurve).toBeUndefined();
-
-    // Select: the flat curve of its constant speed appears on the piece.
-    await piece.click({ position: { x: 30, y: 40 } });
-    await expect(piece).toHaveAttribute("data-selected", "1");
-    const editor = piece.getByTestId("curve-editor");
-    await expect(editor).toBeVisible();
-    await expect(editor).toHaveAttribute("data-points", "2");
-    await page.waitForTimeout(350);
-
-    // Drag the first point up: live, the piece gets shorter before the release.
-    const w0 = (await piece.boundingBox())!.width;
-    const pt = (await piece.getByTestId("curve-point-0").locator("circle").first().boundingBox())!;
-    const x = pt.x + pt.width / 2, y = pt.y + pt.height / 2;
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    for (let i = 1; i <= 14; i++) {
-      await page.mouse.move(x, y - i);
-      await page.waitForTimeout(45);
-    }
-    await expect(page.getByTestId("curve-label")).toContainText("×");
-    const wLive = (await piece.boundingBox())!.width;
-    await page.waitForTimeout(400);
-    await page.mouse.up();
-    expect(wLive, "durante il trascinamento il pezzo si accorcia dal vivo").toBeLessThan(w0 - 5);
-
-    // The saved plan: a curve, its first point faster than 1x, the piece shorter.
-    await expect.poll(async () => (await volo()).speedCurve?.[0]?.speed ?? 0, { timeout: 15_000 }).toBeGreaterThan(1.3);
-    const after = await volo();
-    expect(after.speedCurve!.length).toBe(2);
-    expect(after.speedCurve![1]!.speed).toBe(1);
-    expect(after.in).toBe(before.in);
-    expect(after.out).toBe(before.out);
-    await page.waitForTimeout(450);
-
-    // One ⌘Z undoes the whole gesture: no curve left, not an intermediate one.
-    await page.keyboard.press("ControlOrMeta+z");
-    await expect.poll(async () => (await volo()).speedCurve === undefined, { timeout: 15_000 }).toBe(true);
-    expect((await volo()).speed).toBe(1);
-    await expect(editor).toHaveAttribute("data-points", "2");
-    await page.waitForTimeout(400);
-
-    // Double click on the line adds a point; Canc with it picked removes the point, not the piece.
-    const box = (await piece.boundingBox())!;
-    const line = (await piece.getByTestId("curve-point-1").locator("circle").first().boundingBox())!;
-    await page.mouse.dblclick(box.x + box.width * 0.5, line.y + line.height / 2);
-    await expect(editor).toHaveAttribute("data-points", "3");
-    await expect.poll(async () => (await volo()).speedCurve?.length ?? 0, { timeout: 15_000 }).toBe(3);
-    await page.waitForTimeout(400);
-    await page.keyboard.press("Delete");
-    await expect(editor).toHaveAttribute("data-points", "2");
-    await expect.poll(async () => (await volo()).speedCurve?.length ?? 0, { timeout: 15_000 }).toBe(2);
-    expect((await readPlan()).tracks[0]!.items.map((i) => i.id)).toEqual(["volo", "attacco"]);
-
-    // The inspector offers "Lisci": the next piece continues the same take.
-    await page.getByTestId("speed-mode-curve").click();
-    await expect(page.getByTestId("speed-smooth")).toBeEnabled();
-    await page.waitForTimeout(400);
-    } finally {
-      await keepVideo(context, page, "curva.webm", gestureAt);
-    }
-  });
-
-  test("la timeline finisce col piano: si allunga solo trascinando oltre, il buco è nero", async () => {
-    test.setTimeout(120_000);
-    const { context, page } = await recorded();
-    let gestureAt = 0;
-    try {
-      await openProject(page);
       // Zoom in: the plan gets wider than the window, so there is something to scroll.
       // +/− step 1.25× each: four presses ≈ 2.4×. That is the set-up: the video starts after
       // it, once the wider filmstrips are in.
@@ -351,17 +293,22 @@ test.describe.serial("curva di velocità sulla timeline", () => {
       expect(back.tail).toBeLessThanOrEqual(END_MARGIN + 2);
       await page.waitForTimeout(600);
     } finally {
-      await keepVideo(context, page, "fine-timeline.webm", gestureAt);
+      const stoppedAt = Date.now();
+      await app.stop();
+      keepGesture(out, gestureAt, stoppedAt);
     }
   });
+});
 
-  test("zoom continuo attorno al puntatore: pinch a piccoli passi, rotella che scorre, limite al piano intero", async () => {
-    test.setTimeout(120_000);
-    const { context, page } = await recorded();
-    let gestureAt = 0;
+test.describe.serial("zoom della timeline", () => {
+  let app: IsolatedPage;
+  const out = join(MEDIA, "zoom-timeline.webm");
+  test("zoom continuo attorno al puntatore: pinch a piccoli passi, rotella che scorre, limite al piano intero", async ({ browser }) => {
+    test.setTimeout(180_000);
+    app = await openEditor(browser, [API_PORT + 3, WEB_PORT + 3], out);
+    const page = app.page;
+    const gestureAt = Date.now();
     try {
-      await openProject(page);
-      gestureAt = Date.now();
       const tl = page.getByTestId("edit-timeline");
       const box = tl.locator("[data-pps]");
       const pps = async () => Number(await box.getAttribute("data-pps"));
@@ -432,7 +379,9 @@ test.describe.serial("curva di velocità sulla timeline", () => {
       expect(Math.abs((await head()) - h0), "+ zooma attorno alla testina").toBeLessThanOrEqual(2);
       await page.waitForTimeout(500);
     } finally {
-      await keepVideo(context, page, "zoom-timeline.webm", gestureAt);
+      const stoppedAt = Date.now();
+      await app.stop();
+      keepGesture(out, gestureAt, stoppedAt);
     }
   });
 });

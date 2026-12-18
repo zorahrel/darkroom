@@ -2,10 +2,11 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import { pq } from "../api/http";
-import type { Model3dOptics, Model3dViewerData, ScanFrame } from "../api/types";
+import type { Model3dGridFrame, Model3dOptics, Model3dViewerData, ScanFrame } from "../api/types";
 
 // three and the splat library only load on this page.
 const SplatViewer = lazy(() => import("../components/model3d/SplatViewer"));
+const ImageGridViewer = lazy(() => import("../components/model3d/ImageGridViewer"));
 
 /** Frame that stands for "frontal view" when a model has no other reference. */
 const FRONTAL_RE = /frontale/;
@@ -32,15 +33,16 @@ export default function Model3dPage() {
   const [params, setParams] = useSearchParams();
   const [data, setData] = useState<Model3dViewerData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const modelName = params.get("model") ?? data?.models[0]?.name ?? "";
+  const modelName = params.get("model") ?? data?.models.find((m) => m.kind === "splat")?.name ?? "";
   const frameFile = params.get("frame");
   const scan = data?.scans.find((s) => s.name === params.get("scan")) ?? data?.scans[0] ?? null;
-  const model = data?.models.find((m) => m.name === modelName) ?? data?.models[0] ?? null;
+  const model = data?.models.find((m) => m.name === modelName) ?? null;
   const frame = scan?.frames.find((f) => f.file === frameFile) ?? null;
   const frontalFrame = scan?.frames.find((f) => FRONTAL_RE.test(f.file)) ?? scan?.frames[0] ?? null;
 
   const [frontal, setFrontal] = useState<Model3dOptics | null>(null);
   const [photoPose, setPhotoPose] = useState<{ key: string; optics: Model3dOptics | null; error?: string } | null>(null);
+  const [gridFrame, setGridFrame] = useState<{ key: string; data: Model3dGridFrame } | null>(null);
   const [ready, setReady] = useState(false);
   const [fail, setFail] = useState<string | null>(null);
   const [layout, setLayout] = useState<Layout | null>(null);
@@ -68,18 +70,18 @@ export default function Model3dPage() {
 
   // Frontal pose of the current model: the default view and what double click returns to.
   useEffect(() => {
-    if (!model || !scan || !frontalFrame || !model.poseable) return setFrontal(null);
+    if (!model || model.kind !== "splat" || !scan || !frontalFrame || !model.poseable) return setFrontal(null);
     let alive = true;
     api.model3dFramePose(model.name, scan.name, frontalFrame.file).then(
       (r) => alive && setFrontal(r.optics),
       () => alive && setFrontal(null),
     );
     return () => void (alive = false);
-  }, [model?.name, scan?.name, frontalFrame?.file]);
+  }, [model?.name, model?.kind, scan?.name, frontalFrame?.file]);
 
   const poseKeyWanted = frame && model && scan ? `${model.name}|${scan.name}|${frame.file}` : null;
   useEffect(() => {
-    if (!poseKeyWanted || !model || !scan || !frame) return setPhotoPose(null);
+    if (!poseKeyWanted || !model || model.kind !== "splat" || !scan || !frame) return setPhotoPose(null);
     let alive = true;
     setPhotoPose({ key: poseKeyWanted, optics: null, error: "calcolo" });
     api.model3dFramePose(model.name, scan.name, frame.file).then(
@@ -89,10 +91,24 @@ export default function Model3dPage() {
     return () => void (alive = false);
   }, [poseKeyWanted]);
 
-  useEffect(() => setReady(false), [model?.splatUrl, model?.meshUrl]);
+  useEffect(() => {
+    if (!poseKeyWanted || !model || model.kind !== "image-grid" || !scan || !frame) return setGridFrame(null);
+    let alive = true;
+    setGridFrame({ key: poseKeyWanted, data: {} });
+    api.model3dGridFrame(model.name, scan.name, frame.file).then(
+      (data) => alive && setGridFrame({ key: poseKeyWanted, data }),
+      (e: Error) => alive && setGridFrame({ key: poseKeyWanted, data: { error: e.message } }),
+    );
+    return () => void (alive = false);
+  }, [poseKeyWanted]);
+
+  useEffect(() => setReady(false), [model?.kind, model?.splatUrl, model?.meshUrl]);
 
   const center = useMemo(() => model?.center ?? [0, 0, 0], [model?.name]);
-  const photoOptics = photoPose?.key === poseKeyWanted ? photoPose.optics : null;
+  const headCenter = useMemo(() => (model?.kind === "splat" ? model.headCenter ?? null : null), [model?.name]);
+  const photoOptics = model?.kind === "splat" && photoPose?.key === poseKeyWanted ? photoPose.optics : null;
+  const gridFrameData = model?.kind === "image-grid" && gridFrame?.key === poseKeyWanted ? gridFrame.data : null;
+  const comparing = !!frame && (model?.kind === "image-grid" ? !!gridFrameData?.photoPose : !!photoOptics);
   const optics = photoOptics ?? frontal ?? fallbackOptics(center);
   const poseKey = `${photoOptics ? poseKeyWanted : "frontal"}|${optics.R.join(",")}|${resetTick}|${photoOptics ? "" : viewParam ?? ""}`;
 
@@ -140,9 +156,10 @@ export default function Model3dPage() {
     return () => ro.disconnect();
   }, [data]);
   const effLayout: Layout = layout ?? (stage.w >= 640 ? "side" : "overlay");
-  const aspect = photoOptics ? photoOptics.w / photoOptics.h : stage.w / Math.max(1, stage.h);
+  const fmt = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v)}°`;
+  const aspect = photoOptics ? photoOptics.w / photoOptics.h : (gridFrameData?.photo?.w && gridFrameData.photo.h ? gridFrameData.photo.w / gridFrameData.photo.h : stage.w / Math.max(1, stage.h));
   const gap = 8;
-  const box = photoOptics
+  const box = comparing
     ? effLayout === "side"
       ? fit((stage.w - gap) / 2, stage.h, aspect)
       : fit(stage.w, stage.h, aspect)
@@ -150,15 +167,17 @@ export default function Model3dPage() {
 
   if (loadError) return <Shell pid={pid}><p className="p-6 text-sm text-red-300">Non riesco a leggere i modelli: {loadError}</p></Shell>;
   if (!data) return <Shell pid={pid}><p className="p-6 text-sm text-neutral-400">Carico i modelli…</p></Shell>;
-  if (!model) return <Shell pid={pid}><p className="p-6 text-sm text-neutral-400">Nessun modello 3D in questo progetto: si crea con «bun run lab head3d».</p></Shell>;
+  if (!model) return <Shell pid={pid}><div className="flex items-center gap-2 border-b border-neutral-800 px-3 py-2 text-xs"><span className="text-neutral-400">Modello</span><select data-testid="model3d-select" value="" onChange={(e) => update({ model: e.target.value })} className="h-8 max-w-[14rem] rounded border border-neutral-600 bg-neutral-900 px-2 text-neutral-100"><option value="">Scegli un modello</option>{data.models.map((m) => <option key={m.name} value={m.name}>{m.name} · {m.kind === "splat" ? "splat" : "giro di immagini"}</option>)}</select><p className="text-neutral-400">Nessun modello predefinito. Scegline uno.</p></div></Shell>;
 
-  const photoImg = frame && photoOptics && (
+  const photoImg = frame && comparing && (
     <img src={pq(frame.url)} alt={frame.file} draggable={false} className="pointer-events-none absolute inset-0 h-full w-full select-none object-fill" />
   );
   const status = fail
     ? `Il modello non si carica: ${fail}`
     : !ready
       ? "Carico il modello…"
+      : frame && model.kind === "image-grid"
+        ? gridFrameData?.error ?? (gridFrameData?.photoPose && gridFrameData.viewPose ? `Posa foto ${fmt(gridFrameData.photoPose.yaw)}, ${fmt(gridFrameData.photoPose.pitch)} · vista ${fmt(gridFrameData.viewPose.yaw)}, ${fmt(gridFrameData.viewPose.pitch)}` : "Calcolo la posa della foto…")
       : frame
         ? photoPose?.error === "calcolo"
           ? "Calcolo la posa della foto…"
@@ -166,7 +185,6 @@ export default function Model3dPage() {
             ? `Posa della foto: focale ${photoOptics.f35.toFixed(1).replace(".", ",")} mm, scarto ${photoOptics.rms_px.toFixed(1).replace(".", ",")} px${photoOptics.ok ? "" : ` (${photoOptics.reason})`}`
             : `Posa non stimata: ${photoPose?.error ?? ""}`
         : "Vista frontale · trascina per girare, rotella o pizzico per lo zoom, doppio clic per tornare di fronte";
-  const fmt = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v)}°`;
   const where = angles ? `imbardata ${fmt(angles.yaw)}, beccheggio ${fmt(angles.pitch)}` : "";
   const cov = model.coverage;
   const covText = cov ? ` · le foto coprono imbardata ${fmt(cov.yaw[0])}…${fmt(cov.yaw[1])}, beccheggio ${fmt(cov.pitch[0])}…${fmt(cov.pitch[1])}` : "";
@@ -184,9 +202,9 @@ export default function Model3dPage() {
           >
             {data.models.map((m, i) => (
               <option key={m.name} value={m.name}>
-                {m.name}
+                {m.name}{m.kind === "image-grid" ? " · giro di immagini" : ""}
                 {m.meshUrl ? " · superficie" : ""}
-                {i === 0 ? " (predefinito)" : ""}
+                {m.kind === "splat" && i === data.models.findIndex((entry) => entry.kind === "splat") ? " (predefinito)" : ""}
               </option>
             ))}
           </select>
@@ -194,7 +212,7 @@ export default function Model3dPage() {
         <button type="button" onClick={goFrontal} title="Tasto F o doppio clic" className="h-8 rounded border border-neutral-600 px-3 text-neutral-100 hover:border-neutral-300">
           Vista frontale
         </button>
-        {photoOptics && (
+        {comparing && (
           <div className="flex items-center gap-2">
             <div className="flex overflow-hidden rounded border border-neutral-600">
               {(["side", "overlay"] as const).map((l) => (
@@ -225,11 +243,12 @@ export default function Model3dPage() {
           <div className="relative overflow-hidden bg-neutral-900" style={{ width: box.w, height: box.h }}>
             {box.w > 0 && (
               <Suspense fallback={null}>
-                <SplatViewer
+                {model.kind === "splat" ? <SplatViewer
                   key={model.meshUrl ?? model.splatUrl}
                   splatUrl={pq(model.splatUrl)}
                   meshUrl={model.meshUrl ? pq(model.meshUrl) : null}
                   center={center}
+                  headCenter={headCenter}
                   optics={optics}
                   poseKey={poseKey}
                   coverage={model.coverage}
@@ -239,16 +258,27 @@ export default function Model3dPage() {
                   onDoubleTap={goFrontal}
                   onAngles={setAngles}
                   onLimit={onLimit}
-                />
+                /> : <ImageGridViewer
+                  coverage={model.coverage}
+                  onLimit={onLimit}
+                  key={model.name}
+                  model={model}
+                  view={view}
+                  forcedView={gridFrameData?.gridView ?? null}
+                  overlay={effLayout === "overlay" && gridFrameData?.transform && gridFrameData.image && gridFrameData.photo && frame ? { photoUrl: frame.url, transform: gridFrameData.transform, image: gridFrameData.image, photo: gridFrameData.photo, opacity } : null}
+                  onReady={() => setReady(true)}
+                  onAngles={setAngles}
+                  onDoubleTap={goFrontal}
+                />}
               </Suspense>
             )}
-            {effLayout === "overlay" && photoImg && <div className="pointer-events-none absolute inset-0" style={{ opacity: opacity / 100 }}>{photoImg}</div>}
+            {model.kind === "splat" && effLayout === "overlay" && photoImg && <div className="pointer-events-none absolute inset-0" style={{ opacity: opacity / 100 }}>{photoImg}</div>}
             {limitShown && (
               <p data-testid="model3d-limit" role="status" className="pointer-events-none absolute inset-x-0 bottom-3 mx-auto w-fit max-w-[90%] rounded bg-amber-500/90 px-3 py-1.5 text-center text-xs font-medium text-neutral-950">
-                Oltre qui le tue foto non arrivano: il modello inventa
+                {model.kind === "image-grid" ? "Qui finiscono le tue foto" : "Oltre qui le tue foto non arrivano: il modello inventa"}
               </p>
             )}
-            {photoOptics && <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-neutral-200">{effLayout === "overlay" ? "modello + foto" : "modello"}</span>}
+            {comparing && <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-neutral-200">{effLayout === "overlay" ? "modello + foto" : "modello"}</span>}
           </div>
           {effLayout === "side" && photoImg && (
             <div className="relative overflow-hidden bg-neutral-900" style={{ width: box.w, height: box.h }}>

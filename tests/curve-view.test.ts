@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
-  clampCurveSpeed, curvePath, gridLabels, dragCurvePoint, presetOf, speedLabel, speedTag, speedToY, yToSpeed, type CurveDrag,
+  clampCurveSpeed, curvePath, gridLabels, presetOf, speedLabel, speedTag, speedToY, yToSpeed,
 } from "../client/src/pages/edit/curveView.ts";
-import { applySpeedPreset, findItem, itemFrames, moveCurvePoint, type EditPlan } from "../shared/editPlan.ts";
+import { applySpeedPreset, findItem, moveCurvePoint, type EditPlan } from "../shared/editPlan.ts";
 
 const plan = (): EditPlan => ({
   version: 1, revision: 0, fps: 24, width: 1080, height: 1920,
@@ -53,44 +53,6 @@ describe("curve geometry", () => {
     expect(speedLabel(10)).toBe("10");
     expect(speedLabel(1.25)).toBe("1,3");
     expect(speedLabel(0.1)).toBe("0,1");
-  });
-});
-
-describe("dragging a point", () => {
-  const drag = (p: EditPlan, index: number): CurveDrag => {
-    const it = findItem(p, "a")!;
-    const pts = it.speedCurve ?? [{ t: 0, speed: it.speed }, { t: 1, speed: it.speed }];
-    return { base: p, itemId: "a", index, t0: pts[index]!.t, speed0: pts[index]!.speed, width: 200, band };
-  };
-  test("the first drag on a constant piece creates the curve; up is faster", () => {
-    const p = plan();
-    const next = dragCurvePoint(drag(p, 0), 0, -band.height / 4); // half a decade up
-    const it = findItem(next, "a")!;
-    expect(it.speedCurve).toBeTruthy();
-    expect(it.speedCurve![0]!.speed).toBeCloseTo(10 ** 0.5, 3);
-    // The source window is kept: faster means a shorter piece, and b slides back.
-    expect(itemFrames(it, 24)).toBeLessThan(48);
-    expect(findItem(next, "b")!.start).toBeLessThan(2);
-  });
-  test("an end point only moves vertically; an inner one also in time", () => {
-    const p = moveCurvePoint(applySpeedPreset(plan(), "a", "custom"), "a", 2, { speed: 1 });
-    const end = findItem(dragCurvePoint(drag(p, 0), 80, 0), "a")!.speedCurve!;
-    expect(end[0]!.t).toBe(0);
-    const inner = findItem(dragCurvePoint(drag(p, 2), 40, 0), "a")!.speedCurve!;
-    expect(inner[2]!.t).toBeCloseTo(0.7, 3);
-  });
-  test("near 1x it sticks to 1x, Shift is five times finer", () => {
-    const p = plan();
-    expect(findItem(dragCurvePoint(drag(p, 0), 0, -1), "a")!.speedCurve![0]!.speed).toBe(1);
-    const coarse = findItem(dragCurvePoint(drag(p, 0), 0, -10), "a")!.speedCurve![0]!.speed;
-    const fine = findItem(dragCurvePoint(drag(p, 0), 0, -10, true), "a")!.speedCurve![0]!.speed;
-    expect(Math.log10(coarse)).toBeCloseTo(5 * Math.log10(fine), 2);
-  });
-  test("every move starts from the plan of the gesture start: nothing accumulates", () => {
-    const g = drag(plan(), 0);
-    const once = dragCurvePoint(g, 0, -12);
-    dragCurvePoint(g, 0, -30);
-    expect(dragCurvePoint(g, 0, -12)).toEqual(once);
   });
 });
 

@@ -31,6 +31,14 @@ export function pivotForView(target: ViewAngles, cameraPos: THREE.Vector3, cente
   return noRoll(cam).multiply(noRoll(target).invert());
 }
 
+/** Clamps a drag to the coverage (no wrap): the grid stops at the edge like the splat does. */
+export function clampToCoverage(a: ViewAngles, c: Model3dCoverage | null): { angles: ViewAngles; blocked: boolean } {
+  if (!c) return { angles: a, blocked: false };
+  const yaw = Math.max(c.yaw[0], Math.min(c.yaw[1], a.yaw));
+  const pitch = Math.max(c.pitch[0], Math.min(c.pitch[1], a.pitch));
+  return { angles: { yaw, pitch }, blocked: yaw !== a.yaw || pitch !== a.pitch };
+}
+
 /** How far outside the coverage a view is, in degrees (0 inside). */
 export function outside(a: ViewAngles, c: Model3dCoverage): number {
   const over = (v: number, [lo, hi]: [number, number]) => Math.max(0, lo - v, v - hi);

@@ -6,6 +6,7 @@ import type {
   Annotation,
   AnnotationTarget,
   Model3dInfo,
+  Model3dGridFrame,
   Model3dOptics,
   Model3dViewerData,
   VideoShot,
@@ -600,6 +601,10 @@ export const api = {
   model3dFramePose: (model: string, scan: string, frame: string) =>
     jsonFetch<{ optics: Model3dOptics | null; error?: string }>(
       `/api/model3d/frame-pose?model=${encodeURIComponent(model)}&scan=${encodeURIComponent(scan)}&frame=${encodeURIComponent(frame)}`,
+    ),
+  model3dGridFrame: (model: string, scan: string, frame: string) =>
+    jsonFetch<Model3dGridFrame>(
+      `/api/model3d/grid-frame?model=${encodeURIComponent(model)}&scan=${encodeURIComponent(scan)}&frame=${encodeURIComponent(frame)}`,
     ),
   saveAnnotation: (t: AnnotationTarget, png: string, note: string) =>
     jsonFetch<{ annotation: Annotation }>("/api/annotations", {

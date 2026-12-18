@@ -1,6 +1,7 @@
 /** The montage editor's calls to `server/routes/edit.ts`. */
 import { jsonFetch, pq } from "../../api/http";
 import type { EditPlan, SourceInfo, SourceRef } from "../../../../shared/editPlan";
+import type { DroppedStep, HistoryStep } from "../../../../shared/editHistory";
 
 export type LibraryClip = {
   id: number; photo_id: string; model: string | null; width: number | null; height: number | null;
@@ -34,10 +35,29 @@ export type Beats = {
   waveform: { rate: number; peaks: number[]; offset: number };
 };
 
+/** The server's history (`server/editHistory.ts`): the line with plans, dropped steps without. */
+export type HistoryMeta = { duration: number; pieces: number };
+export type HistoryView = {
+  head: string | null;
+  steps: (HistoryStep<EditPlan> & HistoryMeta)[];
+  dropped: (Omit<DroppedStep<EditPlan>, "plan"> & HistoryMeta)[];
+};
+/** What a save carries besides the plan: the step on screen and the steps made since. */
+export type SaveHistory = {
+  head: string;
+  steps: { id: string; label: string; at: number; base: string | null; plan: EditPlan }[];
+};
+
 export const editApi = {
   get: () => jsonFetch<EditState>("/api/edit", { cache: "no-store" }),
-  save: (plan: EditPlan) =>
-    jsonFetch<{ ok: true; plan: EditPlan; duration: number }>("/api/edit", { method: "PUT", body: JSON.stringify(plan) }),
+  save: (plan: EditPlan, history: SaveHistory, client: string) =>
+    jsonFetch<{ ok: true; plan: EditPlan; duration: number; head: string }>("/api/edit", {
+      method: "PUT", body: JSON.stringify({ plan, history, client }),
+    }),
+  revision: () => jsonFetch<{ revision: number; head: string | null }>("/api/edit/revision", { cache: "no-store" }),
+  history: () => jsonFetch<HistoryView>("/api/edit/history", { cache: "no-store" }),
+  step: (id: string) =>
+    jsonFetch<HistoryStep<EditPlan> & { dropped: boolean }>(`/api/edit/history/${encodeURIComponent(id)}`, { cache: "no-store" }),
   beats: () => jsonFetch<Beats>("/api/edit/beats", { cache: "no-store" }),
   render: () => jsonFetch<{ ok: true; job: RenderJob }>("/api/edit/render", { method: "POST" }),
   renderStatus: () => jsonFetch<{ current: RenderJob | null; jobs: RenderJob[] }>("/api/edit/render", { cache: "no-store" }),

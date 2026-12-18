@@ -6,8 +6,9 @@
  */
 import { describe, expect, test } from "bun:test";
 import { buildRenderArgs } from "../server/edit";
+import { moveEffect } from "../shared/editEffects";
 import {
-  coverSize, frameAtSource, frameState, sourceAtFrame, sourceFrameIndex, videoSegments, zoomedSize,
+  coverSize, frameAtSource, frameState, sourceAtFrame, sourceFrameIndex, validatePlan, videoSegments, zoomedSize,
   type EditPlan, type FrameLayer,
 } from "../shared/editPlan";
 
@@ -166,5 +167,42 @@ describe("frameState = grafo ffmpeg del render", () => {
       const j0 = seeks[input]! > 0 ? Math.round(seeks[input]! * 24 + 0.5) : 0;
       for (let k = 0; k < len; k++) expect(j0 + M * k).toBe(sourceFrameIndex(item, k, fps, 24));
     }
+  });
+});
+
+describe("colpo spostato dall'editor: anteprima e render sullo stesso fotogramma", () => {
+  // A curved piece (slow, then fast) with the drago's hit, moved by the editor operation.
+  const curved: EditPlan = {
+    version: 1, fps, width: 1080, height: 1920, markers: [], beats: null, music: null,
+    tracks: [{ id: "v1", kind: "video", items: [
+      { id: "volo", source: 1, in: 0, out: 2, start: 0, speed: 1, effects: {} },
+      { id: "attacco", source: 1, in: 6, out: 12, start: 2, speed: 1,
+        speedCurve: [{ t: 0, speed: 0.5 }, { t: 0.6, speed: 0.5 }, { t: 1, speed: 2 }],
+        effects: { hits: [{ src: 9.42, flash: 0.25, punch: { scale: 1.15, duration: 0.3 } }] } },
+    ] }],
+  };
+  const valid = validatePlan(curved);
+  if (!valid.ok) throw new Error(valid.errors.join("; "));
+  const target = 31; // local frame of "attacco"
+  const moved = moveEffect(valid.plan, { itemId: "attacco", kind: "hit", index: 0 }, target).plan;
+  const g = buildRenderArgs(moved, resolved, "/out.mp4").args;
+  const chains = g[g.indexOf("-filter_complex") + 1]!.split(";");
+  const start = 48; // "volo" lasts 2 s
+
+  test("il render taglia il flash e parte lo zoom esattamente sul fotogramma nuovo", () => {
+    // The flash: the piece is cut at the hit frame and the stretch from there fades from white.
+    expect(chains.some((l) => l.startsWith("[f1_1]trim=start_frame=" + target + ",") && l.includes("color=white"))).toBe(true);
+    // The zoom: frame-based expression that switches on at n >= target.
+    expect(chains.find((l) => l.startsWith("[1:v]") && l.includes("split="))!).toContain(`gte(n,${target})`);
+  });
+
+  test("frameState: flash pieno e zoom 1,15 sul fotogramma, niente un fotogramma prima", () => {
+    const at = (f: number) => frameState(moved, (f + 0.5) / fps).base!;
+    expect(at(start + target).flash).toBe(1);
+    expect(at(start + target).zoom).toBeCloseTo(1.15, 9);
+    expect(at(start + target - 1).flash).toBe(0);
+    expect(at(start + target - 1).zoom).toBe(1);
+    // Half way through the flash (0.25 s = 6 frames) the preview and the ffmpeg fade agree.
+    expect(at(start + target + 3).flash).toBeCloseTo(0.5, 9);
   });
 });
