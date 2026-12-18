@@ -5,7 +5,7 @@ import "./timeline.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   canPlace, curveOf, findItem, frameAtSource, itemEndFrame, itemFrames, itemStartFrame, meanSpeed, move,
-  planDuration, slipItem, sourceAtFrame, sourceKey, toFrame, trimEnd, trimStart,
+  planDuration, slipItem, sourceKey, toFrame, trimEnd, trimStart,
   type EditItem, type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
 import type { SpeedPoint } from "../../../../shared/speedCurve";
@@ -15,13 +15,12 @@ import {
 import { CURVE_GRID, curvePath, gridLabels, speedLabel, speedTag, speedToY, type Band } from "./curveView";
 import type { CurveEditing } from "./curve/useCurveEditing";
 import type { Beats } from "./api";
-import { mediaUrl } from "./api";
 import {
   DRAG_TYPE, START_LEFT, clientXToTime, maxScrollLeft, rulerLabel, rulerStep, snapEdge, snapMove,
   timeToPx, timelineContentWidth, videoGaps,
   type DragPayload,
 } from "./logic";
-import { useFrame } from "./useFrames";
+import Filmstrip from "./Filmstrip";
 import EffectMarks, { videoLanes } from "./effects/EffectMarks";
 import type { EffectRef } from "../../../../shared/editEffects";
 
@@ -583,13 +582,6 @@ export default function EditTimeline(p: Props) {
 
 // ---- blocks -------------------------------------------------------------------------
 
-function Thumb({ url, t, w }: { url: string; t: number; w: number }) {
-  const src = useFrame(url, t);
-  return src
-    ? <img src={src} alt="" draggable={false} className="h-full object-cover shrink-0" style={{ width: w }} />
-    : <div className="h-full shrink-0 bg-neutral-900 border-r border-neutral-800/60" style={{ width: w }} />;
-}
-
 function PieceBlock({ item, fps, pps, kind, selected, curve, overlap, slipDt, alt, known, onPointerDown }: {
   item: EditItem; fps: number; pps: number; kind: "video" | "audio"; selected: boolean; curve: CurveProps | null;
   overlap: boolean; slipDt: number; alt: boolean; known: boolean; onPointerDown: (e: React.PointerEvent) => void;
@@ -599,9 +591,7 @@ function PieceBlock({ item, fps, pps, kind, selected, curve, overlap, slipDt, al
   const h = ROW_H[kind]! - 4;
   // Effects are drawn where they act, by effects/EffectMarks: only the speed is tagged here.
   const tags = [speedTag(item)].filter(Boolean);
-  const url = kind === "video" && known ? mediaUrl(item.source) : null;
-  const tw = Math.max(18, Math.round(h * 0.5625));
-  const n = url ? Math.min(400, Math.max(1, Math.ceil(w / tw))) : 0;
+  const strip = kind === "video" && known;
   const inS = item.in + slipDt;
   const border = overlap ? "border-rose-400" : selected ? "border-[#e8974a]" : "border-neutral-700/80";
   return (
@@ -611,14 +601,7 @@ function PieceBlock({ item, fps, pps, kind, selected, curve, overlap, slipDt, al
                      ${alt ? "cursor-ew-resize" : "cursor-grab"}
                      ${kind === "video" ? "bg-[#3f6076]" : "bg-emerald-900/70"} ${overlap ? "bg-rose-900/80" : ""}`}
          style={selected ? { boxShadow: "inset 0 0 0 1px #e8974a" } : undefined}>
-      {url && (
-        <div className={`absolute inset-0 flex ${overlap ? "opacity-40" : "opacity-90"}`}>
-          {Array.from({ length: n }, (_, i) => {
-            const tl = Math.min(frames / fps, ((i + 0.5) * tw) / pps);
-            return <Thumb key={i} url={url} t={sourceAtFrame(item, tl * fps, fps) + slipDt} w={tw} />;
-          })}
-        </div>
-      )}
+      {strip && <Filmstrip item={item} fps={fps} pps={pps} slipDt={slipDt} w={w} h={h} dim={overlap} />}
       <div className="absolute inset-x-0 top-0 flex items-center gap-1 px-1 py-[1px] bg-gradient-to-b from-black/80 to-transparent
                       text-[10px] leading-[13px] text-neutral-100 whitespace-nowrap">
         <span className="truncate font-medium">{item.label ?? item.id}</span>

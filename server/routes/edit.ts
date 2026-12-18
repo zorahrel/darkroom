@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
-import { extname } from "node:path";
+import { existsSync } from "node:fs";
+import { extname, join } from "node:path";
 import { EditError, planDuration } from "../../shared/editPlan.ts";
 import {
   emptyPlan, enqueueRender, library, loadPlan, musicBeats, planSources, renderJobs, resolveSource, savePlan,
@@ -8,7 +9,8 @@ import {
   headId, readHistory, readStep, recordAgentSave, recordEditorSave, restoreStep, syncFromDisk, RestoreError,
   type ClientStep,
 } from "../editHistory.ts";
-import { listProjects, currentProjectId } from "../project.ts";
+import { listProjects, currentProjectId, dataDir } from "../project.ts";
+import { filmstrip, filmstripImage } from "../filmstrip.ts";
 import { serveClipFile } from "./clips.ts";
 
 /**
@@ -153,4 +155,29 @@ editRoutes.get("/api/edit/media", (c) => {
   const path = resolveSource(ref);
   if (!path) return c.json({ error: "sorgente non trovata nel progetto" }, 404);
   return serveClipFile(path, c.req.raw, MIME[extname(path).toLowerCase()] ?? "application/octet-stream");
+});
+
+const filmstripDir = () => join(dataDir(), "cache", "filmstrip");
+
+/** The timeline's thumbnails of a video source: layout of its sprite (made on first call). */
+editRoutes.get("/api/edit/filmstrip", async (c) => {
+  const raw = c.req.query("source") ?? "";
+  const path = raw === "" ? null : resolveSource(/^\d+$/.test(raw) ? Number(raw) : raw);
+  if (!path) return c.json({ error: "sorgente non trovata nel progetto" }, 404);
+  try {
+    return c.json(await filmstrip(path, filmstripDir()));
+  } catch (e) {
+    return fail(c, e);
+  }
+});
+
+/** The sprite itself, by the key the layout named: the key changes with the file, so it never goes stale. */
+editRoutes.get("/api/edit/filmstrip/image", (c) => {
+  const key = c.req.query("key") ?? "";
+  if (!/^[0-9a-f]{16}$/.test(key)) return c.json({ error: "chiave non valida" }, 400);
+  const file = filmstripImage(filmstripDir(), key);
+  if (!existsSync(file)) return c.json({ error: "anteprima non pronta" }, 404);
+  return new Response(Bun.file(file), {
+    headers: { "content-type": "image/jpeg", "cache-control": "public, max-age=31536000, immutable" },
+  });
 });
