@@ -11,7 +11,9 @@
  *
  * The 1440×900 run leaves its video and a before/after pair in ~/.topics/media/drago-editor.
  */
-import { mkdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Browser, type Page } from "playwright/test";
 import { BASE, MEDIA } from "./drago";
@@ -40,13 +42,20 @@ const SHOW_POINTER = () => {
   });
 };
 
-type Opened = { page: Page; writes: () => number; close: (videoTo?: string) => Promise<void> };
+type Opened = {
+  page: Page;
+  writes: () => number;
+  /** Seconds since the recording started: where the gesture begins in the video. */
+  clock: () => number;
+  close: (videoTo?: string, from?: number) => Promise<void>;
+};
 
 async function open(browser: Browser, viewport: { width: number; height: number }, opts: { horizontal?: boolean; record?: boolean } = {}): Promise<Opened> {
   const context = await browser.newContext({
     baseURL: BASE, viewport,
-    ...(opts.record ? { recordVideo: { dir: "/tmp/darkroom-editor-e2e/resize-video", size: viewport } } : {}),
+    ...(opts.record ? { recordVideo: { dir: join(mkdtempSync(join(tmpdir(), "editor-resize-")), "video"), size: viewport } } : {}),
   });
+  const started = Date.now();
   await context.addInitScript(SHOW_POINTER);
   let writes = 0;
   await context.route((u) => u.pathname === "/api/edit", async (route) => {
@@ -73,11 +82,25 @@ async function open(browser: Browser, viewport: { width: number; height: number 
   await ready(page);
   return {
     page, writes: () => writes,
-    close: async (videoTo) => {
+    clock: () => (Date.now() - started) / 1000,
+    close: async (videoTo, from = 0) => {
       const video = page.video();
+      // The page goes first: closing only the context left a 0-byte file with the remote browser.
+      await page.close();
       await context.close();
-      // saveAs, not path(): with the browser on another machine the file only exists there.
-      if (video && videoTo) await video.saveAs(videoTo);
+      if (!video || !videoTo) return;
+      const raw = join(mkdtempSync(join(tmpdir(), "editor-resize-raw-")), "raw.webm");
+      // path() exists only with a local browser; with the browser on the PC the file is streamed back.
+      const p = await video.path().catch(() => null);
+      if (p && existsSync(p)) copyFileSync(p, raw);
+      else await video.saveAs(raw);
+      expect(statSync(raw).size, "il video registrato non è vuoto").toBeGreaterThan(10_000);
+      // At most 20 s from just before the gesture: page loads on a busy Mac are not the proof.
+      // Re-encoded, not stream-copied: a copy starts on the previous keyframe and ran to 23 s.
+      const cut = spawnSync("ffmpeg", ["-v", "error", "-y", "-ss", Math.max(0, from).toFixed(2), "-i", raw, "-t", "20",
+        "-c:v", "libvpx-vp9", "-b:v", "2M", "-deadline", "realtime", "-cpu-used", "8", "-an", videoTo]);
+      if (cut.status !== 0) copyFileSync(raw, videoTo);
+      console.log("VIDEO", videoTo, `da ${from.toFixed(1)} s, raw ${statSync(raw).size} B`);
     },
   };
 }
@@ -134,6 +157,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1728, height: 100
     await grip(page, "handle-monitor", "col-resize");
 
     const before = await picture(page);
+    const gesture = o.clock() - 1;
     if (record) {
       mkdirSync(MEDIA, { recursive: true });
       await page.screenshot({ path: join(MEDIA, "player-prima.png") });
@@ -178,7 +202,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1728, height: 100
     close((await page.getByTestId("handle-timeline").boundingBox())!.y, tl0.y);
 
     expect(o.writes(), "ridimensionare non salva il piano").toBe(0);
-    await o.close(record ? join(MEDIA, "maniglia-player.webm") : undefined);
+    await o.close(record ? join(MEDIA, "maniglia-player.webm") : undefined, gesture);
   });
 }
 
