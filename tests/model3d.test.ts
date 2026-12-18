@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import { app } from "../server/app.ts";
 import { db } from "../server/db.ts";
-import { findModel, frameOptics, listModels, listScans, model3dFor, nominalPose, similarity, type FacePoints, type Optics, type Pt } from "../server/model3d.ts";
+import { findModel, frameOptics, imageGridForFrame, listModels, listScans, model3dFor, nominalPose, similarity, type FacePoints, type Optics, type Pt, splatHeadCenter } from "../server/model3d.ts";
 import { currentProjectId, dirs, refsDir } from "../server/project.ts";
 import { importVersion } from "../server/lab.ts";
 
@@ -20,7 +20,9 @@ afterAll(() => {
   rmSync(join(refsDir(), "scan-29990101-0000"), { recursive: true, force: true });
   rmSync(join(refsDir(), "3d-visore-prova.splat"), { force: true });
   rmSync(join(refsDir(), "3d-visore-prova-landmarks.json"), { force: true });
+  rmSync(join(refsDir(), "3d-visore-grid"), { recursive: true, force: true });
   rmSync(join(dirs().DATA_DIR, "model3d", "_frames", "visore-prova"), { recursive: true, force: true });
+  rmSync(join(dirs().DATA_DIR, "model3d", "_grid", "visore-grid"), { recursive: true, force: true });
 });
 
 describe("similarity", () => {
@@ -131,6 +133,43 @@ describe("visore 3D a schermo intero", () => {
     writeFileSync(join(refsDir(), "3d-visore-prova-landmarks.json"), JSON.stringify({ points: [], center: [0.1, 0.2, 0.3] }));
   };
 
+  const setupGrid = () => {
+    setup();
+    const root = join(refsDir(), "3d-visore-grid");
+    mkdirSync(join(root, "views"), { recursive: true });
+    mkdirSync(join(root, "low"), { recursive: true });
+    const manifest = {
+      type: "image-grid", version: 1, size: 12, low_size: 4,
+      yaw: { min: -3, max: 3, step: 3, wrap: true }, pitch: { min: 0, max: 0, step: 5 },
+      views: "views/y{yaw}_p{pitch}.webp", low: "low/y{yaw}_p{pitch}.webp", frontal: "views/y0_p0.webp",
+      invented_beyond: 60, label_invented: "inventato da test",
+      measured: { "y-3_p0.webp": [-20, 0, "pose"], "y3_p0.webp": [-4.8, 1.5, "pose"] },
+    };
+    writeFileSync(join(root, "grid.json"), JSON.stringify(manifest));
+    writeFileSync(join(root, "poses.json"), JSON.stringify({ frames: { "01-frontale.jpg": [-4.9, 1.6] } }));
+    for (const yaw of [-3, 0, 3]) {
+      writeFileSync(join(root, "views", `y${yaw}_p0.webp`), `view ${yaw}`);
+      writeFileSync(join(root, "low", `y${yaw}_p0.webp`), `low ${yaw}`);
+    }
+  };
+
+  test("il centro della testa e' la mediana delle posizioni dello .splat, non il centro dei punti del viso", () => {
+    // 32 byte per gaussiana, posizione = 3 float32 in testa: tre splat sulla faccia (z=0) e cinque dietro (z=0.15)
+    const pos = [[0, 0, 0], [0.01, 0, 0], [-0.01, 0, 0], [0, 0, 0.15], [0, 0.02, 0.15], [0, -0.02, 0.15], [0.05, 0, 0.15], [-0.05, 0, 0.15]];
+    const buf = Buffer.alloc(32 * pos.length);
+    pos.forEach((p, i) => p.forEach((v, k) => buf.writeFloatLE(v, i * 32 + k * 4)));
+    const file = join(refsDir(), "3d-visore-centro.splat");
+    writeFileSync(file, buf);
+    try {
+      const c = splatHeadCenter(file)!;
+      expect(c[2]).toBeCloseTo(0.15, 6);
+      expect(c[0]).toBeCloseTo(0, 6);
+      expect(splatHeadCenter(join(refsDir(), "non-esiste.splat"))).toBeNull();
+    } finally {
+      rmSync(file, { force: true });
+    }
+  });
+
   test("la posa nominale si legge dal nome del fotogramma", () => {
     expect(nominalPose("09-girato-sx-45-su-12.jpg")).toEqual({ yaw: 45, pitch: 12 });
     expect(nominalPose("17-girato-dx-45-giu-12.jpg")).toEqual({ yaw: -45, pitch: -12 });
@@ -149,6 +188,20 @@ describe("visore 3D a schermo intero", () => {
     expect((await app.request(`/api/model3d/frame/${SCAN}/..%2F..%2Fx`)).status).toBe(404);
     const v = await (await app.request("/api/model3d/viewer")).json();
     expect(v.models.some((x: { name: string }) => x.name === "visore-prova")).toBe(true);
+  });
+
+  test("elenca le griglie senza renderle predefinite, serve solo i loro asset e allinea la posa misurata", async () => {
+    setupGrid();
+    const models = listModels();
+    expect(models[0]).toMatchObject({ name: "visore-prova", kind: "splat" });
+    const grid = models.find((m) => m.name === "visore-grid");
+    expect(grid).toMatchObject({ kind: "image-grid", yaw: { min: -3, max: 3, step: 3 }, inventedBeyond: 60 });
+    expect(findModel("visore-grid")).toBeNull();
+    expect(await (await app.request("/api/model3d/image/visore-grid/grid.json")).text()).toContain("image-grid");
+    expect((await app.request("/api/model3d/image/visore-grid/%2e%2e%2fgrid.json")).status).toBe(404);
+    const face = (dx: number): FacePoints => ({ w: 12, h: 12, eye_l: [3 + dx, 4], eye_r: [8 + dx, 4], chin: [5 + dx, 9] });
+    const aligned = imageGridForFrame("visore-grid", SCAN, "01-frontale.jpg", (paths) => ({ [paths[0]!]: face(0), [paths[1]!]: face(2) }));
+    expect(aligned).toMatchObject({ gridView: { yaw: 3, pitch: 0 }, viewPose: { yaw: -4.8, pitch: 1.5 }, photoPose: { yaw: -4.9, pitch: 1.6 }, transform: { a: 1, b: 0, tx: 2, ty: 0 } });
   });
 
   test("la posa di una foto si calcola una volta e poi viene dalla cache", () => {

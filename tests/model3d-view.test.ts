@@ -32,4 +32,29 @@ describe("angoli di vista del visore", () => {
     expect(allowed({ yaw: 60, pitch: 0 }, { yaw: 61, pitch: 0 }, cov)).toBe(false);
     expect(allowed({ yaw: 44, pitch: 0 }, { yaw: 99, pitch: 0 }, null)).toBe(true);
   });
+
+  test("ruotando attorno al centro della testa la camera non entra mai nella testa (?view=40 e 180 sul predefinito)", () => {
+    // Misure vere del predefinito 3d-scan-20261208-studio: camera della foto frontale a 0,277 m dal centro dei punti
+    // del viso, testa che arriva fino a 0,28 m dietro quel centro. Testa sintetica: ellissoide attorno al suo centro,
+    // 0,10 m dietro il centro dei punti del viso (stessa distanza misurata fra i due centri).
+    const face = new THREE.Vector3(0, 0, 0);
+    const head = new THREE.Vector3(0, 0, 0.1);
+    const camera = new THREE.Vector3(0, 0, -0.277);
+    const pts: THREE.Vector3[] = [];
+    for (let i = 0; i < 400; i++) {
+      const u = Math.acos(1 - (2 * (i + 0.5)) / 400), v = i * 2.399963;
+      pts.push(new THREE.Vector3(0.08 * Math.sin(u) * Math.cos(v), 0.12 * Math.cos(u), 0.18 * Math.sin(u) * Math.sin(v)).add(head));
+    }
+    const nearest = (pivotAt: THREE.Vector3, yaw: number) => {
+      const q = pivotForView({ yaw, pitch: 0 }, camera, pivotAt);
+      return Math.min(...pts.map((p) => p.clone().sub(pivotAt).applyQuaternion(q).add(pivotAt).distanceTo(camera)));
+    };
+    // il difetto: attorno al centro dei punti del viso la nuca arriva sulla camera
+    expect(nearest(face, 180)).toBeLessThan(0.05);
+    // la correzione: attorno al centro della testa resta sempre davanti, a distanza da ritratto
+    for (const yaw of [0, 40, 90, 180, -90]) expect(nearest(head, yaw)).toBeGreaterThan(0.15);
+    // e la vista chiesta e' quella che la camera vede davvero
+    const q = pivotForView({ yaw: 40, pitch: 0 }, camera, head);
+    expect(modelViewAngles(q, camera, head).yaw).toBeCloseTo(40, 6);
+  });
 });

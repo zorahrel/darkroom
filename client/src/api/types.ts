@@ -836,7 +836,9 @@ export type Model3dOptics = { ok: boolean; reason: string | null; f35: number; f
 /** Gradi coperti dalle foto vere (camera rispetto al centro dei punti del viso): oltre, il modello inventa. */
 export type Model3dCoverage = { yaw: [number, number]; pitch: [number, number] };
 export type Model3dEntry = {
+  headCenter?: number[] | null;
   name: string;
+  kind: "splat" | "image-grid";
   splatUrl: string;
   meshUrl: string | null;
   coverage: Model3dCoverage | null;
@@ -844,9 +846,25 @@ export type Model3dEntry = {
   frontalUrl: string | null;
   poseable: boolean;
   mtime: number;
+  gridUrl?: string;
+  viewsUrl?: string;
+  lowUrl?: string;
+  poses?: Record<string, [number, number] | null>;
+  measured?: Record<string, [number, number, string] | null>;
+  yaw?: { min: number; max: number; step: number; wrap: boolean };
+  pitch?: { min: number; max: number; step: number };
+  size?: number;
+  lowSize?: number;
+  inventedBeyond?: number;
+  labelInvented?: string;
 };
 export type ScanFrame = { file: string; url: string; yaw: number; pitch: number };
 export type Model3dViewerData = { models: Model3dEntry[]; scans: { name: string; frames: ScanFrame[] }[] };
+export type Model3dGridFrame = {
+  url?: string; key?: string; viewPose?: { yaw: number; pitch: number }; gridView?: { yaw: number; pitch: number };
+  viewWasMeasured?: boolean; photoPose?: { yaw: number; pitch: number }; measuredPhoto?: [number, number] | null;
+  transform?: { a: number; b: number; tx: number; ty: number }; image?: { w: number; h: number }; photo?: { w: number; h: number }; error?: string;
+};
 
 /** Il modello 3D posato su una versione (GET /api/model3d). transform: pixel del render -> pixel della versione. */
 export type Model3dInfo =
