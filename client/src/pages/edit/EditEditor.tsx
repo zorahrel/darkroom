@@ -1,14 +1,16 @@
-import { Download, Keyboard, Redo2, Undo2 } from "lucide-react";
+import { Download, History as HistoryIcon, Keyboard, Redo2, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import type { OutletCtx } from "../../App";
 import { Bott, Title } from "../../ui";
-import { useHistory } from "../../lib/useHistory";
 import {
   findItem, planDuration, removeCurvePoint, rippleDelete, sourceKey,
   type EditPlan, type SourceInfo,
 } from "../../../../shared/editPlan";
-import { clipFileUrl, editApi, type Beats, type EditState, type LibraryClip, type RenderJob } from "./api";
+import { clipFileUrl, editApi, type Beats, type EditState, type HistoryView, type LibraryClip, type RenderJob } from "./api";
+import { usePlanHistory, CLIENT_ID, type PlanLine } from "./usePlanHistory";
+import { HISTORY_KEY_HELP, fieldGroup, markCommitted, useHistoryKeys } from "./historyKeys";
+import HistoryPanel from "./HistoryPanel";
 import EditTimeline, { type CurvePoint } from "./EditTimeline";
 import EditLibrary, { clipName, clipPayload, type Marks } from "./EditLibrary";
 import EditInspector from "./EditInspector";
@@ -58,10 +60,10 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const history = useHistory<EditPlan>(initial.plan);
+  const history = usePlanHistory(initial.plan);
   /** The plan while a curve point is being dragged: what the screen shows, not yet history. */
   const [draft, setDraft] = useState<EditPlan | null>(null);
-  const plan = history.state;
+  const plan = history.plan;
   /** What the timeline, the preview and the inspector draw: the draft during a drag. */
   const view = draft ?? plan;
   const [sources, setSources] = useState<Record<string, SourceInfo | null>>(initial.sources);
@@ -81,7 +83,11 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const [marks, setMarks] = useState<Marks>({});
   const sourceApi = useRef<SourceApi>(null);
   const [save, setSave] = useState<SaveState>({ kind: "saved" });
-  const saved = useRef(body(initial.plan));
+  /** What the server holds: the plan's content and the history step it is. */
+  const saved = useRef({ body: body(initial.plan), head: history.head });
+  /** Bumped when a save lands: the save effect looks again (the plan may have moved meanwhile). */
+  const [saveTick, setSaveTick] = useState(0);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [job, setJob] = useState<RenderJob | null>(null);
   const [jobError, setJobError] = useState<string | null>(null);
 
@@ -110,12 +116,16 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   // ---- saving ------------------------------------------------------------------------
   const inFlight = useRef<Promise<void> | null>(null);
-  const doSave = useCallback(async (p: EditPlan) => {
+  const doSave = useCallback(async () => {
+    const h = live.current.history;
+    const p = h.plan;
+    const sent = h.pending();
     setSave({ kind: "saving" });
     const run = (async () => {
       try {
-        const r = await editApi.save(p);
-        saved.current = body(p);
+        const r = await editApi.save(p, { head: sent.head, steps: sent.steps }, CLIENT_ID);
+        saved.current = { body: body(p), head: sent.head };
+        h.ack(sent);
         if (typeof r.plan?.revision === "number") revision.current = r.plan.revision;
         setSave((s) => (s.kind === "saving" ? { kind: "saved" } : s));
         const known = (r: string | number) => sourceKey(r) in sourcesRef.current;
@@ -129,6 +139,8 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     inFlight.current = run;
     await run;
     inFlight.current = null;
+    // An undo pressed while this save was on the way left the plan elsewhere: look again.
+    setSaveTick((t) => t + 1);
   }, [refreshSources]);
   const sourcesRef = useRef(sources);
   sourcesRef.current = sources;
@@ -136,58 +148,87 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   // ---- following a plan changed elsewhere ---------------------------------------------
   // An agent (or another window) that writes the plan must show up here live, as one
   // undoable step. Local edits not yet saved win: we only adopt while in sync.
+  // Every change of the plan, wherever it comes from, is a step of the history the server
+  // keeps (`server/editHistory.ts`): here it is read at opening and re-read when it moved.
   const revision = useRef(initial.plan.revision ?? 0);
-  const live = useRef({ plan, draft, set: history.set });
-  live.current = { plan, draft, set: history.set };
+  const live = useRef({ plan, draft, history });
+  live.current = { plan, draft, history };
+  /** In step with the server: same plan, same step, nothing made here still to send. */
+  const inSync = () => {
+    const h = live.current.history;
+    return body(h.plan) === saved.current.body && h.head === saved.current.head && !h.hasDirty();
+  };
+  const takeServerLine = useCallback((v: HistoryView) => {
+    if (!v.steps.length) return;
+    const line: PlanLine = { steps: v.steps, head: v.head ?? v.steps.at(-1)!.id, dropped: v.dropped.map((d) => ({ ...d, plan: undefined as unknown as EditPlan })) };
+    const headPlan = line.steps.find((s) => s.id === line.head)!.plan;
+    saved.current = { body: body(headPlan), head: line.head! };
+    live.current.history.adopt(line);
+    setDroppedMeta(v.dropped);
+  }, []);
+  const [droppedMeta, setDroppedMeta] = useState<HistoryView["dropped"]>([]);
+  // Opening: the history the server kept (survives a reload, holds the agents' steps).
+  useEffect(() => {
+    let gone = false;
+    editApi.history().then((v) => { if (!gone) takeServerLine(v); }).catch(() => {
+      // A server without the history: undo still works in this window, saving goes on.
+      live.current.history.opening.current = false;
+      setSaveTick((t) => t + 1);
+    });
+    return () => { gone = true; };
+  }, [takeServerLine]);
   useEffect(() => {
     let busy = false;
     const t = setInterval(async () => {
-      if (busy || inFlight.current) return;
-      const { plan: local, draft: dragging } = live.current;
-      if (dragging || body(local) !== saved.current) return;
+      if (busy || inFlight.current || live.current.history.opening.current) return;
+      if (live.current.draft || !inSync()) return;
       busy = true;
       try {
-        const { revision: remote } = await editApi.revision();
-        if (remote === revision.current) return;
-        const s = await editApi.get();
+        const remote = await editApi.revision();
+        if (remote.revision === revision.current && remote.head === saved.current.head) return;
+        const [s, v] = await Promise.all([editApi.get(), editApi.history()]);
         // Re-check: the person may have edited while we were asking.
-        if (live.current.draft || body(live.current.plan) !== saved.current || inFlight.current) return;
-        revision.current = s.plan.revision ?? remote;
-        if (body(s.plan) === saved.current) return;
-        saved.current = body(s.plan);
+        if (live.current.draft || !inSync() || inFlight.current) return;
+        revision.current = s.plan.revision ?? remote.revision;
+        if (v.head === saved.current.head) return;
         setSources(s.sources);
         setLibrary(s.library);
-        live.current.set(s.plan, { merge: false });
+        takeServerLine(v);
         setStatus({ text: "piano aggiornato da fuori (un agente o un'altra finestra): ⌘Z per tornare indietro" });
       } catch { /* next tick */ } finally {
         busy = false;
       }
     }, LIVE_POLL);
     return () => clearInterval(t);
-  }, []);
+  }, [takeServerLine]);
 
   useEffect(() => {
-    if (body(plan) === saved.current) {
+    if (history.opening.current) return;
+    if (inSync()) {
       setSave((s) => (s.kind === "pending" ? { kind: "saved" } : s));
       return;
     }
+    if (inFlight.current) return; // its end bumps saveTick and brings us back here
     setSave({ kind: "pending" });
-    const t = setTimeout(() => void doSave(plan), SAVE_DEBOUNCE);
+    const t = setTimeout(() => void doSave(), SAVE_DEBOUNCE);
     return () => clearTimeout(t);
-  }, [plan, doSave]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan, history.head, saveTick, doSave]);
 
   /** Save now (before an export, on "Riprova"). */
   const flush = useCallback(async () => {
     if (inFlight.current) await inFlight.current;
-    if (body(history.state) !== saved.current) await doSave(history.state);
-  }, [history.state, doSave]);
+    if (!inSync()) await doSave();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doSave]);
 
   // Leaving with unsaved edits: the browser asks.
   useEffect(() => {
-    const h = (e: BeforeUnloadEvent) => { if (body(plan) !== saved.current) e.preventDefault(); };
+    const h = (e: BeforeUnloadEvent) => { if (!inSync()) e.preventDefault(); };
     window.addEventListener("beforeunload", h);
     return () => window.removeEventListener("beforeunload", h);
-  }, [plan]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ---- export --------------------------------------------------------------------------
   useEffect(() => {
@@ -209,7 +250,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
     setJobError(null);
     try {
       await flush();
-      if (body(history.state) !== saved.current) throw new Error("il piano non è salvato: correggi l'errore e riprova");
+      if (!inSync()) throw new Error("il piano non è salvato: correggi l'errore e riprova");
       const r = await editApi.render();
       setJob(r.job);
     } catch (e) {
@@ -218,13 +259,22 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   };
 
   // ---- edits ----------------------------------------------------------------------------
-  /** Discrete gestures (keys, drags, drops) are one undo step each; typing in the
-   *  inspector merges, so a number typed digit by digit is undone in one go. */
-  const apply = useCallback((next: EditPlan, what: string, merge = false) => {
-    history.set(next, { merge });
+  /** Every gesture is one named step: a drag, a key, a drop, a click. */
+  const apply = useCallback((next: EditPlan, what: string) => {
+    history.set(next, { label: what });
     say(what);
   }, [history]);
-  const applyMerged = useCallback((next: EditPlan, what: string) => apply(next, what, true), [apply]);
+  /** The inspector: a number typed digit by digit in one field is ONE step, closed when
+   *  the field loses the focus; a checkbox or a button is a step per click. */
+  const applyMerged = useCallback((next: EditPlan, what: string) => {
+    const el = document.activeElement;
+    const it = selectedRef.current ? findItem(next, selectedRef.current) : null;
+    const label = it && !what.includes("«") ? `${what} su «${it.label ?? it.id}»` : what;
+    history.set(next, { label, group: fieldGroup(el) });
+    markCommitted(el);
+    say(label);
+  }, [history]);
+  const selectedRef = useRef<string | null>(null);
 
   const onDropPayload = (payload: DragPayload, t: number, trackId: string | null) => {
     if (payload.kind === "audio" && trackId === "__music") {
@@ -356,7 +406,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
           const cp = s.curvePoint;
           if (cp && cp.id === s.selectedId) {
             try {
-              history.set(removeCurvePoint(s.plan, cp.id, cp.index), { merge: false });
+              history.set(removeCurvePoint(s.plan, cp.id, cp.index), { label: "tolto un punto della curva" });
               say("tolto un punto della curva");
               setCurvePoint(null);
             } catch (err) {
@@ -373,8 +423,9 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         case "zoom": setPps((p) => zoom(p ?? zoomPpsRef.current, cmd.dir)); return;
         case "fit": setPps(null); return;
         case "toggleSnap": setSnap((v) => { say(v ? "aggancio spento" : "aggancio acceso"); return !v; }); return;
-        case "undo": history.undo(); say("annullato"); return;
-        case "redo": history.redo(); say("rifatto"); return;
+        // Taken earlier by useHistoryKeys (capture phase); kept so the map stays whole.
+        case "undo": undoRef.current(); return;
+        case "redo": redoRef.current(); return;
         case "help": setHelp((h) => !h); return;
         case "escape":
           setHelp(false);
@@ -391,6 +442,73 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   const zoomPpsRef = useRef(zoomPps);
   zoomPpsRef.current = zoomPps;
 
+  // ---- undo, redo, history ----------------------------------------------------------------
+  /** A curve point being dragged is not a step yet: undo waits for the release. */
+  const undo = () => {
+    if (live.current.draft) return;
+    const off = history.undo();
+    say(off ? `annullato: ${off.label}` : "niente da annullare");
+  };
+  const redo = () => {
+    if (live.current.draft) return;
+    const on = history.redo();
+    say(on ? `rifatto: ${on.label}` : "niente da rifare");
+  };
+  const jump = (id: string) => {
+    if (live.current.draft || id === history.head) return;
+    const to = history.line.steps.find((s) => s.id === id);
+    history.jump(id);
+    if (to) say(`tornato a: ${to.label}`);
+  };
+  /** A dropped step comes back as a new step on top of the one on screen. */
+  const restore = async (id: string, label: string) => {
+    try {
+      const local = history.line.dropped.find((d) => d.id === id)?.plan;
+      const p = local ?? (await editApi.step(id)).plan;
+      apply({ ...p, revision: plan.revision }, `ripristinato: ${label}`);
+    } catch (e) {
+      say(e instanceof Error ? e.message : String(e), true);
+    }
+  };
+  const undoRef = useRef(undo);
+  undoRef.current = undo;
+  const redoRef = useRef(redo);
+  redoRef.current = redo;
+  useHistoryKeys({
+    undo: () => undoRef.current(),
+    redo: () => redoRef.current(),
+    panel: () => setHistoryOpen((o) => !o),
+    leaveField: () => history.closeGroup(),
+  });
+  const undoTitle = history.undoLabel ? `Annulla: ${history.undoLabel}  ⌘Z` : "niente da annullare";
+  const redoTitle = history.redoLabel ? `Rifai: ${history.redoLabel}  ⇧⌘Z` : "niente da rifare";
+  const historyButtons = (
+    <>
+      <Bott size="s" weight="quiet" disabled={!history.canUndo} onClick={undo} title={undoTitle} aria-label="annulla" data-testid="undo">
+        <Undo2 aria-hidden />
+      </Bott>
+      <Bott size="s" weight="quiet" disabled={!history.canRedo} onClick={redo} title={redoTitle} aria-label="rifai" data-testid="redo">
+        <Redo2 aria-hidden />
+      </Bott>
+      <Bott size="s" weight="quiet" active={historyOpen} onClick={() => setHistoryOpen((o) => !o)}
+            title="tutti i passi dalla nascita del piano: clic su uno per tornarci  H" data-testid="history-toggle">
+        <HistoryIcon aria-hidden />cronologia
+      </Bott>
+    </>
+  );
+  const droppedList = history.line.dropped.map((d) => {
+    const meta = droppedMeta.find((m) => m.id === d.id);
+    return { ...d, duration: d.plan ? planDuration(d.plan) : meta?.duration ?? 0, pieces: meta?.pieces ?? 0 };
+  });
+  // The panel sits exactly on the library's slot: while it is open the slot widens to
+  // the panel, so nothing else (inspector, monitor) is covered or cut.
+  const leftW = historyOpen && !narrow ? Math.max(wLeft, 320) : wLeft;
+  const historyPanel = historyOpen && (
+    <HistoryPanel line={history.line} dropped={droppedList} top={headerH} onJump={jump}
+                  height={narrow ? undefined : topH} width={narrow ? Math.min(360, shellW) : leftW}
+                  onRestore={(id, label) => void restore(id, label)} onClose={() => setHistoryOpen(false)} />
+  );
+
   // A selection that the plan no longer has (undo, delete) is dropped.
   useEffect(() => { if (selectedId && !findItem(plan, selectedId)) setSelectedId(null); }, [plan, selectedId]);
   // The curve point belongs to the selected piece, and must still exist (undo, preset).
@@ -402,6 +520,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
   }, [plan, selectedId, curvePoint]);
 
   const selected = selectedId ? findItem(view, selectedId) : null;
+  selectedRef.current = selectedId;
   const knownSources = useMemo(() => {
     const out: Record<string, SourceInfo> = {};
     for (const [k, v] of Object.entries(sources)) if (v) out[k] = v;
@@ -410,7 +529,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   // ---- pieces of the layout ---------------------------------------------------------
   const libraryPanel = (
-    <aside className="shrink-0 min-w-0 border-r border-neutral-900" style={narrow ? { height: 320 } : { width: wLeft }}>
+    <aside className="shrink-0 min-w-0 border-r border-neutral-900" style={narrow ? { height: 320 } : { width: leftW }}>
       <EditLibrary library={library} plan={plan} marks={marks} sourceId={monitor === "source" ? sourceClip?.id ?? null : null}
                    openClip={(c) => { setSourceClip(c); setMonitor("source"); say(`${clipName(c)} nel monitor sorgente: I e O per ingresso e uscita`); }} />
     </aside>
@@ -522,12 +641,12 @@ export default function EditEditor({ initial }: { initial: EditState }) {
 
   if (narrow) {
     return (
-      <div ref={shell} className="flex flex-col text-neutral-200 overflow-y-auto *:shrink-0" style={{ height: shellH }} data-testid="edit-editor">
+      <div ref={shell} className="relative flex flex-col text-neutral-200 overflow-y-auto *:shrink-0" style={{ height: shellH }} data-testid="edit-editor">
         <header ref={header} className="shrink-0 flex flex-wrap items-center gap-2 px-3 py-2 border-b border-neutral-800">
           <Title>Montaggio</Title>
           {saveBadge}
           <div className="ml-auto flex items-center gap-1.5">
-            <Bott size="s" weight="quiet" disabled={!history.canUndo} onClick={history.undo} aria-label="annulla"><Undo2 aria-hidden /></Bott>
+            {historyButtons}
             <Bott size="s" weight="primary" onClick={() => void exportPlan()} data-testid="export"
                   disabled={!!job && (job.status === "queued" || job.status === "running")}>
               <Download aria-hidden />esporta
@@ -540,12 +659,13 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         {status && <div className={`px-3 py-1 text-[11px] ${status.error ? "text-rose-300" : "text-neutral-400"}`} data-testid="edit-status">{status.text}</div>}
         <div className="border-t border-neutral-900">{inspectorPanel}</div>
         {libraryPanel}
+        {historyPanel}
       </div>
     );
   }
 
   return (
-    <div ref={shell} className="flex flex-col text-neutral-200 overflow-hidden" style={{ height: shellH }} data-testid="edit-editor">
+    <div ref={shell} className="relative flex flex-col text-neutral-200 overflow-hidden" style={{ height: shellH }} data-testid="edit-editor">
       <header ref={header} className="shrink-0 flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-neutral-800">
         <Title>Montaggio</Title>
         <span className="text-[12px] text-neutral-400 tabular-nums">
@@ -563,12 +683,7 @@ export default function EditEditor({ initial }: { initial: EditState }) {
           <Bott size="s" weight="quiet" active={snap} onClick={() => setSnap((v) => !v)} title="aggancio a beat, marker, bordi e testina  n">
             aggancio {snap ? "sì" : "no"}
           </Bott>
-          <Bott size="s" weight="quiet" disabled={!history.canUndo} onClick={() => { history.undo(); say("annullato"); }} title="annulla  ⌘Z" aria-label="annulla">
-            <Undo2 aria-hidden />
-          </Bott>
-          <Bott size="s" weight="quiet" disabled={!history.canRedo} onClick={() => { history.redo(); say("rifatto"); }} title="rifai  ⇧⌘Z" aria-label="rifai">
-            <Redo2 aria-hidden />
-          </Bott>
+          {historyButtons}
           <Bott size="s" weight="quiet" onClick={() => setHelp((h) => !h)}>
             <Keyboard aria-hidden />tasti
           </Bott>
@@ -617,13 +732,15 @@ export default function EditEditor({ initial }: { initial: EditState }) {
         </>
       )}
 
+      {historyPanel}
+
       {help && (
         <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center" onClick={() => setHelp(false)}>
           <div className="bg-neutral-950 border border-neutral-800 rounded-sm p-4 max-w-[760px]" onClick={(e) => e.stopPropagation()}
                data-testid="keys-panel">
             <div className="text-[12px] text-neutral-300 mb-2">tasti</div>
             <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-[11.5px]">
-              {KEY_HELP.map(([k, v]) => (
+              {[...KEY_HELP, ...HISTORY_KEY_HELP].map(([k, v]) => (
                 <div key={k} className="flex gap-3">
                   <span className="w-32 shrink-0 text-neutral-200">{k}</span>
                   <span className="text-neutral-400">{v}</span>
