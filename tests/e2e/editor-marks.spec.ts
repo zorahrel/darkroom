@@ -10,7 +10,10 @@
  *     0.1 frames off) and the piece keeps its length in frames; «1× naturale» on the last
  *     stretch then plays everything after the drop at 1x (±1%), still the same length;
  *  c. ⌘Z gives the computed last stretch back, a second ⌘Z takes the anchor away: no
- *     retime in the saved plan, the second is off the drop.
+ *     retime in the saved plan, the second is off the drop;
+ *  d. on frame 180 the 1x ramp after the drop lasts 11 frames: no short-ramp warning. A
+ *     clip mark on frame 170, anchored to the drop with the last stretch at 1x, leaves a
+ *     ramp under 6 frames (0,10× → 1×): the panel says so in an amber row.
  *
  * A second block records the same gestures at a readable pace (M, a click on the mark, ⇧M on
  * frame 170, anchor to the drop, «1× naturale» on the last stretch, ⌘Z) into ~/.topics/media/drago-editor/mark-aggancio.webm
@@ -165,6 +168,8 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     expect(Math.abs(offDrop(natural, mark.src)), "con l'ultimo tratto a 1x il mark resta sul drop").toBeLessThan(0.1);
     expect(itemFrames(natural, FPS), "durata del pezzo invariata anche a 1x").toBe(N0);
     await expect(panel.getByTestId("stretch").last()).toHaveAttribute("data-mode", "natural");
+    // On 180 the ramp to 1x after the drop is 11 frames long: not declared as a jolt.
+    await expect(panel.getByTestId("short-ramp")).toHaveCount(0);
 
     // c. ⌘Z: the computed last stretch comes back, the anchor stays.
     await page.keyboard.press("ControlOrMeta+z");
@@ -180,6 +185,33 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     expect(Math.abs(offDrop(undone, mark.src)), "dopo ⌘Z il mark non cade più sul drop").toBeGreaterThan(1);
     expect(undone.speedCurve).toEqual(shape.speedCurve);
     await expect(clip).toHaveAttribute("data-frame", String(CLIP_F));
+
+    // d. A second clip mark on 170, anchored to the drop, last stretch at 1x: the ramp after
+    //    the drop is a few frames long and the panel declares it.
+    await seekFrame(page, DEMO_CLIP_F);
+    await page.keyboard.press("Shift+M");
+    await expect(clip).toHaveCount(2);
+    await expect.poll(async () => (await attacco()).marks?.length ?? 0, { timeout: 15_000 }).toBe(2);
+    const m170 = (await attacco()).marks!.find((m) => m.id !== mark.id)!;
+    expect(m170.src).toBeCloseTo(timelineFrameToSource(shape, DEMO_CLIP_F, FPS)!, 5);
+    await saved(page);
+    await card.getByTestId("anchor-select").selectOption(dropId);
+    await expect.poll(async () => (await attacco()).retime?.anchors ?? [], { timeout: 15_000 })
+      .toEqual([{ mark: m170.id, to: dropId }]);
+    await saved(page);
+    await panel.getByTestId("natural-tail").click();
+    await expect.poll(async () => (await attacco()).retime?.tail ?? null, { timeout: 15_000 }).toBe("natural");
+    await saved(page);
+    const at170 = await attacco();
+    expect(Math.abs(offDrop(at170, m170.src))).toBeLessThan(0.1);
+    expect(itemFrames(at170, FPS)).toBe(N0);
+    expect(Math.abs(speedAtFrame(at170, N0 - 0.5, FPS) - 1)).toBeLessThanOrEqual(0.01);
+    const ramp = panel.getByTestId("short-ramp");
+    await expect(ramp).toHaveCount(1);
+    await expect(ramp).toBeVisible();
+    await expect(ramp).toHaveAttribute("data-frame", String(DROP_F));
+    expect(Number(await ramp.getAttribute("data-frames"))).toBeLessThan(6);
+    await expect(ramp).toContainText("lo scatto si vede");
   });
 });
 
@@ -257,6 +289,10 @@ test.describe.serial("mark e aggancio: dimostrazione", () => {
     await saved(page);
     const it = findItem(await app.plan<EditPlan>(), "attacco")!;
     expect(it.retime?.tail).toBe("natural");
+    const ramp = panel.getByTestId("short-ramp");
+    await expect(ramp).toBeVisible();
+    await ramp.scrollIntoViewIfNeeded();
+    await expect(ramp).toBeInViewport({ ratio: 1 });
     expect(Math.abs(offDrop(it, it.marks![0]!.src))).toBeLessThan(0.1);
     expect(itemFrames(it, FPS)).toBe(N0);
     await page.waitForTimeout(400);
