@@ -8,7 +8,8 @@ d, out = sys.argv[2], sys.argv[3]
 model = HG.read_splat(os.path.join(d, "model.splat"))
 pts = json.load(open(os.path.join(d, "landmarks.json")))["points"]
 tiles = []
-for (R, t, f), y in zip(turntable_views(pts, [-40, 0, 40, 150], 512), [-40, 0, 40, 150]):
+YAWS = [-90, -40, 0, 40, 90, 180]
+for (R, t, f), y in zip(turntable_views(pts, YAWS, 512), YAWS):
     im, _ = render(model, R, t, f, 512, 512, bg=(0.5, 0.5, 0.5))
     tiles.append(im)
 cv2.imwrite(out, cv2.cvtColor(np.hstack(tiles), cv2.COLOR_RGB2BGR))
