@@ -75,8 +75,9 @@ export default function SpeedSection({ plan, item, isVideo, run, srcDur, curve }
     setMenu(false);
     if (curved) run(`velocità costante ${speedLabel(item.speed)}× su «${name}»`, () => setSpeedCurve(plan, item.id, null));
   };
-  // Choosing "Curva" is choosing a shape: the menu opens with it.
-  const toCurve = () => { setMode("curve"); setMenu(true); };
+  // Choosing "Curva" on a piece without one is choosing a shape: the menu opens with it. A
+  // piece that already has a curve just shows it, with the graph free to grab.
+  const toCurve = () => { setMode("curve"); setMenu(!curved); };
   const pick = (id: (typeof SPEED_PRESETS)[number]["id"], label: string) => {
     setMenu(false);
     if (curve) curve.edit.preset(item.id, id, label);
