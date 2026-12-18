@@ -113,7 +113,8 @@ export function Model3dOverlay({
   const turn = useRef<{ x: number; y: number; start: GridOffset } | null>(null);
   const grid = info.grid;
   // 30 px della foto (circa 15 sullo schermo a foto intera), portati in pixel della vista
-  const jawMask = grid?.jaw?.length ? jawMaskUrl(grid.jaw, info.model.w, info.model.h, 30 / Math.hypot(a, b)) : null;
+  const far = grid && Math.abs(grid.viewPose.yaw) > 10 ? (grid.viewPose.yaw > 0 ? "right" : "left") : null;
+  const jawMask = grid?.jaw?.length ? jawMaskUrl(grid.jaw, info.model.w, info.model.h, 30 / Math.hypot(a, b), far) : null;
   // Ruotato fuori dalla posa della foto, la testa girata e' piu' stretta di quella frontale della foto: oltre la sua
   // sagoma spuntavano guancia, orecchio e orecchino della foto (viso doppio a strisce). Sotto il modello va il fondo
   // del visore, dentro lo stesso livello dell'opacita': al 100% si vede solo il modello, al 50% resta la trasparenza.

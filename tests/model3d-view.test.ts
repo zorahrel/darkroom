@@ -76,10 +76,14 @@ describe("maschera della mascella (overlay del giro sulla foto)", () => {
     expect(svg).toContain('stdDeviation="10.0"');
     // ordinata da destra a sinistra e abbassata di 1,28 sigma: il mento (50,70) diventa (50,82.8)
     expect(svg).toContain("L70.0,62.8 L50.0,82.8 L30.0,62.8");
-    // dagli orecchi in diagonale per il 40% della strada fino al mento: non in orizzontale (tagliava il lobo), non fino
-    // al mento (passavano pezzi di spalla ai bordi)
+    // frontale e lato vicino: dagli estremi in diagonale per il 40% della strada fino al mento (spalle via, lobo salvo)
     expect(svg).toContain("L140.0,70.8 L70.0,62.8");
     expect(svg).toContain("L30.0,62.8 L-40.0,70.8");
+    // vista girata, lato lontano a destra: MediaPipe mette l'ovale in verticale dentro la guancia; lo si lascia dove
+    // diventa ripido e si prosegue in orizzontale, mai su verso gli occhi. Il lato vicino resta intero.
+    const turned = decodeURIComponent(jawMaskUrl([[70, 20], [70, 50], [50, 70], [30, 50], [30, 20]], 100, 100, fade, "right"));
+    expect(turned).toContain("L140.0,62.8 L70.0,62.8 L50.0,82.8 L30.0,62.8 L30.0,32.8 L-40.0,52.8");
+    expect(turned).not.toContain("70.0,32.8");
     // oltre i bordi dell'immagine, cosi' la sfocatura non spegne i capelli in alto
     expect(svg).toContain("M-40.0,-40.0");
   });
