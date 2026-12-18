@@ -193,6 +193,64 @@ describe("durata fissa su un pezzo che usa gia' tutta la clip", () => {
   });
 });
 
+describe("alzare un punto su un pezzo che usa tutta la clip (durata fissa)", () => {
+  // «custom» a 1x per 48 fotogrammi usa esattamente 2 s: la clip finisce dove finisce il pezzo.
+  const clip: CurveOpts = { keepFrames: 48, sourceDuration: 2 };
+  const keep = (i: number): CurveOpts => ({ ...clip, fit: { keep: i } });
+  test("senza keep il punto non sale: serve piu' sorgente di quella che c'e'", () => {
+    expect(() => moveCurvePoint(custom(), "a", 2, { speed: 3 }, clip)).toThrow(/sorgente/);
+    expect(() => moveCurvePoint(custom(), "a", 2, { speed: 3 }, { ...clip, fit: true })).not.toThrow();
+  });
+  test("con keep il punto prende ESATTAMENTE il valore, gli altri scalano dello stesso fattore, la fine non passa la clip", () => {
+    const next = moveCurvePoint(custom(), "a", 2, { speed: 3 }, keep(2));
+    const it = findItem(next, "a")!;
+    const q = pts(next);
+    expect(q[2]!.speed).toBe(3);
+    const k = q[0]!.speed;
+    expect(k).toBeLessThan(1);
+    for (const i of [0, 1, 3, 4]) expect(q[i]!.speed).toBeCloseTo(k, 3);
+    expect(itemFrames(it, 24)).toBe(48);
+    expect(it.out).toBeLessThanOrEqual(2 + 1e-9);
+    expect(it.out).toBeGreaterThan(1.99);
+  });
+  test("vale anche sugli estremi e col tempo spostato insieme", () => {
+    for (const [i, to] of [[0, { speed: 2 }], [4, { speed: 2 }], [2, { t: 0.4, speed: 4 }]] as const) {
+      const next = moveCurvePoint(custom(), "a", i, to, keep(i));
+      expect(pts(next)[i]!.speed).toBe(to.speed);
+      expect(itemFrames(findItem(next, "a")!, 24)).toBe(48);
+      expect(findItem(next, "a")!.out).toBeLessThanOrEqual(2 + 1e-9);
+    }
+  });
+  test("abbassare un punto non tocca gli altri (basta accorciare la sorgente)", () => {
+    const next = moveCurvePoint(custom(), "a", 2, { speed: 0.5 }, keep(2));
+    expect(pts(next).filter((_, i) => i !== 2).every((p) => p.speed === 1)).toBe(true);
+  });
+  test("rifiutato solo se non ci sta nemmeno con gli altri al minimo", () => {
+    // 2 s di clip, 0,5 s di sorgente soltanto nel punto: 10x al centro, gli altri a 0,1x usano comunque piu' di 0,2 s
+    const tiny: CurveOpts = { keepFrames: 48, sourceDuration: 0.2, fit: { keep: 2 } };
+    const p = { ...custom() };
+    expect(() => moveCurvePoint(p, "a", 2, { speed: 10 }, tiny)).toThrow(/nemmeno con gli altri punti al minimo/);
+  });
+  test("trascinando in su: il punto segue il dito fino al valore chiesto, niente bordo", () => {
+    const g = drag(custom(), 2, { opts: clip });
+    const start = { t: g.t0, speed: g.speed0, snapped: null, axis: null };
+    const r = planTowards(g, start, dragTarget(g, 0, -20));
+    expect(r.limited).toBeNull();
+    expect(pts(r.plan)[2]!.speed).toBeGreaterThan(1.5);
+    expect(pts(r.plan)[2]!.speed).toBeCloseTo(dragTarget(g, 0, -20).speed, 3);
+    expect(itemFrames(findItem(r.plan, "a")!, 24)).toBe(48);
+  });
+  test("sulla timeline (pps) un trascinamento verticale tiene il punto sotto il dito e il valore esatto", () => {
+    const pps = 100;
+    const base = custom();
+    const g = drag(base, 2, { opts: clip, pps, width: 2 * pps });
+    const to = dragTarget(g, 0, -15);
+    const next = planFor(g, to);
+    expect(pts(next)[2]!.speed).toBeCloseTo(to.speed, 3);
+    expect(itemFrames(findItem(next, "a")!, 24)).toBe(48);
+  });
+});
+
 describe("adding and removing", () => {
   test("add lands on the curve where it is drawn; remove takes it away", () => {
     const p = custom();
