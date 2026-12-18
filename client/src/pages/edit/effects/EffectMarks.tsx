@@ -104,7 +104,7 @@ export default function EffectMarks(p: Props) {
       l.onDraft(null);
       if (last.frame !== from) {
         const where = `fotogramma ${s0 + last.frame}${last.snapped ? ` (sul ${last.snapped})` : ""}`;
-        l.onChange(last.plan, `«${mark.short}» spostato al ${where}`);
+        l.onChange(last.plan, `spostato ${mark.short} su «${item.label ?? item.id}» al ${where}`);
       }
       l.onSelect(last.ref);
     };
