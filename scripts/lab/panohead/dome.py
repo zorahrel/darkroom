@@ -10,6 +10,7 @@ ap.add_argument("--src", required=True); ap.add_argument("--out", required=True)
 ap.add_argument("--cols", default="", help="cols.json di fair.py: camere delle colonne della tavola")
 ap.add_argument("--nape", action="store_true", help="anche un giro dietro la testa")
 ap.add_argument("--wide", type=float, default=1.0, help="focale delle viste intere x questo (0.75: entra anche lo spazio sopra la testa e sotto il busto, che lo smentisce)")
+ap.add_argument("--raw", type=int, default=0, help="salva il render volumetrico a questa risoluzione invece dell'uscita della super-risoluzione 2D (coerente fra le viste per costruzione)")
 ap.add_argument("--dense", action="store_true", help="viste fitte sul viso e quadranti ingranditi 2x (dettaglio da 1024 con l'uscita fissa a 512)")
 a = ap.parse_args()
 dev = "cuda"
@@ -41,8 +42,9 @@ def shot(c, path, zoom=None, native=False):
         c = c.clone(); c[:, 16] *= 2; c[:, 20] *= 2; c[:, 18], c[:, 21] = zoom  # c[16:25] = fx 0 cx 0 fy cy 0 0 1
     c = c.clone(); c[:, 3] += dc[:, 0]; c[:, 7] += dc[:, 1]; c[:, 11] += dc[:, 2]
     with torch.no_grad():
-        o = G.synthesis(w, c=c, noise_mode="const")
-    img = ((o["image"][0].permute(1, 2, 0) + 1) * 127.5).clamp(0, 255)
+        o = G.synthesis(w, c=c, noise_mode="const", **({"neural_rendering_resolution": a.raw} if a.raw else {}))
+    src = F.interpolate(o["image_raw"], size=o["image"].shape[-2:], mode="bicubic", align_corners=False) if a.raw else o["image"]
+    img = ((src[0].permute(1, 2, 0) + 1) * 127.5).clamp(0, 255)
     m = o["image_mask"].float()
     m = m / 255 if m.max() > 1.5 else m
     m = F.interpolate(m.reshape(1, 1, *m.shape[-2:]), size=img.shape[:2], mode="bilinear", align_corners=False)[0, 0].clamp(0, 1)

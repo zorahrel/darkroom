@@ -8,6 +8,9 @@ ap.add_argument("--ref-landmarks", required=True, help="landmarks.json del prede
 ap.add_argument("--iters", type=int, default=20000); ap.add_argument("--out", required=True)
 ap.add_argument("--cap", type=int, default=0, help="MCMC con questo tetto di splat (0 = densificazione di default)")
 ap.add_argument("--sh", type=int, default=0, help="grado SH in addestramento (il .splat tiene solo il colore base: si misura quanto si perde)")
+ap.add_argument("--opacity-reg", type=float, default=0.0, help="spinta dell'MCMC verso splat trasparenti (0,01 velava i ricci di grigio)")
+ap.add_argument("--neck", type=float, default=0.09, help="metri sotto il mento che si tengono (collo fino al colletto); 0 = niente pulizia geometrica")
+ap.add_argument("--free-exposure", action="store_true", help="lascia a train() la correzione di esposizione per vista (serve alle foto vere; sulle viste sintetiche di PanoHead fa derivare il colore)")
 ap.add_argument("--holdout", type=int, default=10, help="una vista ogni N fuori dall'addestramento, per la misura")
 a = ap.parse_args()
 sys.path.insert(0, a.code)
@@ -61,8 +64,9 @@ if os.path.exists(raw):  # addestramento gia' fatto: si riparte dall'esportazion
     R_ = np.load(raw); xyz, sc, qw, rgb, op = (R_[k] for k in ("xyz", "sc", "qw", "rgb", "op"))
 else:
   sel = lambda L: [L[k] for k in TR]
-  kw = dict(strategy="mcmc", cap_max=a.cap, opacity_reg=0.01, scale_reg=0.01) if a.cap else {}
-  params, _ = train(sel(imgs), sel(labs), sel(Ks), sel(Rs), sel(ts), Pn, init_rgb, vox, float(half), a.iters, TR.index(ref), False, sh_degree=a.sh, **kw)
+  kw = dict(strategy="mcmc", cap_max=a.cap, opacity_reg=a.opacity_reg, scale_reg=0.01) if a.cap else {}
+  fixed = () if a.free_exposure else tuple(range(len(TR)))  # viste esatte per costruzione: niente posa ne' esposizione da correggere
+  params, _ = train(sel(imgs), sel(labs), sel(Ks), sel(Rs), sel(ts), Pn, init_rgb, vox, float(half), a.iters, TR.index(ref), False, sh_degree=a.sh, fixed=fixed, **kw)
   SH = params["shN"].detach() if "shN" in params else None
   os.makedirs(a.out, exist_ok=True)
   torch.save({k: v.detach().cpu() for k, v in params.items()}, os.path.join(a.out, "params.pt"))  # con le SH: per la misura
@@ -178,6 +182,35 @@ from scipy.spatial.transform import Rotation as Rot
 qr = Rot.from_matrix(Rf) * Rot.from_quat(qw[:, [1, 2, 3, 0]])
 quats = qr.as_quat()[:, [3, 0, 1, 2]]
 scales = s * sc
+Xm = T(X)
+# pulizia geometrica nel riferimento del modello (metri, y verso il basso): testa intera, collo fino al colletto,
+# niente busto e niente frammenti staccati (componenti connesse su una griglia di 6 mm)
+def geo_clean(P, op_, L):
+    if a.neck <= 0: return np.ones(len(P), bool)
+    chin = L[152]; c_ = L.mean(0)
+    axis = np.array([c_[0], chin[2] + 0.045])  # asse del collo: dietro il mento
+    below = P[:, 1] > chin[1]
+    neck = (P[:, 1] <= chin[1] + a.neck) & (np.hypot(P[:, 0] - axis[0], P[:, 2] - axis[1]) < 0.08)
+    keep = ~below | neck
+    from scipy import ndimage
+    solid = keep & (op_ > 0.05)
+    lo = P[keep].min(0); idx = np.floor((P - lo) / 0.006).astype(int)
+    grid = np.zeros(idx[keep].max(0) + 1, bool); grid[tuple(idx[solid].T)] = True
+    lab, n = ndimage.label(grid, structure=np.ones((3, 3, 3)))
+    sizes = np.bincount(lab.ravel()); sizes[0] = 0
+    big = sizes >= max(50, 0.02 * sizes.max())
+    inside = np.zeros(len(P), bool)
+    ok = keep & np.all(idx >= 0, 1) & np.all(idx < np.array(grid.shape), 1)
+    inside[ok] = big[lab[tuple(idx[ok].T)]]
+    print(f"pulizia: busto {int((~keep).sum())}, staccati {int((keep & ~inside).sum())}, componenti {n}, tenute {int(big.sum())}, restano {int(inside.sum())}", flush=True)
+    return inside
+GK = geo_clean(means, np.asarray(op), Xm)
+means, scales, quats, rgb, op = means[GK], scales[GK], quats[GK], np.asarray(rgb)[GK], np.asarray(op)[GK]
+xyz, sc, qw = xyz[GK], sc[GK], qw[GK]
+for c in M["cols"]:  # colonne rifatte dopo la pulizia: stessa camera di PanoHead diretto
+    w2c = np.linalg.inv(np.array(c["c2w"]))
+    im, _ = srender((xyz, sc, qw, rgb, op), w2c[:3, :3], w2c[:3, 3], None, W, H, bg=(0.5, 0.5, 0.5), K=np.array(c["K"]))
+    cv2.imwrite(os.path.join(a.out, c["file"]), cv2.cvtColor(im, cv2.COLOR_RGB2BGR))
 HG.write_splat(os.path.join(a.out, "model.splat"), means, scales, quats, rgb, op)
 Xm = T(X)
 json.dump({"points": Xm.tolist(), "center": Xm.mean(0).tolist(), "mirror": False, "units": "m"}, open(os.path.join(a.out, "landmarks.json"), "w"))

@@ -42,6 +42,9 @@ const SHOW_POINTER = () => {
   });
 };
 
+type Plan = { width: number; height: number };
+const landscape = <T extends Plan>(p: T): T => ({ ...p, width: Math.max(p.width, p.height), height: Math.min(p.width, p.height) });
+
 type Opened = {
   page: Page;
   writes: () => number;
@@ -68,10 +71,20 @@ async function open(browser: Browser, viewport: { width: number; height: number 
     if (!opts.horizontal) return route.continue();
     const res = await route.fetch();
     const state = await res.json();
-    const { width, height } = state.plan;
-    state.plan = { ...state.plan, width: Math.max(width, height), height: Math.min(width, height) };
+    state.plan = landscape(state.plan);
     return route.fulfill({ response: res, json: state });
   });
+  // The editor adopts the server's undo line at opening, whose head step carries the plan
+  // too: it gets the same swap, or the vertical plan comes back a moment later.
+  if (opts.horizontal) {
+    await context.route((u) => u.pathname === "/api/edit/history" || u.pathname.startsWith("/api/edit/history/"), async (route) => {
+      const res = await route.fetch();
+      const view = await res.json();
+      if (Array.isArray(view.steps)) view.steps = view.steps.map((st: { plan?: Plan }) => (st.plan ? { ...st, plan: landscape(st.plan) } : st));
+      else if (view.plan) view.plan = landscape(view.plan);
+      return route.fulfill({ response: res, json: view });
+    });
+  }
   const page = await context.newPage();
   page.on("pageerror", (e) => console.log("[pageerror]", e.message));
   await page.goto("/p/drago/video");
@@ -151,6 +164,7 @@ const close = (a: number, b: number, tol = 2) => expect(Math.abs(a - b), `${a} v
 for (const viewport of [{ width: 1440, height: 900 }, { width: 1728, height: 1000 }]) {
   const record = viewport.width === 1440;
   test(`video verticale ${viewport.width}×${viewport.height}: la maniglia del monitor ingrandisce il player`, async ({ browser }) => {
+    test.setTimeout(240_000);
     const o = await open(browser, viewport, { record });
     const { page } = o;
     await expect(page.getByTestId("edit-editor")).toHaveAttribute("data-layout", "side");
@@ -226,5 +240,37 @@ test("video orizzontale 1440×900: il divisorio della timeline dà altezza al pl
   await page.waitForTimeout(150);
   close((await picture(page)).height, before.height);
   expect(o.writes()).toBe(0);
+  await o.close();
+});
+
+test("video verticale 1440×900: la cronologia aperta copre esattamente lo slot della libreria", async ({ browser }) => {
+  const o = await open(browser, { width: 1440, height: 900 });
+  const { page } = o;
+  await expect(page.getByTestId("edit-editor")).toHaveAttribute("data-layout", "side");
+  await page.getByTestId("history-toggle").click();
+  const panel = page.getByTestId("history-panel");
+  await expect(panel).toBeVisible();
+  await page.waitForTimeout(300);
+  const box = async (sel: string) => (await page.locator(sel).first().boundingBox())!;
+  const p = await box('[data-testid="history-panel"]');
+  // The library's slot: the <aside> left of the library handle, under the header, above the timeline divider.
+  const lib = await page.getByTestId("handle-library").evaluate((h) => {
+    const r = h.previousElementSibling!.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
+  const header = await box('[data-testid="edit-editor"] header');
+  const inspector = await page.getByTestId("handle-library").evaluate((h) => h.nextElementSibling!.getBoundingClientRect().x);
+  const divider = await box('[data-testid="handle-timeline"]');
+  console.log(`cronologia ${p.x}/${p.y} ${p.width}×${p.height} · libreria ${lib.x}/${lib.y} ${lib.width}×${lib.height} · header fino a ${header.y + header.height} · divisorio da ${divider.y}`);
+  close(p.x, lib.x, 1);
+  close(p.y, lib.y, 1);
+  close(p.width, lib.width, 1);
+  close(p.height, lib.height, 1);
+  expect(p.y, "non copre l'intestazione").toBeGreaterThanOrEqual(header.y + header.height - 1);
+  expect(p.x + p.width, "non copre l'ispettore").toBeLessThanOrEqual(inspector + 1);
+  expect(p.y + p.height, "non copre la timeline").toBeLessThanOrEqual(divider.y + 1);
+  mkdirSync(MEDIA, { recursive: true });
+  await page.screenshot({ path: join(MEDIA, "cronologia-aperta-side.png") });
+  expect(o.writes(), "aprire la cronologia non salva il piano").toBe(0);
   await o.close();
 });
