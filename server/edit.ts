@@ -362,26 +362,35 @@ export function buildRenderArgs(plan: EditPlan, resolved: Resolved, outPath: str
     const sh = src.height ?? H;
     const { w: bw, h: bh } = coverSize(sw, sh, W, H);
     const pieceSec = sg.frames / fps;
+    // Zoom factors as expressions of the output frame number `on` of the piece (the stream
+    // is constant-rate after setpts, so t = on/fps).
+    const tt = `(on/${fps})`;
     const z: string[] = [];
     const fx = it.effects;
-    if (fx.pushIn) z.push(`(${num(fx.pushIn.from)}+${num(fx.pushIn.to - fx.pushIn.from)}*min(t,${num(pieceSec)})/${num(pieceSec)})`);
-    if (fx.punchIn) z.push(`(1+${num(fx.punchIn.scale - 1)}*max(0,1-t/${num(fx.punchIn.duration)}))`);
-    // Hits inside the piece, on frame numbers (n) so the hit frame is exact.
+    if (fx.pushIn) z.push(`(${num(fx.pushIn.from)}+${num(fx.pushIn.to - fx.pushIn.from)}*min(${tt},${num(pieceSec)})/${num(pieceSec)})`);
+    if (fx.punchIn) z.push(`(1+${num(fx.punchIn.scale - 1)}*max(0,1-${tt}/${num(fx.punchIn.duration)}))`);
+    // Hits inside the piece, on frame numbers so the hit frame is exact.
     for (const h of itemHits(it, fps)) {
-      if (h.punch) z.push(`(1+${num(h.punch.scale - 1)}*if(gte(n,${h.frame}),max(0,1-(n-${h.frame})/${num(fps * h.punch.duration)}),0))`);
+      if (h.punch) z.push(`(1+${num(h.punch.scale - 1)}*if(gte(on,${h.frame}),max(0,1-(on-${h.frame})/${num(fps * h.punch.duration)}),0))`);
     }
-    // A zoom changes the frame size per frame and crop re-centres on it. ffmpeg 9.0.1 (the
-    // PC's gyan build, 12/2026) keeps crop's first offset instead: push and punch frames come
-    // out off-centre there. 9.1 re-centres (measured, bench of 17/12).
-    const scale = z.length
-      ? `scale=w='trunc(${bw}*${z.join("*")}/2)*2':h='trunc(${bh}*${z.join("*")}/2)*2':eval=frame:flags=lanczos`
-      : `scale=${bw}:${bh}:flags=lanczos`;
+    // The zoom is a sub-pixel resample of the fixed-size frame (perspective, cubic), not a
+    // per-frame scale + crop: scale sizes and yuv420p crop offsets move in whole even pixels,
+    // so a slow push-in advanced in 1.5-2 px steps every ~7 frames, invisible at 1x and a
+    // visible judder in slow motion (drago, 18/12). With a fixed crop the off-centre crop of
+    // ffmpeg 9.0.1 (it kept the first offset of a size-changing crop) cannot happen either.
+    const zoom = (() => {
+      if (!z.length) return null;
+      const m = `(1-1/(${z.join("*")}))/2`;
+      const x0 = `W*${m}`, y0 = `H*${m}`, x1 = `W-W*${m}`, y1 = `H-H*${m}`;
+      return `perspective=x0='${x0}':y0='${y0}':x1='${x1}':y1='${y0}':x2='${x0}':y2='${y1}':x3='${x1}':y3='${y1}':interpolation=cubic:eval=frame`;
+    })();
     const f: string[] = [
       `[${k}:v]${remap.filters[0]}`,
       ...remap.filters.slice(1),
       "setpts=PTS-STARTPTS",
-      scale,
+      `scale=${bw}:${bh}:flags=lanczos`,
       `crop=${W}:${H}`,
+      ...(zoom ? [zoom] : []),
       "setsar=1",
     ];
     // Flash: one fade from white per flash event. A hit's flash cuts the piece into

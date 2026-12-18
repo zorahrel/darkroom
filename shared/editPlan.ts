@@ -322,13 +322,23 @@ export function coverSize(sw: number, sh: number, W: number, H: number): { w: nu
   return { w: evenUp(sw * c), h: evenUp(sh * c) };
 }
 
-/** A cover size multiplied by a zoom, as ffmpeg evaluates `trunc(size*z/2)*2`. */
-export const zoomedSize = (size: number, zoom: number): number =>
-  zoom === 1 ? size : Math.trunc((size * zoom) / 2) * 2;
-
 /** Left/top of the centre crop: ffmpeg's `(in-out)/2`, truncated and kept even (4:2:0 chroma). */
 export const cropOrigin = (size: number, out: number): number =>
   Math.max(0, Math.trunc((size - out) / 2)) & ~1;
+
+/**
+ * Where the cover-scaled source lands on the W x H frame at a zoom: the render's fixed centre
+ * crop, then a sub-pixel zoom about the frame centre (perspective, no rounding), so a slow
+ * push moves smoothly instead of in whole even-pixel steps.
+ */
+export function zoomRect(base: { w: number; h: number }, W: number, H: number, zoom: number): { x: number; y: number; w: number; h: number } {
+  return {
+    x: W / 2 + zoom * (-cropOrigin(base.w, W) - W / 2),
+    y: H / 2 + zoom * (-cropOrigin(base.h, H) - H / 2),
+    w: base.w * zoom,
+    h: base.h * zoom,
+  };
+}
 
 /** Slow push factor at piece second `t` (linear over the piece, held after it). */
 export const pushZoom = (fx: Effects, t: number, pieceSec: number): number =>

@@ -236,8 +236,11 @@ describe.skipIf(!dragoReady)("render of the dragon's plan (real sources)", () =>
   test("frame 256 is attacco: source A at 10.33 + 6/24 (punch-in at 1.025), frame-exact", () => {
     const A = paths["clip:1"]!;
     const B = paths["clip:2"]!;
-    // Same geometry as the render: cover 1088x1920 times the zoom, centre crop.
-    const geom = (z: number) => `scale=w=trunc(1088*${z}/2)*2:h=trunc(1920*${z}/2)*2:flags=lanczos,crop=1080:1920`;
+    // Same geometry as the render: cover 1088x1920, centre crop, sub-pixel zoom about the centre.
+    const geom = (z: number) => {
+      const m = `(1-1/${z})/2`;
+      return `scale=1088:1920:flags=lanczos,crop=1080:1920,perspective=x0='W*${m}':y0='H*${m}':x1='W-W*${m}':y1='H*${m}':x2='W*${m}':y2='H-H*${m}':x3='W-W*${m}':y3='H-H*${m}':interpolation=cubic`;
+    };
     const zoomAt = (k: number) => 1 + 0.15 * Math.max(0, 1 - k / 24 / 0.3);
     const srcFrame = (k: number) => grey(["-ss", String(10.33 + k / 24), "-i", A], geom(zoomAt(k)));
     // Frame 256 is the 7th of attacco: of the source frames around it, the 7th must be the

@@ -3,7 +3,7 @@
  * centre crop, white flash, black fade and dissolve, in the order the render applies them
  * (each piece gets its own effects, then the dissolve mixes the two finished pictures).
  */
-import { coverSize, cropOrigin, zoomedSize, type EditPlan, type FrameLayer, type FrameState } from "../../../../../shared/editPlan";
+import { coverSize, zoomRect, type EditPlan, type FrameLayer, type FrameState } from "../../../../../shared/editPlan";
 import type { Drawable } from "./frames";
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -20,11 +20,10 @@ function drawLayer(ctx: Ctx, plan: EditPlan, layer: FrameLayer | null, image: La
   const img = image(layer);
   if (img) {
     const base = coverSize(img.width, img.height, W, H);
-    const zw = zoomedSize(base.w, layer.zoom);
-    const zh = zoomedSize(base.h, layer.zoom);
+    const r = zoomRect(base, W, H, layer.zoom);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(img.image, -cropOrigin(zw, W), -cropOrigin(zh, H), zw, zh);
+    ctx.drawImage(img.image, r.x, r.y, r.w, r.h);
   }
   if (layer.flash > 0) {
     ctx.globalAlpha = layer.flash;
