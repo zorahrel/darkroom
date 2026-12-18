@@ -70,8 +70,8 @@ export function estimatePose(image: string, landmarks3d: string): Optics | null 
   return o.R ? (o as Optics) : null;
 }
 
-export function detectFaces(paths: string[]): Record<string, FacePoints | null> {
-  const r = spawnSync(PY(), [SCRIPT, ...paths], { encoding: "utf8", timeout: 120_000 });
+export function detectFaces(paths: string[], bg?: string): Record<string, FacePoints | null> {
+  const r = spawnSync(PY(), [SCRIPT, ...paths], { encoding: "utf8", timeout: 120_000, env: bg ? { ...process.env, FACE_BG: bg } : process.env });
   if (r.status !== 0) throw new Error(`face_landmarks.py: ${(r.stderr || r.error?.message || "").slice(-400)}`);
   return JSON.parse(r.stdout.trim().split("\n").pop()!);
 }
@@ -306,8 +306,10 @@ export function imageGridAssetPath(name: string, asset: string): string | null {
 }
 
 /** Chooses the measured grid view nearest a real scan frame and aligns it by eye points. */
-/** Cambia quando cambia il modo di allineare: invalida la cache su disco. 2 = sui due occhi. */
-const GRID_ALIGN_VERSION = 2;
+/** Cambia quando cambia il modo di allineare: invalida la cache su disco. 2 = sui due occhi, 3 = vista composta sul fondo del visore. */
+const GRID_ALIGN_VERSION = 3;
+/** Colore di fondo del visore (Tailwind neutral-900). */
+const VIEWER_BG = "23,23,23";
 
 export function imageGridForFrame(model: string, scan: string, frame: string, detect: typeof detectFaces = detectFaces) {
   if (!/^[\w-]+$/.test(model) || model.includes("..")) return { error: "modello non valido" };
@@ -341,7 +343,9 @@ export function imageGridForFrame(model: string, scan: string, frame: string, de
     const cached = JSON.parse(readFileSync(cachePath, "utf8"));
     if (cached.v === GRID_ALIGN_VERSION && cached.mtimes?.[0] === mtimes[0] && cached.mtimes?.[1] === mtimes[1]) return { ...cached.result, photoPose, measuredPhoto: measuredPhoto ?? null };
   }
-  const found = detect([modelPath, framePath]);
+  // la vista si compone sul fondo del visore (neutral-900), come la vede chi guarda: sul bianco i punti dell'occhio
+  // lontano si spostavano e a 45 gradi la testa usciva piu' grande del 9%. La foto non ha alpha: il fondo non conta.
+  const found = detect([modelPath, framePath], VIEWER_BG);
   const modelFace = found[modelPath], photoFace = found[framePath];
   if (!modelFace || !photoFace) return { error: "viso non trovato" };
   const transform = eyeSimilarity(modelFace, photoFace);

@@ -32,7 +32,9 @@ def landmarks(det, path):
     im = Image.open(path)
     if im.mode in ("RGBA", "LA", "P"):
         im = im.convert("RGBA")
-        bg = Image.new("RGBA", im.size, (255, 255, 255, 255))
+        # fondo su cui comporre l'alpha: bianco di default; FACE_BG="r,g,b" per comporre come lo mostra chi chiama
+        # (il visore: sul bianco i punti dell'occhio lontano di una vista a 45 gradi si spostavano, 133 px fra gli occhi contro 147)
+        bg = Image.new("RGBA", im.size, tuple(int(v) for v in os.environ.get("FACE_BG", "255,255,255").split(",")) + (255,))
         im = Image.alpha_composite(bg, im)
     rgb = np.ascontiguousarray(np.asarray(im.convert("RGB")))
     r = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))

@@ -213,7 +213,10 @@ describe("visore 3D a schermo intero", () => {
     expect(await (await app.request("/api/model3d/image/visore-grid/grid.json")).text()).toContain("image-grid");
     expect((await app.request("/api/model3d/image/visore-grid/%2e%2e%2fgrid.json")).status).toBe(404);
     const face = (dx: number): FacePoints => ({ w: 12, h: 12, eye_l: [3 + dx, 4], eye_r: [8 + dx, 4], chin: [5 + dx, 9] });
-    const aligned = imageGridForFrame("visore-grid", SCAN, "01-frontale.jpg", (paths) => ({ [paths[0]!]: face(0), [paths[1]!]: face(2) }));
+    let bgSeen: string | undefined;
+    const aligned = imageGridForFrame("visore-grid", SCAN, "01-frontale.jpg", (paths, bg) => ((bgSeen = bg), { [paths[0]!]: face(0), [paths[1]!]: face(2) }));
+    // la vista si compone sul fondo del visore, non sul bianco: sul bianco a 45 gradi la scala usciva del 9% piu' grande
+    expect(bgSeen).toBe("23,23,23");
     expect(aligned).toMatchObject({ gridView: { yaw: 3, pitch: 0 }, viewPose: { yaw: -4.8, pitch: 1.5 }, photoPose: { yaw: -4.9, pitch: 1.6 }, transform: { a: 1, b: 0, tx: 2, ty: 0 } });
   });
 
