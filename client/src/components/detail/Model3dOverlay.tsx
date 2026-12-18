@@ -18,25 +18,34 @@ export type Model3dAdjust = { dx: number; dy: number; s: number };
 /** Cosa fa il trascinamento sulla foto: niente (sposta la foto), ruota il modello, sposta il modello. */
 export type Model3dMode = "none" | "rotate" | "move";
 export const NO_ADJUST: Model3dAdjust = { dx: 0, dy: 0, s: 1 };
+/** Rotazione del giro di immagini rispetto alla posa della foto, in gradi. */
+export type GridOffset = { yaw: number; pitch: number };
+export const NO_OFFSET: GridOffset = { yaw: 0, pitch: 0 };
+/** Gradi per pixel di trascinamento e passi della griglia (3 gradi di imbardata, 5 di beccheggio). */
+const DEG_PER_PX = 0.35, YAW_STEP = 3, PITCH_STEP = 5;
 
 /** Sapere se il modello c'e' costa una lettura di cartella; la posa solo quando lo si accende. */
-export function useModel3d(photoId: string, versionNumber: number | null, on: boolean) {
+export function useModel3d(photoId: string, versionNumber: number | null, on: boolean, offset: GridOffset = NO_OFFSET) {
   const [info, setInfo] = useState<Model3dInfo | null>(null);
   const [loading, setLoading] = useState(false);
+  const shown = useRef("");
   useEffect(() => {
-    setInfo(null);
+    // Ruotando il giro resta la vista vecchia finche' arriva la nuova: si azzera solo cambiando foto o versione.
+    const key = `${photoId}|${versionNumber}|${on}`;
+    if (shown.current !== key) setInfo(null);
+    shown.current = key;
     if (versionNumber == null) return;
     let alive = true;
     setLoading(on);
     api
-      .model3d(photoId, versionNumber, on)
+      .model3d(photoId, versionNumber, on, offset)
       .then((r) => alive && setInfo(r))
       .catch((e) => alive && setInfo({ available: true, file: "", url: "", error: String(e?.message ?? e) }))
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
-  }, [photoId, versionNumber, on]);
+  }, [photoId, versionNumber, on, offset.yaw, offset.pitch]);
   return { info, loading };
 }
 
@@ -51,6 +60,8 @@ export function Model3dOverlay({
   onAdjust,
   onSplatFail,
   splatFailed,
+  gridOffset = NO_OFFSET,
+  onGridOffset,
 }: {
   info: Model3dInfo & { transform: NonNullable<Model3dInfo["transform"]>; version: { w: number; h: number }; model: { w: number; h: number } };
   box: OverlayBox;
@@ -63,6 +74,9 @@ export function Model3dOverlay({
   /** Lo splat non si puo' disegnare (WebGL assente, file illeggibile): si ripiega sul PNG. */
   onSplatFail: (why: string) => void;
   splatFailed: boolean;
+  /** Giro di immagini: «ruota» passa da una vista all'altra della griglia, dentro i suoi limiti. */
+  gridOffset?: GridOffset;
+  onGridOffset?: (o: GridOffset) => void;
 }) {
   const editing = mode === "move";
   const { a, b, tx, ty } = info.transform;
@@ -95,6 +109,8 @@ export function Model3dOverlay({
   }, [editing]);
 
   const drag = useRef<{ x: number; y: number; start: Model3dAdjust } | null>(null);
+  const turn = useRef<{ x: number; y: number; start: GridOffset } | null>(null);
+  const grid = info.grid;
   return (
     <>
       {useSplat ? (
@@ -136,6 +152,30 @@ export function Model3dOverlay({
             transform: `matrix(${m.join(",")})`,
             opacity,
           }}
+        />
+      )}
+      {grid && mode === "rotate" && onGridOffset && (
+        <div
+          data-no-zoom
+          data-testid="model3d-grid-rotate"
+          className="absolute inset-0 cursor-grab"
+          style={{ touchAction: "none" }}
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            turn.current = { x: e.clientX, y: e.clientY, start: gridOffset };
+          }}
+          onPointerMove={(e) => {
+            const t = turn.current;
+            if (!t) return;
+            // a destra la faccia gira verso destra (yaw +, testa verso la propria sinistra), in su guarda in su
+            const lim = grid.limits;
+            const clamp = (v: number, r: [number, number] | undefined, at: number) => (r ? Math.min(r[1] - at, Math.max(r[0] - at, v)) : v);
+            const yaw = Math.round(clamp(t.start.yaw + (e.clientX - t.x) * DEG_PER_PX, lim?.yaw, grid.photoPose.yaw) / YAW_STEP) * YAW_STEP;
+            const pitch = Math.round(clamp(t.start.pitch - (e.clientY - t.y) * DEG_PER_PX, lim?.pitch, grid.photoPose.pitch) / PITCH_STEP) * PITCH_STEP;
+            if (yaw !== gridOffset.yaw || pitch !== gridOffset.pitch) onGridOffset({ yaw, pitch });
+          }}
+          onPointerUp={() => (turn.current = null)}
+          onPointerCancel={() => (turn.current = null)}
         />
       )}
       {editing && (

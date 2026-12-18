@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app } from "../server/app.ts";
 import { db } from "../server/db.ts";
-import { findModel, frameOptics, imageGridForFrame, listModels, listScans, model3dFor, nominalPose, similarity, type FacePoints, type Optics, type Pt, splatHeadCenter, eyeSimilarity } from "../server/model3d.ts";
+import { findModel, fitLine, frameOptics, gridPoseFit, imageGridForFrame, opticsAngles, listModels, listScans, model3dFor, nominalPose, similarity, type FacePoints, type Optics, type Pt, splatHeadCenter, eyeSimilarity } from "../server/model3d.ts";
 import { currentProjectId, dirs, refsDir } from "../server/project.ts";
 import { importVersion } from "../server/lab.ts";
 
@@ -203,10 +203,12 @@ describe("visore 3D a schermo intero", () => {
     expect(v.models.some((x: { name: string }) => x.name === "visore-prova")).toBe(true);
   });
 
-  test("elenca le griglie senza renderle predefinite, serve solo i loro asset e allinea la posa misurata", async () => {
+  test("la griglia e' il modello predefinito, serve solo i suoi asset e allinea la posa misurata", async () => {
     setupGrid();
     const models = listModels();
-    expect(models[0]).toMatchObject({ name: "visore-prova", kind: "splat" });
+    // il giro di PanoHead e' il predefinito; gli splat restano nel menu
+    expect(models[0]).toMatchObject({ name: "visore-grid", kind: "image-grid" });
+    expect(models.some((m) => m.name === "visore-prova" && m.kind === "splat")).toBe(true);
     const grid = models.find((m) => m.name === "visore-grid");
     expect(grid).toMatchObject({ kind: "image-grid", yaw: { min: -3, max: 3, step: 3 }, coverage: { yaw: [-3, 3], pitch: [-10, 25] } });
     expect(findModel("visore-grid")).toBeNull();
@@ -218,6 +220,48 @@ describe("visore 3D a schermo intero", () => {
     // la vista si compone sul fondo del visore, non sul bianco: sul bianco a 45 gradi la scala usciva del 9% piu' grande
     expect(bgSeen).toBe("23,23,23");
     expect(aligned).toMatchObject({ gridView: { yaw: 3, pitch: 0 }, viewPose: { yaw: -4.8, pitch: 1.5 }, photoPose: { yaw: -4.9, pitch: 1.6 }, transform: { a: 1, b: 0, tx: 2, ty: 0 } });
+  });
+
+  test("sopra una versione la griglia prende la vista della posa della foto, portata sulle pose misurate", () => {
+    setupGrid();
+    const root = join(refsDir(), "3d-visore-grid");
+    const manifest = JSON.parse(readFileSync(join(root, "grid.json"), "utf8"));
+    writeFileSync(join(root, "grid.json"), JSON.stringify({ ...manifest, pose_landmarks: "visore-prova" }));
+    writeFileSync(join(refsDir(), SCAN, "frames", "13-girato-sx-15.jpg"), "jpg finto");
+    // camere sintetiche: face_pose vede (yaw, pitch) grezzi, la griglia li ha misurati con yaw' = -yaw - 5, pitch' = -0,8·pitch + 9,6
+    const raw: Record<string, [number, number]> = { "01-frontale.jpg": [0, 10], "09-girato-sx-45-su-12.jpg": [-45, 20], "13-girato-sx-15.jpg": [-10, 5], versione: [-5, 10] };
+    const grid = (r: [number, number]): Pt => [-r[0] - 5, -0.8 * r[1] + 9.6];
+    writeFileSync(join(root, "poses.json"), JSON.stringify({ frames: Object.fromEntries(["01-frontale.jpg", "09-girato-sx-45-su-12.jpg", "13-girato-sx-15.jpg"].map((f) => [f, grid(raw[f]!)])) }));
+    const center = [0.1, 0.2, 0.3];
+    const cam = ([y, p]: [number, number]): Optics => {
+      const r = 0.4, Y = (y * Math.PI) / 180, P = (p * Math.PI) / 180;
+      const d = [Math.sin(Y) * Math.cos(P) * r, -Math.sin(P) * r, -Math.cos(Y) * Math.cos(P) * r];
+      return { ok: true, reason: null, f35: 24, f_px: 1200, R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: d.map((v, i) => -(v + center[i]!)), rms_px: 2, w: 12, h: 12 };
+    };
+    expect(opticsAngles(cam([-30, 12]), center).yaw).toBeCloseTo(-30, 6);
+    expect(opticsAngles(cam([-30, 12]), center).pitch).toBeCloseTo(12, 6);
+    expect(fitLine([[0, 1], [1, 3], [2, 5]])).toMatchObject({ k: 2, c: 1, maxRes: 0 });
+    const pose = (img: string) => cam(raw[Object.keys(raw).find((k) => img.endsWith(k)) ?? "versione"]!);
+    const fit = gridPoseFit("visore-grid", pose)!;
+    expect(fit.yaw.k).toBeCloseTo(-1, 6);
+    expect(fit.yaw.c).toBeCloseTo(-5, 6);
+    expect(fit.pitch.k).toBeCloseTo(-0.8, 6);
+    // una versione: posa (0; 1,6) nella griglia -> la vista y0, posata coi due occhi
+    const src = join(refsDir(), "versione-griglia.png");
+    writeFileSync(src, "png finto");
+    const { version } = importVersion(currentProjectId(), PHOTO, src);
+    const face = (dx: number): FacePoints => ({ w: 12, h: 12, eye_l: [3 + dx, 4], eye_r: [8 + dx, 4], chin: [5 + dx, 9] });
+    const detect = (paths: string[]) => ({ [paths[0]!]: face(0), [paths[1]!]: face(1) });
+    const on = model3dFor(PHOTO, version, { align: true, detect, pose });
+    expect(on).toMatchObject({ kind: "image-grid", grid: { gridView: { yaw: 0, pitch: 0 }, limits: { yaw: [-3, 3] } }, transform: { a: 1, b: 0, tx: 1, ty: 0 } });
+    if (!on.available || !on.grid) throw new Error("griglia assente");
+    expect(on.grid.photoPose.yaw).toBeCloseTo(0, 6);
+    expect(on.grid.photoPose.pitch).toBeCloseTo(1.6, 6);
+    // ruotando oltre il limite il giro si ferma a -3 e prende la vista misurata piu' vicina
+    const turned = model3dFor(PHOTO, version, { align: true, detect, pose, offset: { yaw: -30, pitch: 0 } });
+    expect(turned).toMatchObject({ grid: { target: { yaw: -3 }, gridView: { yaw: 3, pitch: 0 }, viewPose: { yaw: -4.8, pitch: 1.5 } } });
+    rmSync(join(dirs().DATA_DIR, "model3d", "_frames", "visore-prova"), { recursive: true, force: true });
+    rmSync(join(refsDir(), "3d-visore-grid"), { recursive: true, force: true });
   });
 
   test("la posa di una foto si calcola una volta e poi viene dalla cache", () => {

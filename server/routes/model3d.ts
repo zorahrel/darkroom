@@ -14,7 +14,10 @@ model3dRoutes.get("/api/model3d", (c) => {
   try {
     const model = c.req.query("model");
     if (model && !/^[\w.-]+$/.test(model)) return c.json({ error: "model non valido" }, 400);
-    return c.json(model3dFor(photo, version, { align: c.req.query("align") === "1", model }));
+    // dyaw/dpitch: rotazione chiesta dall'overlay rispetto alla posa della foto (solo per il giro di immagini)
+    const deg = (q: string | undefined) => (Number.isFinite(Number(q)) ? Math.max(-180, Math.min(180, Number(q))) : 0);
+    const offset = { yaw: deg(c.req.query("dyaw")), pitch: deg(c.req.query("dpitch")) };
+    return c.json(model3dFor(photo, version, { align: c.req.query("align") === "1", model, offset }));
   } catch (e) {
     return c.json({ available: true, error: (e as Error).message }, 500);
   }

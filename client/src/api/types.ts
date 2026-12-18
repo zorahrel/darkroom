@@ -878,4 +878,11 @@ export type Model3dInfo =
       version?: { w: number; h: number };
       model?: { w: number; h: number };
       error?: string;
+      /** Il giro di immagini di PanoHead: la vista della griglia piu' vicina alla posa della foto, allineata sugli occhi. */
+      kind?: "image-grid";
+      grid?: {
+        model: string; photoPose: Model3dView; target: Model3dView; viewPose: Model3dView; gridView: Model3dView;
+        limits: Model3dCoverage | null;
+      };
     };
+export type Model3dView = { yaw: number; pitch: number };

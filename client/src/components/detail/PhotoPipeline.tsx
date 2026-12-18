@@ -6,7 +6,7 @@ import { AnnotationLayer } from "../AnnotationLayer";
 import { FullscreenView } from "./FullscreenView";
 import { ZoomStage } from "./ZoomStage";
 import { DefectList, DefectOverlay, useAgentMarks } from "./DefectMarks";
-import { Model3dControls, Model3dOverlay, NO_ADJUST, useModel3d, type Model3dAdjust, type Model3dMode } from "./Model3dOverlay";
+import { Model3dControls, Model3dOverlay, NO_ADJUST, NO_OFFSET, useModel3d, type GridOffset, type Model3dAdjust, type Model3dMode } from "./Model3dOverlay";
 import { DESTINATIONS, IgAvatarPreview, IgProfilePreview, type Destination } from "./DestinationPreview";
 import type { Ingresso } from "../../api/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -486,10 +486,12 @@ export function PhotoPipeline({
   const [modelMode, setModelMode] = useState<Model3dMode>("none");
   const [modelReset, setModelReset] = useState(0);
   const [splatFailed, setSplatFailed] = useState<string | null>(null);
-  const model3d = useModel3d(photoId, versionNumber ?? null, model3dOn);
+  const [gridOffset, setGridOffset] = useState<GridOffset>(NO_OFFSET);
+  const model3d = useModel3d(photoId, versionNumber ?? null, model3dOn, gridOffset);
   useEffect(() => {
     setModelAdjust(NO_ADJUST);
     setModelMode("none");
+    setGridOffset(NO_OFFSET);
   }, [photoId, versionNumber]);
   const modelInfo = model3d.info;
   const modelReady =
@@ -499,8 +501,15 @@ export function PhotoPipeline({
   const modelStatus = model3d.loading ? "stimo l'ottica e allineo il modello…" : modelInfo?.error ?? null;
   const optics = modelInfo?.available ? modelInfo.optics : undefined;
   const splatOn = !!(modelInfo?.available && modelInfo.splatUrl && optics?.ok && !splatFailed);
-  const opticsLabel = !modelInfo?.available || model3d.loading
+  const deg = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v)}°`;
+  const gridInfo = modelInfo?.available ? modelInfo.grid : undefined;
+  const opticsLabel = !modelInfo?.available || (model3d.loading && !gridInfo)
     ? null
+    : gridInfo
+      ? {
+          text: `giro PanoHead · vista ${deg(gridInfo.viewPose.yaw)} ${deg(gridInfo.viewPose.pitch)} · foto ${deg(gridInfo.photoPose.yaw)} ${deg(gridInfo.photoPose.pitch)}`,
+          title: "Posa della foto stimata e portata sulle pose misurate della griglia; allineato sui due occhi; ruota entro i limiti del giro",
+        }
     : optics?.ok
       ? {
           text: `${optics.f35.toFixed(1).replace(".", ",")} mm eq. · errore ${optics.rms_px.toFixed(1).replace(".", ",")} px${splatOn ? "" : " · disegno piatto"}`,
@@ -545,6 +554,8 @@ export function PhotoPipeline({
                       onAdjust={setModelAdjust}
                       onSplatFail={setSplatFailed}
                       splatFailed={!!splatFailed}
+                      gridOffset={gridOffset}
+                      onGridOffset={setGridOffset}
                     />
                   )}
                   {defectsOn && agentMarks.size && (
@@ -659,11 +670,12 @@ export function PhotoPipeline({
             onOpacity={setModelOpacity}
             mode={modelMode}
             onMode={setModelMode}
-            canRotate={splatOn}
+            canRotate={splatOn || !!gridInfo}
             adjust={modelAdjust}
             onAdjust={setModelAdjust}
             onReset={() => {
               setModelAdjust(NO_ADJUST);
+              setGridOffset(NO_OFFSET);
               setModelReset((n) => n + 1);
             }}
             status={modelStatus}

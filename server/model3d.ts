@@ -100,7 +100,14 @@ export type Model3d =
       version?: { w: number; h: number };
       model?: { w: number; h: number };
       error?: string;
+      kind?: "image-grid";
+      grid?: GridPlacement;
     };
+
+type View = { yaw: number; pitch: number };
+/** Dove sta la foto e quale vista della griglia le si mette sopra (convenzione della griglia: yaw + = testa girata
+ *  verso la propria sinistra, pitch + = sguardo in su). */
+export type GridPlacement = { model: string; photoPose: View; target: View; viewPose: View; gridView: View; limits: Coverage | null };
 
 /**
  * Allineamento per versione, in cache su disco (data/model3d/<foto>/v<N>.json): MediaPipe costa
@@ -109,8 +116,10 @@ export type Model3d =
 export function model3dFor(
   photoId: string,
   version: number,
-  opts: { align: boolean; model?: string; detect?: typeof detectFaces; pose?: typeof estimatePose },
+  opts: { align: boolean; model?: string; detect?: typeof detectFaces; pose?: typeof estimatePose; offset?: View },
 ): Model3d {
+  const gridName = opts.model ? (isGrid(opts.model) ? opts.model : null) : (gridNames()[0] ?? null);
+  if (gridName) return gridModel3dFor(photoId, version, gridName, opts);
   const file = findModel(opts.model);
   if (!file) return { available: false };
   const comp = companions(file);
@@ -268,8 +277,9 @@ export function listModels(): ModelEntry[] {
       } catch { return []; }
     })
     .sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name));
-  // The first entry is the newest splat: an image grid must never become the default model.
-  return [...splats, ...grids];
+  // Il giro di immagini di PanoHead e' il predefinito (decisione di Attilio, 19/12): somiglia piu' degli splat,
+  // che restano nel menu.
+  return [...grids, ...splats];
 }
 
 /** Limiti di vista della griglia (grid.json "limits"): fuori il render di PanoHead non e' pulito, il visore si ferma. */
@@ -285,6 +295,8 @@ type ImageGridManifest = {
   pitch: { min: number; max: number; step: number };
   views: string; low: string; frontal: string; limits?: { yaw: [number, number]; pitch: [number, number] };
   measured?: Record<string, [number, number, string] | null>;
+  /** Modello coi punti 3D del viso con cui si stima la posa di una foto qualunque (scripts/face_pose.py). */
+  pose_landmarks?: string;
 };
 
 function imageGridUrl(name: string, asset: string): string {
@@ -311,18 +323,12 @@ const GRID_ALIGN_VERSION = 3;
 /** Colore di fondo del visore (Tailwind neutral-900). */
 const VIEWER_BG = "23,23,23";
 
-export function imageGridForFrame(model: string, scan: string, frame: string, detect: typeof detectFaces = detectFaces) {
-  if (!/^[\w-]+$/.test(model) || model.includes("..")) return { error: "modello non valido" };
-  const framePath = scanFramePath(scan, frame);
-  const folder = resolve(refsDir(), `3d-${model}`);
-  const manifestPath = join(folder, "grid.json");
-  const posesPath = join(folder, "poses.json");
-  if (!framePath || !existsSync(manifestPath)) return { error: "griglia o fotogramma non trovato" };
-  const grid = JSON.parse(readFileSync(manifestPath, "utf8")) as ImageGridManifest;
-  const measuredPhoto = existsSync(posesPath) ? JSON.parse(readFileSync(posesPath, "utf8")).frames?.[frame] as Pt | null : null;
-  const photoPose = measuredPhoto ? { yaw: measuredPhoto[0], pitch: measuredPhoto[1] } : nominalPose(frame);
+type GridRow = { key: string; path: string; yaw: number; pitch: number; gridYaw: number; gridPitch: number; score: number; measured: boolean };
+
+/** La vista della griglia con la posa misurata piu' vicina a `target`. */
+function nearestGridView(model: string, grid: ImageGridManifest, photoPose: View): GridRow | null {
   const keys = grid.views.match(/\{yaw\}|\{pitch\}/g);
-  if (!keys || !grid.yaw || !grid.pitch) return { error: "griglia non valida" };
+  if (!keys || !grid.yaw || !grid.pitch) return null;
   const rows: { key: string; path: string; yaw: number; pitch: number; gridYaw: number; gridPitch: number; score: number; measured: boolean }[] = [];
   const wrapDistance = (a: number, b: number) => Math.abs((((a - b) % 360) + 540) % 360 - 180);
   for (let yaw = grid.yaw.min; yaw <= grid.yaw.max; yaw += grid.yaw.step) for (let pitch = grid.pitch.min; pitch <= grid.pitch.max; pitch += grid.pitch.step) {
@@ -333,15 +339,18 @@ export function imageGridForFrame(model: string, scan: string, frame: string, de
     if (!path) continue;
     rows.push({ key, path, yaw: pose.yaw, pitch: pose.pitch, gridYaw: yaw, gridPitch: pitch, score: Math.hypot(wrapDistance(pose.yaw, photoPose.yaw), pose.pitch - photoPose.pitch), measured: !!raw });
   }
-  const selected = rows.sort((a, b) => a.score - b.score)[0];
-  if (!selected) return { error: "nessuna vista disponibile" };
-  const modelPath = selected.path;
-  const cacheDir = join(dirs().DATA_DIR, "model3d", "_grid", model);
-  const cachePath = join(cacheDir, `${scan}-${frame}-${selected.key}.json`);
+  return rows.sort((a, b) => a.score - b.score)[0] ?? null;
+}
+
+type GridAligned = { url: string; key: string; viewPose: View; gridView: View; viewWasMeasured: boolean; transform: Similarity; image: { w: number; h: number }; photo: { w: number; h: number } };
+
+/** La vista scelta posata sulla foto coi due occhi (scala dalla loro distanza, posizione dal loro centro), in cache su disco. */
+function alignGridView(model: string, grid: ImageGridManifest, selected: GridRow, photoPath: string, cachePath: string, detect: typeof detectFaces): GridAligned | { error: string } {
+  const modelPath = selected.path, framePath = photoPath;
   const mtimes = [statSync(modelPath).mtimeMs, statSync(framePath).mtimeMs];
   if (existsSync(cachePath)) {
     const cached = JSON.parse(readFileSync(cachePath, "utf8"));
-    if (cached.v === GRID_ALIGN_VERSION && cached.mtimes?.[0] === mtimes[0] && cached.mtimes?.[1] === mtimes[1]) return { ...cached.result, photoPose, measuredPhoto: measuredPhoto ?? null };
+    if (cached.v === GRID_ALIGN_VERSION && cached.mtimes?.[0] === mtimes[0] && cached.mtimes?.[1] === mtimes[1]) return cached.result;
   }
   // la vista si compone sul fondo del visore (neutral-900), come la vede chi guarda: sul bianco i punti dell'occhio
   // lontano si spostavano e a 45 gradi la testa usciva piu' grande del 9%. La foto non ha alpha: il fondo non conta.
@@ -354,9 +363,151 @@ export function imageGridForFrame(model: string, scan: string, frame: string, de
     key: selected.key, viewPose: { yaw: selected.yaw, pitch: selected.pitch }, gridView: { yaw: selected.gridYaw, pitch: selected.gridPitch }, viewWasMeasured: selected.measured,
     transform, image: { w: modelFace.w, h: modelFace.h }, photo: { w: photoFace.w, h: photoFace.h },
   };
-  mkdirSync(cacheDir, { recursive: true });
+  mkdirSync(join(cachePath, ".."), { recursive: true });
   writeFileSync(cachePath, JSON.stringify({ v: GRID_ALIGN_VERSION, mtimes, result }));
-  return { ...result, photoPose, measuredPhoto: measuredPhoto ?? null };
+  return result;
+}
+
+export function imageGridForFrame(model: string, scan: string, frame: string, detect: typeof detectFaces = detectFaces) {
+  if (!/^[\w-]+$/.test(model) || model.includes("..")) return { error: "modello non valido" };
+  const framePath = scanFramePath(scan, frame);
+  const folder = resolve(refsDir(), `3d-${model}`);
+  const manifestPath = join(folder, "grid.json");
+  const posesPath = join(folder, "poses.json");
+  if (!framePath || !existsSync(manifestPath)) return { error: "griglia o fotogramma non trovato" };
+  const grid = JSON.parse(readFileSync(manifestPath, "utf8")) as ImageGridManifest;
+  const measuredPhoto = existsSync(posesPath) ? JSON.parse(readFileSync(posesPath, "utf8")).frames?.[frame] as Pt | null : null;
+  const photoPose = measuredPhoto ? { yaw: measuredPhoto[0], pitch: measuredPhoto[1] } : nominalPose(frame);
+  const selected = nearestGridView(model, grid, photoPose);
+  if (!selected) return { error: "nessuna vista disponibile" };
+  const r = alignGridView(model, grid, selected, framePath, join(dirs().DATA_DIR, "model3d", "_grid", model, `${scan}-${frame}-${selected.key}.json`), detect);
+  return "error" in r ? r : { ...r, photoPose, measuredPhoto: measuredPhoto ?? null };
+}
+
+/** Le griglie nei refs, la piu' recente per prima. */
+function gridNames(): string[] {
+  const dir = refsDir();
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((n) => /^3d-[\w-]+$/.test(n) && existsSync(join(dir, n, "grid.json")))
+    .map((n) => [n.slice(3), statSync(join(dir, n, "grid.json")).mtimeMs] as const)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([n]) => n);
+}
+function isGrid(name: string): boolean {
+  return /^[\w-]+$/.test(name) && existsSync(join(refsDir(), `3d-${name}`, "grid.json"));
+}
+
+/** Da dove la camera della foto guarda i punti del viso del modello: la formula del visore (viewAngles.ts),
+ *  camera = -Rᵀt rispetto al loro centro, yaw = atan2(dx, -dz), pitch = atan2(-dy, |dxz|). */
+export function opticsAngles(o: Pick<Optics, "R" | "t">, center: number[]): View {
+  const { R, t } = o;
+  const d = [0, 1, 2].map((j) => -(R[j]! * t[0]! + R[3 + j]! * t[1]! + R[6 + j]! * t[2]!) - (center[j] ?? 0));
+  const DEG = 180 / Math.PI;
+  return { yaw: Math.atan2(d[0]!, -d[2]!) * DEG, pitch: Math.atan2(-d[1]!, Math.hypot(d[0]!, d[2]!)) * DEG };
+}
+
+/** Retta ai minimi quadrati y = k·x + c, con lo scarto massimo. */
+export function fitLine(pairs: [number, number][]): { k: number; c: number; maxRes: number } | null {
+  if (pairs.length < 3) return null;
+  const n = pairs.length, mx = pairs.reduce((s, p) => s + p[0], 0) / n, my = pairs.reduce((s, p) => s + p[1], 0) / n;
+  const sxx = pairs.reduce((s, p) => s + (p[0] - mx) ** 2, 0);
+  if (sxx < 1e-6) return null;
+  const k = pairs.reduce((s, p) => s + (p[0] - mx) * (p[1] - my), 0) / sxx, c = my - k * mx;
+  return { k, c, maxRes: Math.max(...pairs.map((p) => Math.abs(p[1] - (k * p[0] + c)))) };
+}
+
+type PoseFit = { landmarks: string; center: number[]; yaw: NonNullable<ReturnType<typeof fitLine>>; pitch: NonNullable<ReturnType<typeof fitLine>>; n: number };
+const poseFits = new Map<string, { key: string; fit: PoseFit | null }>();
+/**
+ * Dalla posa di face_pose.py (camera rispetto ai punti di uno splat) alla posa della griglia (misurata da PanoHead):
+ * hanno segno opposto e scostamenti diversi (sulla scansione del 08/12: yaw_griglia = -1,02·yaw - 4,8,
+ * pitch_griglia = -0,82·pitch + 9,1). La retta si ricava dalle foto della scansione, che hanno tutte e due le pose.
+ */
+export function gridPoseFit(model: string, pose: typeof estimatePose = estimatePose): PoseFit | null {
+  const folder = join(refsDir(), `3d-${model}`);
+  const posesFile = join(folder, "poses.json");
+  if (!existsSync(posesFile)) return null;
+  const grid = JSON.parse(readFileSync(join(folder, "grid.json"), "utf8")) as ImageGridManifest;
+  const lmModel = grid.pose_landmarks ?? listModels().find((m) => m.kind === "splat" && m.poseable)?.name;
+  if (!lmModel || !/^[\w-]+$/.test(lmModel)) return null;
+  const lmFile = join(refsDir(), `3d-${lmModel}-landmarks.json`);
+  if (!existsSync(lmFile)) return null;
+  const frames = (JSON.parse(readFileSync(posesFile, "utf8")).frames ?? {}) as Record<string, Pt | null>;
+  const scan = listScans()
+    .map((s) => ({ s, n: s.frames.filter((f) => frames[f.file]).length }))
+    .sort((a, b) => b.n - a.n)[0];
+  if (!scan || scan.n < 3) return null;
+  const key = `${refsDir()}|${statSync(posesFile).mtimeMs}|${statSync(lmFile).mtimeMs}|${scan.s.name}`;
+  const hit = poseFits.get(model);
+  if (hit && hit.key === key) return hit.fit;
+  const center = JSON.parse(readFileSync(lmFile, "utf8")).center as number[];
+  const yp: [number, number][] = [], pp: [number, number][] = [];
+  for (const f of scan.s.frames) {
+    const m = frames[f.file];
+    const o = m ? frameOptics(lmModel, scan.s.name, f.file, pose).optics : null;
+    if (!m || !o?.ok || !o.R) continue;
+    const a = opticsAngles(o, center);
+    yp.push([a.yaw, m[0]]);
+    pp.push([a.pitch, m[1]]);
+  }
+  const y = fitLine(yp), p = fitLine(pp);
+  const fit = y && p ? { landmarks: lmModel, center, yaw: y, pitch: p, n: yp.length } : null;
+  poseFits.set(model, { key, fit });
+  return fit;
+}
+
+/** Il giro di immagini sopra una versione: posa della foto, vista piu' vicina dentro i limiti, allineata sugli occhi. */
+function gridModel3dFor(
+  photoId: string,
+  version: number,
+  model: string,
+  opts: { align: boolean; detect?: typeof detectFaces; pose?: typeof estimatePose; offset?: View },
+): Model3d {
+  const grid = JSON.parse(readFileSync(join(refsDir(), `3d-${model}`, "grid.json"), "utf8")) as ImageGridManifest;
+  const base = { available: true as const, kind: "image-grid" as const, file: `3d-${model}`, url: imageGridUrl(model, grid.frontal) };
+  if (!opts.align) return base;
+  const row = db()
+    .query<{ image_path: string }, [string, number]>("SELECT image_path FROM versions WHERE photo_id = ? AND version_number = ?")
+    .get(photoId, version);
+  if (!row || !existsSync(row.image_path)) return { ...base, error: "versione senza file" };
+  const fit = gridPoseFit(model, opts.pose ?? estimatePose);
+  if (!fit) return { ...base, error: "posa della foto non stimabile: mancano le pose della scansione" };
+  const lmFile = join(refsDir(), `3d-${fit.landmarks}-landmarks.json`);
+  const cacheDir = join(dirs().DATA_DIR, "model3d", photoId);
+  const posePath = join(cacheDir, `v${version}-pose-${fit.landmarks}.json`);
+  const vm = statSync(row.image_path).mtimeMs, lm = statSync(lmFile).mtimeMs;
+  let optics: Optics | null | undefined;
+  if (existsSync(posePath)) {
+    const c = JSON.parse(readFileSync(posePath, "utf8"));
+    if (c.vm === vm && c.lm === lm) optics = c.optics;
+  }
+  if (optics === undefined) {
+    try {
+      optics = (opts.pose ?? estimatePose)(row.image_path, lmFile);
+    } catch {
+      optics = null;
+    }
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(posePath, JSON.stringify({ vm, lm, optics }));
+  }
+  if (!optics?.ok || !optics.R) return { ...base, error: "posa della foto non stimata" };
+  const raw = opticsAngles(optics, fit.center);
+  const photoPose = { yaw: fit.yaw.k * raw.yaw + fit.yaw.c, pitch: fit.pitch.k * raw.pitch + fit.pitch.c };
+  const limits = readGridLimits(grid);
+  const clampTo = (v: number, r?: [number, number]) => (r ? Math.min(r[1], Math.max(r[0], v)) : v);
+  const target = {
+    yaw: clampTo(photoPose.yaw + (opts.offset?.yaw ?? 0), limits?.yaw),
+    pitch: clampTo(photoPose.pitch + (opts.offset?.pitch ?? 0), limits?.pitch),
+  };
+  const selected = nearestGridView(model, grid, target);
+  if (!selected) return { ...base, error: "nessuna vista disponibile" };
+  const r = alignGridView(model, grid, selected, row.image_path, join(cacheDir, `v${version}-grid-${model}-${selected.key}.json`), opts.detect ?? detectFaces);
+  if ("error" in r) return { ...base, error: r.error };
+  return {
+    ...base, url: r.url, transform: r.transform, version: r.photo, model: r.image, optics: null,
+    grid: { model, photoPose, target, viewPose: r.viewPose, gridView: r.gridView, limits },
+  };
 }
 
 /** Posa dichiarata dal nome del fotogramma ("09-girato-sx-45-su-12"): yaw positivo = testa
