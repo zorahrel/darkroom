@@ -2,6 +2,7 @@ import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "reac
 import { mediaUrl, type LibraryClip } from "./api";
 import { timecode } from "../video/time";
 import { shuttle } from "./logic";
+import { previewMuted } from "./preview/audio";
 import type { Marks } from "./EditLibrary";
 
 /**
@@ -88,7 +89,7 @@ export default function SourceMonitor({ clip, fps, marks, setMarks, onInsert, ap
   const span = (m.out ?? dur) - (m.in ?? 0);
   return (
     <div className="flex flex-col items-center w-full min-h-0" data-testid="source-monitor">
-      <video ref={v} key={clip.id} src={mediaUrl(clip.id)} playsInline preload="auto"
+      <video ref={v} key={clip.id} src={mediaUrl(clip.id)} playsInline preload="auto" muted={previewMuted()}
              onLoadedMetadata={(e) => { setDur(e.currentTarget.duration); e.currentTarget.currentTime = m.in ?? 0; }}
              onTimeUpdate={(e) => setT(e.currentTarget.currentTime)}
              onPause={() => setRate((r) => (r > 0 ? 0 : r))}
