@@ -273,8 +273,9 @@ export default function CurvePanel({ item, fps, srcDur, ctx }: {
       </Row>
 
       <Row label="">
-        <span className="text-[10px] text-neutral-400 leading-snug">
-          Trascina i punti · ⇧ blocca un asse · ⌥ fine · doppio clic aggiunge · ⌥-clic o canc toglie
+        <span className="min-w-0 truncate whitespace-nowrap text-[10px] text-neutral-400" data-testid="curve-help"
+              title="trascina i punti · ⇧ blocca un asse · ⌥ movimento fine · doppio clic aggiunge un punto · ⌥-clic o canc toglie il punto scelto">
+          ⇧ asse · ⌥ fine · doppio clic aggiunge · canc toglie
         </span>
       </Row>
     </div>

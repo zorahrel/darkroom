@@ -88,8 +88,10 @@ export default function HistoryPanel({ line, dropped, onJump, onRestore, onClose
                 data-head={isHead ? "1" : "0"} data-future={isFuture ? "1" : "0"} aria-current={isHead ? "step" : undefined}
                 title={isHead ? `sei qui: ${s.label}` : isFuture ? `rifai fino a qui: ${s.label}` : `torna a: ${s.label}`}
                 className={`w-full flex items-center gap-2 px-3 py-1.5 text-left transition-colors ${
-                  isHead ? "bg-neutral-800 text-neutral-50" : "hover:bg-neutral-900 text-neutral-200"} ${isFuture ? "opacity-45" : ""}`}>
-          <Strip plan={s.plan} />
+                  isHead ? "bg-neutral-800 text-neutral-50" : isFuture ? "hover:bg-neutral-900 text-neutral-400 italic" : "hover:bg-neutral-900 text-neutral-200"}`}>
+          {/* A step to redo is told apart by the faded strip and the italic, not by fading the text:
+              an opacity on the row put its text at 2.4-3.8:1, under the 4.5 the editor holds. */}
+          <span className={`shrink-0 flex ${isFuture ? "opacity-45" : ""}`}><Strip plan={s.plan} /></span>
           <span className="min-w-0 flex-1">
             {/* What changed first; the piece goes to the second line, so the rows differ where they are read. */}
             <span className="flex items-baseline gap-2">
@@ -97,7 +99,7 @@ export default function HistoryPanel({ line, dropped, onJump, onRestore, onClose
               {isHead && <span className="text-[10px] text-orange-300 shrink-0 whitespace-nowrap">sei qui</span>}
             </span>
             <span className="block truncate whitespace-nowrap text-[10px] text-neutral-400 tabular-nums leading-tight mt-0.5">
-              {t.piece ? <span className="text-neutral-300">«{t.piece}» · </span> : null}
+              {t.piece ? <span className={isFuture ? undefined : "text-neutral-300"}>«{t.piece}» · </span> : null}
               {when(s.at)} · {who(s)} · {secs(planDuration(s.plan))} · {piecesLabel(pieces(s.plan))}
             </span>
           </span>
