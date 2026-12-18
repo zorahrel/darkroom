@@ -19,7 +19,7 @@
  *   E2E_LAYOUT_PORT (3549) backend, E2E_LAYOUT_WEB (4529) client of the video test.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Browser, type Page } from "playwright/test";
@@ -113,6 +113,9 @@ const measure = (page: Page) => page.evaluate((ids) => {
   const curve: Record<string, ElemMeasure> = {};
   for (const id of ids) curve[id] = visible(q(id));
   curve["nome-pezzo"] = visible(q("edit-inspector")?.querySelector("input") ?? null);
+  // The help line under the curve: reported (misure.json), not one of the elements that fail the spec.
+  const hint = [...aside.querySelectorAll("span")].find((e) => e.children.length === 0 && (e.textContent ?? "").startsWith("Trascina i punti")) ?? null;
+  const hintLine = visible(hint);
   const header = document.querySelector('[data-testid="edit-editor"] header') as HTMLElement | null;
   const tabs = q("monitor-tabs-bar");
   const canvas = q("edit-preview-canvas") as HTMLCanvasElement | null;
@@ -125,6 +128,7 @@ const measure = (page: Page) => page.evaluate((ids) => {
   }
   const hb = header?.getBoundingClientRect(), tb = tabs?.getBoundingClientRect(), cb = canvas?.getBoundingClientRect();
   return {
+    hintLine,
     inspectorWidth: +ar.width.toFixed(1),
     asideScrollTop: aside.scrollTop, asideScrollHeight: aside.scrollHeight, asideClientHeight: aside.clientHeight,
     canvas: box(canvas), image,
@@ -138,9 +142,13 @@ const measure = (page: Page) => page.evaluate((ids) => {
 
 type Measures = Awaited<ReturnType<typeof measure>>;
 const all: Record<string, { state: Record<string, unknown>; axe: Record<string, AxeViolation[]>; undecided: Record<string, AxeNode[]> }> = {};
+// A failed test restarts the worker and `all` starts over: merge with what is already on disk.
 const flush = () => {
   mkdirSync(OUT, { recursive: true });
-  writeFileSync(join(OUT, "misure.json"), JSON.stringify(all, null, 2));
+  const file = join(OUT, "misure.json");
+  let onDisk: typeof all = {};
+  try { onDisk = JSON.parse(readFileSync(file, "utf8")); } catch { /* first run */ }
+  writeFileSync(file, JSON.stringify({ ...onDisk, ...all }, null, 2));
 };
 
 async function open(browser: Browser, viewport: { width: number; height: number }) {
@@ -205,6 +213,8 @@ for (const vp of SIZES) {
     const piece = page.getByTestId("piece-drago");
     await ((await piece.count()) ? piece : page.locator('[data-testid^="piece-"]').first()).click({ position: { x: 80, y: 40 } });
     await page.getByTestId("speed-mode-curve").click();
+    // A piece without a curve opens the shapes menu with "Curva"; one that already has it just shows it.
+    if (!(await page.getByTestId("speed-preset-list").isVisible())) await page.getByTestId("speed-preset-menu").click();
     await expect(page.getByTestId("speed-preset-list")).toBeVisible();
     await expect(page.getByTestId("curve-panel-plot")).toBeVisible();
     await page.waitForTimeout(300);
@@ -254,6 +264,8 @@ for (const vp of SIZES) {
       size: tag,
       inspectorPx: [m1.inspectorWidth, m2.inspectorWidth, m3.inspectorWidth],
       canvas: m2.canvas, image: m2.image,
+      hintLineVisible: m2.hintLine.fullyVisible ? "sì" : `no (${m2.hintLine.why})`,
+      menuEdges: list ? { left: +list.x.toFixed(1), right: +(list.x + list.width).toFixed(1), asideLeft: +asideBox.x.toFixed(1), asideRight: +(asideBox.x + asideBox.width).toFixed(1) } : null,
       curveNotVisible: Object.entries(m2.curve).filter(([, e]) => !e.fullyVisible).map(([k, e]) => `${k}: ${e.why}`),
       tabsMinusHeader: [m1.tabsMinusHeader, m2.tabsMinusHeader, m3.tabsMinusHeader],
       bandAboveCanvas: [m1.bandAboveCanvas, m2.bandAboveCanvas, m3.bandAboveCanvas],
@@ -277,9 +289,61 @@ for (const vp of SIZES) {
   });
 }
 
+// ---- the header keeps its height while a long status message is on screen ------------------
+test("testata: altezza stabile con lo stato «annullato…» visibile (cronologia aperta)", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const app = await openIsolated(browser, {
+    project: "testata-e2e", name: "Testata", plan: { ...plan3(), revision: 0 },
+    apiPort: Number(process.env.E2E_LAYOUT_PORT ?? 3549) + 1,
+    webPort: Number(process.env.E2E_LAYOUT_WEB ?? 4529) + 1,
+  });
+  try {
+    const { page } = app;
+    await page.goto("/p/testata-e2e/video");
+    await expect(page.getByTestId("piece-a")).toBeVisible({ timeout: 30_000 });
+    await page.getByTestId("history-toggle").click();
+    await expect(page.getByTestId("history-panel")).toBeVisible();
+    // An agent writes the plan, then ⌘Z takes that step away: the header says «annullato: …».
+    const put = await fetch(`${app.api}/api/edit?project=testata-e2e`, {
+      method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...plan3(), markers: [{ t: 1, label: "nota dell'agente", kind: "note" }] }),
+    });
+    expect(put.ok).toBe(true);
+    await expect(page.getByTestId("history-panel").getByTestId("history-label").last()).toHaveText("piano cambiato da un agente", { timeout: 10_000 });
+    await page.locator("h1, h2").filter({ hasText: "Montaggio" }).first().click();
+    await page.keyboard.press("Meta+z");
+    const header = page.locator('[data-testid="edit-editor"] header').first();
+    await expect(header).toContainText("annullato", { timeout: 10_000 });
+    const heights: number[] = [], widths: number[] = [];
+    for (let i = 0; i < 10; i++) {
+      const b = (await header.boundingBox())!;
+      heights.push(b.height);
+      widths.push(b.width);
+      await page.waitForTimeout(300);
+    }
+    const lo = Math.min(...heights), hi = Math.max(...heights);
+    console.log(`TESTATA altezza min ${lo} max ${hi} (10 campioni in 3 s); larghezza min ${Math.min(...widths)} max ${Math.max(...widths)}; testo: ${(await header.innerText()).replace(/\n+/g, " | ")}`);
+    mkdirSync(OUT, { recursive: true });
+    writeFileSync(join(OUT, "testata.json"), JSON.stringify({ heights, widths }, null, 2));
+    expect(hi - lo, `la testata cambia altezza (${lo}–${hi} px)`).toBeLessThanOrEqual(0.5);
+  } finally { await app.stop(); }
+});
+
 // ---- the video, on a throw-away project -------------------------------------------------
 const PROJECT = "impaginazione-e2e";
 const FPS = 24;
+/** Two pieces and a marker-free plan, for the header test. */
+const plan3 = () => ({
+  version: 1, revision: 0, fps: FPS, width: 1080, height: 1920,
+  tracks: [
+    { id: "v1", kind: "video", items: [
+      { id: "a", label: "a", source: "media/drago.mp4", in: 0, out: 3, start: 0, speed: 1, effects: {} },
+      { id: "b", label: "b", source: "media/drago.mp4", in: 3, out: 6, start: 3, speed: 1, effects: {} },
+    ] },
+    { id: "a1", kind: "audio", items: [] },
+  ],
+  markers: [],
+});
 const plan = {
   version: 1, revision: 0, fps: FPS, width: 1080, height: 1920,
   tracks: [
