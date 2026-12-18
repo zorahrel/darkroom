@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync, utimesSync } from "node:fs";
 import { join } from "node:path";
-import { staleDist, staleDistWarning } from "../server/distFreshness.ts";
+import { staleDist, staleDistWarning, writeSourcesStamp } from "../server/distFreshness.ts";
 import { TEST_ROOT } from "./setup.ts";
 
 function repo(name: string): string {
@@ -51,5 +51,27 @@ describe("the dist being served must not be older than the client", () => {
     mkdirSync(join(root, "client", "node_modules", "pkg"), { recursive: true });
     writeFileSync(join(root, "client", "node_modules", "pkg", "index.ts"), "x");
     expect(staleDist(root)).toBeNull();
+  });
+
+  test("a source touched after the build but identical to what it read is fine", () => {
+    // 18/12: ZoomStage.tsx rewritten identical by another session, alarm on a current dashboard.
+    const root = repo("touched");
+    const src = join(root, "client", "src", "ZoomStage.tsx");
+    writeFileSync(src, "same");
+    writeFileSync(join(root, "dist", "index.html"), "<html>");
+    writeSourcesStamp(root);
+    at(join(root, "dist", "index.html"), 7200);
+    expect(staleDist(root)).toBeNull();
+    writeFileSync(src, "changed");
+    expect(staleDist(root)!.newest).toContain("ZoomStage.tsx");
+  });
+
+  test("a new source the build never read is flagged", () => {
+    const root = repo("newfile");
+    writeFileSync(join(root, "dist", "index.html"), "<html>");
+    writeSourcesStamp(root);
+    at(join(root, "dist", "index.html"), 7200);
+    writeFileSync(join(root, "client", "src", "Nuovo.tsx"), "x");
+    expect(staleDist(root)!.newest).toContain("Nuovo.tsx");
   });
 });
