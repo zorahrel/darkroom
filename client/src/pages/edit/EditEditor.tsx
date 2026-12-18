@@ -51,7 +51,9 @@ const KEY_SIDE_INSPECTOR = "darkroom.edit.side.inspectorWidth";
 const KEY_HEIGHT = "darkroom.edit.timelineHeight";
 const DEFAULT_LEFT = 230;
 const DEFAULT_RIGHT = 320;
-const DEFAULT_TIMELINE = 250;
+// 220 + the 30 px mark bar on top = the 250 the timeline block had before the bar: the rows
+// above (inspector with the curve at 1280x800) keep the height they were laid out for.
+const DEFAULT_TIMELINE = 220;
 /** The timeline is never shorter than this: ruler and the video track stay readable. */
 const MIN_TIMELINE = 150;
 /** Height of the transport bar under the picture in the side column (the tabs sit in the
