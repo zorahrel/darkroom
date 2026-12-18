@@ -1,7 +1,9 @@
 import { Magnet, Minus, Plus } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Checkbox } from "../../../ui";
-import { curveOf, itemFrames, itemStartFrame, type EditItem } from "../../../../../shared/editPlan";
+import { curveOf, frameAtSource, itemFrames, itemStartFrame, type EditItem } from "../../../../../shared/editPlan";
+import { markColor } from "../../../../../shared/editMarks";
+import { MARK_HEX } from "../marks/markStyle";
 import { CURVE_MAX_SPEED, CURVE_MIN_SPEED } from "../../../../../shared/speedCurve";
 import { curvePath, speedLabel, speedToY, type Band } from "../curveView";
 import CurveNumber from "./CurveNumber";
@@ -170,6 +172,22 @@ export default function CurvePanel({ item, fps, srcDur, ctx }: {
           <g transform={`translate(${PAD_L} 0)`} pointerEvents="none">
             <path d={curvePath(pts, plotW, band)} fill="none" stroke="#fbbf24" strokeWidth={2} data-testid="curve-panel-line" />
           </g>
+          {/* clip marks: where each marked second plays now; an anchored one is solid */}
+          {(item.marks ?? []).map((m) => {
+            const mu = frameAtSource(item, m.src, fps) / Math.max(1, itemFrames(item, fps));
+            if (mu < 0 || mu > 1) return null;
+            const pinned = item.retime?.anchors.some((a) => a.mark === m.id);
+            const x = xOf(mu);
+            return (
+              <g key={m.id} pointerEvents="none" data-testid="curve-panel-mark" data-pinned={pinned ? "1" : "0"}>
+                <line x1={x} x2={x} y1={band.top} y2={band.top + band.height} stroke={MARK_HEX[markColor(m, true)]}
+                      strokeOpacity={pinned ? 0.9 : 0.6} strokeDasharray={pinned ? undefined : "3 3"} />
+                <text x={Math.min(x + 3, w - PAD_R - 40)} y={band.top + 9} fontSize={9} fill={MARK_HEX[markColor(m, true)]}>
+                  {pinned ? "⚓ " : ""}{m.label}
+                </text>
+              </g>
+            );
+          })}
           {/* the editor's playhead */}
           {u >= 0 && u <= 1 && (
             <g pointerEvents="none" data-testid="curve-panel-playhead" data-u={u}>

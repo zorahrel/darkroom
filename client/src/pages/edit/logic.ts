@@ -224,7 +224,9 @@ export type Command =
   | { kind: "redo" }
   | { kind: "help" }
   | { kind: "escape" }
-  | { kind: "toggleMonitor" };
+  | { kind: "toggleMonitor" }
+  | { kind: "addMark"; clip: boolean }
+  | { kind: "markNav"; dir: 1 | -1 };
 
 export type KeyInput = { key: string; shiftKey?: boolean; altKey?: boolean; metaKey?: boolean; ctrlKey?: boolean };
 
@@ -260,6 +262,9 @@ export function keyCommand(e: KeyInput): Command | null {
     case "?": return { kind: "help" };
     case "Escape": return { kind: "escape" };
     case "s": return { kind: "toggleMonitor" };
+    case "m": return { kind: "addMark", clip: !!e.shiftKey };
+    case ";": return { kind: "markNav", dir: -1 };
+    case "'": return { kind: "markNav", dir: 1 };
     default: return null;
   }
 }
@@ -271,10 +276,12 @@ export const KEY_HELP: [string, string][] = [
   ["← →", "un fotogramma"],
   ["⇧← ⇧→  ↑ ↓", "taglio precedente / successivo"],
   ["inizio · fine", "capo e coda"],
+  ["m · ⇧m", "mark della musica · mark della clip alla testina (il secondo della clip segue l'azione se cambi velocità)"],
+  ["; · '", "mark precedente · successivo"],
   ["b", "taglia il pezzo alla testina"],
   ["q", "toglie l'inizio del pezzo fino alla testina, il resto scorre"],
   ["w", "toglie la fine del pezzo dalla testina, il resto scorre"],
-  ["⌫ · canc", "elimina il pezzo scelto e chiude il buco (sul vuoto: chiude il buco; su un punto della curva: toglie il punto)"],
+  ["⌫ · canc", "elimina il pezzo scelto e chiude il buco (sul vuoto: chiude il buco; su un punto della curva: toglie il punto; su un mark: toglie il mark e il suo aggancio)"],
   ["i · o", "sorgente: ingresso e uscita · programma: inizio e fine del pezzo alla testina"],
   ["+ · −", "zoom della timeline, a passi, attorno alla testina"],
   ["pinch · ⌘/ctrl + rotella", "zoom continuo attorno al puntatore · rotella da sola: scorre nel tempo"],
