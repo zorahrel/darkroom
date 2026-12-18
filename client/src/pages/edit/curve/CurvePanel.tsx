@@ -58,6 +58,14 @@ export default function CurvePanel({ item, fps, srcDur, ctx }: {
     return () => ro.disconnect();
   }, []);
 
+  // The panel (graph, point buttons, fields, durata fissa: ~350 px) sits under the presets
+  // and would start below the inspector's fold at 1440x900: bring it into view when it
+  // appears or the piece changes, never while working in it.
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    root.current?.scrollIntoView({ block: "nearest" });
+  }, [item.id]);
+
   const pts = curveOf(item);
   const last = pts.length - 1;
   const frames = itemFrames(item, fps);
@@ -111,7 +119,7 @@ export default function CurvePanel({ item, fps, srcDur, ctx }: {
   })();
 
   return (
-    <div className="pt-2 space-y-1.5" data-testid="curve-panel" data-item={item.id}>
+    <div ref={root} className="pt-2 space-y-1.5" data-testid="curve-panel" data-item={item.id}>
       <div ref={box} className="relative select-none">
         <svg ref={svg} width={w} height={H} tabIndex={0} onKeyDown={onKey}
              className="block rounded-sm bg-neutral-950 border border-neutral-800 outline-none focus-visible:border-neutral-500"

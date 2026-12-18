@@ -98,6 +98,10 @@ test.describe.serial("curva di velocità: modifica precisa", () => {
     await expect(page.getByRole("checkbox", { name: "durata fissa" })).toHaveAttribute("aria-checked", "true");
     await page.getByTestId("speed-preset-custom").click();
     await expect.poll(async () => (await volo()).speedCurve?.length ?? 0, { timeout: 15_000 }).toBe(5);
+    // Graph, point buttons and durata fissa visible together, no scrolling by hand.
+    await expect(page.getByTestId("curve-panel-plot")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("curve-add")).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId("curve-length")).toBeInViewport();
     const plotBox = (await page.getByTestId("curve-panel-plot").boundingBox())!;
     expect(plotBox.width, "grafico largo quanto l'ispettore").toBeGreaterThan(250);
     expect(plotBox.height).toBeGreaterThanOrEqual(180);
@@ -126,7 +130,7 @@ test.describe.serial("curva di velocità: modifica precisa", () => {
     await expect(panel.getByTestId("curve-panel-label")).toContainText("×");
     await expect.poll(previewPrint, { timeout: 5_000, message: "l'anteprima segue il trascinamento" }).not.toBe(before);
     await expect(page.getByTestId("curve-length")).toHaveAttribute("data-frames", "390");
-    await page.getByTestId("edit-inspector").screenshot({ path: join(MEDIA, "curva-pannello.png") });
+    await panel.screenshot({ path: join(MEDIA, "curva-pannello.png") });
     await page.mouse.up();
     await expect.poll(async () => (await volo()).out, { timeout: 15_000 }).toBeLessThan(out0 - 0.2);
     it = await volo();
