@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as THREE from "three";
-import { allowed, anglesOf, modelViewAngles, outside, pivotForView } from "../client/src/components/model3d/viewAngles.ts";
+import { allowed, anglesOf, clampToCoverage, modelViewAngles, outside, pivotForView } from "../client/src/components/model3d/viewAngles.ts";
 
 const center = new THREE.Vector3(0.01, -0.02, 0.07);
 const cov = { yaw: [-45, 45] as [number, number], pitch: [-20, 20] as [number, number] };
@@ -31,6 +31,14 @@ describe("angoli di vista del visore", () => {
     expect(allowed({ yaw: 60, pitch: 0 }, { yaw: 58, pitch: 0 }, cov)).toBe(true);
     expect(allowed({ yaw: 60, pitch: 0 }, { yaw: 61, pitch: 0 }, cov)).toBe(false);
     expect(allowed({ yaw: 44, pitch: 0 }, { yaw: 99, pitch: 0 }, null)).toBe(true);
+  });
+
+  test("il giro di immagini si ferma ai limiti della copertura, senza girare oltre", () => {
+    const lim = { yaw: [-60, 60] as [number, number], pitch: [-15, 25] as [number, number] };
+    expect(clampToCoverage({ yaw: 30, pitch: 10 }, lim)).toEqual({ angles: { yaw: 30, pitch: 10 }, blocked: false });
+    expect(clampToCoverage({ yaw: 75, pitch: -20 }, lim)).toEqual({ angles: { yaw: 60, pitch: -15 }, blocked: true });
+    expect(clampToCoverage({ yaw: -200, pitch: 40 }, lim)).toEqual({ angles: { yaw: -60, pitch: 25 }, blocked: true });
+    expect(clampToCoverage({ yaw: 170, pitch: 0 }, null)).toEqual({ angles: { yaw: 170, pitch: 0 }, blocked: false });
   });
 
   test("ruotando attorno al centro della testa la camera non entra mai nella testa (?view=40 e 180 sul predefinito)", () => {

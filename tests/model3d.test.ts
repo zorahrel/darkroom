@@ -142,7 +142,7 @@ describe("visore 3D a schermo intero", () => {
       type: "image-grid", version: 1, size: 12, low_size: 4,
       yaw: { min: -3, max: 3, step: 3, wrap: true }, pitch: { min: 0, max: 0, step: 5 },
       views: "views/y{yaw}_p{pitch}.webp", low: "low/y{yaw}_p{pitch}.webp", frontal: "views/y0_p0.webp",
-      invented_beyond: 60, label_invented: "inventato da test",
+      limits: { yaw: [-3, 3], pitch: [-15, 25] },
       measured: { "y-3_p0.webp": [-20, 0, "pose"], "y3_p0.webp": [-4.8, 1.5, "pose"] },
     };
     writeFileSync(join(root, "grid.json"), JSON.stringify(manifest));
@@ -195,7 +195,7 @@ describe("visore 3D a schermo intero", () => {
     const models = listModels();
     expect(models[0]).toMatchObject({ name: "visore-prova", kind: "splat" });
     const grid = models.find((m) => m.name === "visore-grid");
-    expect(grid).toMatchObject({ kind: "image-grid", yaw: { min: -3, max: 3, step: 3 }, inventedBeyond: 60 });
+    expect(grid).toMatchObject({ kind: "image-grid", yaw: { min: -3, max: 3, step: 3 }, coverage: { yaw: [-3, 3], pitch: [-15, 25] } });
     expect(findModel("visore-grid")).toBeNull();
     expect(await (await app.request("/api/model3d/image/visore-grid/grid.json")).text()).toContain("image-grid");
     expect((await app.request("/api/model3d/image/visore-grid/%2e%2e%2fgrid.json")).status).toBe(404);

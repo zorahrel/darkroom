@@ -855,8 +855,6 @@ export type Model3dEntry = {
   pitch?: { min: number; max: number; step: number };
   size?: number;
   lowSize?: number;
-  inventedBeyond?: number;
-  labelInvented?: string;
 };
 export type ScanFrame = { file: string; url: string; yaw: number; pitch: number };
 export type Model3dViewerData = { models: Model3dEntry[]; scans: { name: string; frames: ScanFrame[] }[] };

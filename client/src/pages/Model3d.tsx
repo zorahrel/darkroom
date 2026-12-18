@@ -259,6 +259,8 @@ export default function Model3dPage() {
                   onAngles={setAngles}
                   onLimit={onLimit}
                 /> : <ImageGridViewer
+                  coverage={model.coverage}
+                  onLimit={onLimit}
                   key={model.name}
                   model={model}
                   view={view}

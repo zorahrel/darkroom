@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { pq } from "../../api/http";
-import type { Model3dEntry } from "../../api/types";
+import type { Model3dCoverage, Model3dEntry } from "../../api/types";
+import { clampToCoverage } from "./viewAngles";
 
 type Angles = { yaw: number; pitch: number };
 type Overlay = {
@@ -18,9 +19,9 @@ function nearest(value: number, min: number, max: number, step: number, wrap = f
 }
 
 export default function ImageGridViewer({
-  model, view, forcedView, overlay, onDoubleTap, onReady, onAngles,
+  model, view, forcedView, overlay, coverage, onDoubleTap, onReady, onAngles, onLimit,
 }: {
-  model: Model3dEntry; view?: Angles | null; forcedView?: Angles | null; overlay?: Overlay | null; onDoubleTap: () => void; onReady: () => void; onAngles: (a: Angles) => void;
+  model: Model3dEntry; coverage?: Model3dCoverage | null; onLimit?: (blocked: boolean) => void; view?: Angles | null; forcedView?: Angles | null; overlay?: Overlay | null; onDoubleTap: () => void; onReady: () => void; onAngles: (a: Angles) => void;
 }) {
   const angles = useMemo(() => forcedView ?? view ?? { yaw: 0, pitch: 0 }, [forcedView?.yaw, forcedView?.pitch, view?.yaw, view?.pitch]);
   const [drag, setDrag] = useState<Angles>(angles);
@@ -70,7 +71,6 @@ export default function ImageGridViewer({
   }, [model.name, yaw, pitch]);
 
   const format = (n: number) => `${n > 0 ? "+" : ""}${Math.round(n)}°`;
-  const invented = Math.abs(wrapYaw(yaw)) > (grid?.inventedBeyond ?? 180);
   const stageScale = overlay && overlay.photo.w ? stageWidth / overlay.photo.w : 1;
 
   return (
@@ -94,7 +94,11 @@ export default function ImageGridViewer({
         if (!prev || forcedView) return;
         pointers.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
         setDrag((a) => {
-          const next = { yaw: wrapYaw(a.yaw + (ev.clientX - prev.x) * 0.35), pitch: Math.max(grid?.pitch?.min ?? -90, Math.min(grid?.pitch?.max ?? 90, a.pitch + (ev.clientY - prev.y) * 0.25)) };
+          // dentro la copertura la griglia e' pulita: ai bordi si ferma come lo splat, niente giro oltre
+          const raw = { yaw: a.yaw + (ev.clientX - prev.x) * 0.35, pitch: a.pitch + (ev.clientY - prev.y) * 0.35 };
+          const free = coverage ? raw : { yaw: wrapYaw(raw.yaw), pitch: Math.max(grid?.pitch?.min ?? -90, Math.min(grid?.pitch?.max ?? 90, raw.pitch)) };
+          const { angles: next, blocked } = clampToCoverage(free, coverage ?? null);
+          if (blocked) onLimit?.(true);
           onAngles(next);
           return next;
         });
@@ -112,7 +116,6 @@ export default function ImageGridViewer({
           style={{ width: `${overlay.image.w * stageScale}px`, height: `${overlay.image.h * stageScale}px`, transformOrigin: "top left", transform: `matrix(${t.a},${t.b},${-t.b},${t.a},${t.tx * stageScale},${t.ty * stageScale})`, opacity: overlay.opacity / 100 }}
         />;
       })()}
-      {invented && <p data-testid="model3d-invented" role="status" className="pointer-events-none absolute inset-x-0 bottom-3 mx-auto w-fit max-w-[90%] rounded bg-amber-500/90 px-3 py-1.5 text-center text-xs font-medium text-neutral-950">{grid?.labelInvented ?? "Inventato oltre le viste misurate"}</p>}
       <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/60 px-1.5 py-0.5 text-[11px] text-neutral-200 tabular-nums">{format(yaw)} · {format(pitch)}</span>
     </div>
   );

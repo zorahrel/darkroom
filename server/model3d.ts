@@ -174,8 +174,6 @@ export type ModelEntry = {
   pitch?: { min: number; max: number; step: number };
   size?: number;
   lowSize?: number;
-  inventedBeyond?: number;
-  labelInvented?: string;
 };
 
 const headCenters = new Map<string, { mtime: number; c: number[] | null }>();
@@ -253,12 +251,12 @@ export function listModels(): ModelEntry[] {
         const poses = existsSync(posesFile) ? JSON.parse(readFileSync(posesFile, "utf8")).frames as Record<string, Pt | null> : {};
         const mtime = statSync(join(folder, "grid.json")).mtimeMs;
         return [{
-          name: n.slice(3), kind: "image-grid" as const, splatUrl: "", meshUrl: null, coverage: null,
+          name: n.slice(3), kind: "image-grid" as const, splatUrl: "", meshUrl: null,
+          coverage: readGridLimits(grid),
           center: null, frontalUrl: imageGridUrl(n.slice(3), grid.frontal), poseable: true, mtime,
           gridUrl: imageGridUrl(n.slice(3), "grid.json"), viewsUrl: imageGridUrl(n.slice(3), grid.views),
           lowUrl: imageGridUrl(n.slice(3), grid.low), poses, measured: grid.measured ?? {},
           yaw: grid.yaw, pitch: grid.pitch, size: grid.size, lowSize: grid.low_size,
-          inventedBeyond: grid.invented_beyond, labelInvented: grid.label_invented,
         }];
       } catch { return []; }
     })
@@ -267,11 +265,18 @@ export function listModels(): ModelEntry[] {
   return [...splats, ...grids];
 }
 
+/** Limiti di vista della griglia (grid.json "limits"): fuori il render di PanoHead non e' pulito, il visore si ferma. */
+function readGridLimits(grid: { limits?: unknown }): Coverage | null {
+  const l = grid.limits as { yaw?: unknown; pitch?: unknown } | undefined;
+  const pair = (x: unknown) => Array.isArray(x) && x.length === 2 && x.every((v) => typeof v === "number" && Number.isFinite(v)) && x[0] < x[1];
+  return l && pair(l.yaw) && pair(l.pitch) ? { yaw: l.yaw as [number, number], pitch: l.pitch as [number, number] } : null;
+}
+
 type ImageGridManifest = {
   type: "image-grid"; version: 1; size: number; low_size: number;
   yaw: { min: number; max: number; step: number; wrap: boolean };
   pitch: { min: number; max: number; step: number };
-  views: string; low: string; frontal: string; invented_beyond: number; label_invented: string;
+  views: string; low: string; frontal: string; limits?: { yaw: [number, number]; pitch: [number, number] };
   measured?: Record<string, [number, number, string] | null>;
 };
 
