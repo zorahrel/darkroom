@@ -334,7 +334,8 @@ export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], 
  * The speed curve that puts every target's source second on its local frame, keeping the
  * piece `itemFrames` long. Each stretch holds its own average speed; the change of speed
  * between two stretches is a smooth ramp (the curve is PCHIP in log-speed, never a jump),
- * half a second at most on each side of the anchor, and the stretches' areas are corrected
+ * half a second at most on each side of the anchor (shorter next to a stretch near the speed
+ * limit), and the stretches' areas are corrected
  * until the anchors are exact (the ramps move area across them). A natural stretch is flat
  * at exactly 1x: its ramp lives entirely in the stretch next to it.
  */
@@ -343,57 +344,78 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
   const parts = stretches(item, fps, targets, mode, sourceDuration);
   const sIn = parts[0]!.s0;
   const sOut = parts[parts.length - 1]!.s1;
-  // Points in frames, with the stretch that owns them (-1: natural, never scaled).
-  const raw: { f: number; v: number; owner: number }[] = [];
-  parts.forEach((s, j) => {
-    const L = s.b - s.a;
-    if (s.mode === "natural") {
-      raw.push({ f: s.a, v: 1, owner: -1 }, { f: s.b, v: 1, owner: -1 });
-      return;
-    }
-    const inset = Math.min(L / 4, fps / 2);
-    raw.push({ f: s.a === 0 ? 0 : s.a + inset, v: s.speed, owner: j });
-    raw.push({ f: s.b === n ? n : s.b - inset, v: s.speed, owner: j });
-  });
-  raw.sort((a, b) => a.f - b.f || a.owner - b.owner);
-  const pts: typeof raw = [];
-  for (const p of raw) {
-    const prev = pts[pts.length - 1];
-    if (prev && Math.abs(prev.f - p.f) < 1e-6) {
-      if (p.owner === -1) pts[pts.length - 1] = p; // a natural end wins: its stretch stays flat
-      continue;
-    }
-    pts.push(p);
+  // A ramp eats area: next to a stretch near the speed limit (0.1x before a 1x stretch) the
+  // flat part would have to go past the limit. Then the ramp gets shorter, down to a few frames,
+  // before giving up with the stretch named.
+  let stuck = -1;
+  for (const scale of [1, 0.5, 0.25, 0.1]) {
+    const r = attempt(scale);
+    if ("solved" in r) return r.solved;
+    stuck = r.stuck;
   }
-  if (pts.length > CURVE_MAX_POINTS) throw new EditError(`troppi agganci su un pezzo: al massimo ${Math.floor(CURVE_MAX_POINTS / 2) - 1}`);
-  const curve = (round: boolean): SpeedPoint[] =>
-    pts.map((p) => ({ t: round6(p.f / n), speed: round ? Math.round(p.v * 1e4) / 1e4 : p.v }));
-  /** Source seconds the curve plays over frames a..b, in absolute speeds. */
-  const area = (c: SpeedPoint[], a: number, b: number) => ((curveProgress(c, b / n) - curveProgress(c, a / n)) * curveMean(c) * n) / fps;
-  for (let iter = 0; iter < 300; iter++) {
-    const c = curve(false);
-    let worst = 0;
-    const k = parts.map((s) => {
-      if (s.mode === "natural") return 1;
-      const x = (s.s1 - s.s0) / area(c, s.a, s.b);
-      worst = Math.max(worst, Math.abs(Math.log(x)));
-      return x;
+  if (stuck >= 0) {
+    const s = parts[stuck]!;
+    const f0 = s.a + itemStartFrame(item, fps);
+    const f1 = s.b + itemStartFrame(item, fps);
+    throw new EditError(`fra i fotogrammi ${f0} e ${f1} la clip dovrebbe andare a ${fmt(s.speed)}×, troppo vicino al limite di ${s.speed < 1 ? MIN_SPEED : MAX_SPEED}× per raccordarsi col tratto accanto senza salti: ${s.speed < 1 ? "avvicina" : "allontana"} i mark nella musica o lascia calcolare il tratto accanto`);
+  }
+  throw new EditError("aggancio: la durata del pezzo cambierebbe, non lo applico");
+
+  function attempt(scale: number): { solved: Solved } | { stuck: number } {
+    // Points in frames, with the stretch that owns them (-1: natural, never scaled).
+    const raw: { f: number; v: number; owner: number }[] = [];
+    parts.forEach((s, j) => {
+      const L = s.b - s.a;
+      if (s.mode === "natural") {
+        raw.push({ f: s.a, v: 1, owner: -1 }, { f: s.b, v: 1, owner: -1 });
+        return;
+      }
+      const inset = Math.max(1, Math.min(L / 4, (fps / 2) * scale));
+      raw.push({ f: s.a === 0 ? 0 : s.a + inset, v: s.speed, owner: j });
+      raw.push({ f: s.b === n ? n : s.b - inset, v: s.speed, owner: j });
     });
-    if (worst < 1e-10) break;
-    for (const p of pts) if (p.owner >= 0) p.v = Math.min(MAX_SPEED, Math.max(MIN_SPEED, p.v * k[p.owner]!));
-  }
-  const final = curve(true);
-  const solved: Solved = { in: round6(sIn), out: round6(sOut), speedCurve: final, speed: round6(curveMean(final)) };
-  // The proof, on the very mapping the preview and the render use.
-  const check: EditItem = { ...item, ...solved };
-  if (itemFrames(check, fps) !== n) throw new EditError("aggancio: la durata del pezzo cambierebbe, non lo applico");
-  for (const t of targets) {
-    const off = frameAtSource(check, t.src, fps) - t.frame;
-    if (Math.abs(off) > 0.1) {
-      throw new EditError(`non riesco a far cadere «${t.name}» su «${t.toName}» (resta a ${fmt(off, 1)} fotogrammi): i tratti fra gli agganci sono troppo corti per cambiare velocita', allontana i mark`);
+    raw.sort((a, b) => a.f - b.f || a.owner - b.owner);
+    const pts: typeof raw = [];
+    for (const p of raw) {
+      const prev = pts[pts.length - 1];
+      if (prev && Math.abs(prev.f - p.f) < 1e-6) {
+        if (p.owner === -1) pts[pts.length - 1] = p; // a natural end wins: its stretch stays flat
+        continue;
+      }
+      pts.push(p);
     }
+    if (pts.length > CURVE_MAX_POINTS) throw new EditError(`troppi agganci su un pezzo: al massimo ${Math.floor(CURVE_MAX_POINTS / 2) - 1}`);
+    const curve = (round: boolean): SpeedPoint[] =>
+      pts.map((p) => ({ t: round6(p.f / n), speed: round ? Math.round(p.v * 1e4) / 1e4 : p.v }));
+    /** Source seconds the curve plays over frames a..b, in absolute speeds. */
+    const area = (c: SpeedPoint[], a: number, b: number) => ((curveProgress(c, b / n) - curveProgress(c, a / n)) * curveMean(c) * n) / fps;
+    let worstOwner = -1;
+    for (let iter = 0; iter < 300; iter++) {
+      const c = curve(false);
+      let worst = 0;
+      const k = parts.map((s, j) => {
+        if (s.mode === "natural") return 1;
+        const x = (s.s1 - s.s0) / area(c, s.a, s.b);
+        if (Math.abs(Math.log(x)) > worst) { worst = Math.abs(Math.log(x)); worstOwner = j; }
+        return x;
+      });
+      if (worst < 1e-10) { worstOwner = -1; break; }
+      for (const p of pts) if (p.owner >= 0) p.v = Math.min(MAX_SPEED, Math.max(MIN_SPEED, p.v * k[p.owner]!));
+    }
+    const final = curve(true);
+    const solved: Solved = { in: round6(sIn), out: round6(sOut), speedCurve: final, speed: round6(curveMean(final)) };
+    // The proof, on the very mapping the preview and the render use.
+    const check: EditItem = { ...item, ...solved };
+    if (itemFrames(check, fps) !== n) return { stuck: worstOwner };
+    for (const t of targets) {
+      const off = frameAtSource(check, t.src, fps) - t.frame;
+      if (Math.abs(off) > 0.1) {
+        if (worstOwner >= 0) return { stuck: worstOwner };
+        throw new EditError(`non riesco a far cadere «${t.name}» su «${t.toName}» (resta a ${fmt(off, 1)} fotogrammi): i tratti fra gli agganci sono troppo corti per cambiare velocita', allontana i mark`);
+      }
+    }
+    return { solved };
   }
-  return solved;
 }
 
 /** What the panel shows: the stretches of an anchored piece as it is now, or why it cannot be solved. */

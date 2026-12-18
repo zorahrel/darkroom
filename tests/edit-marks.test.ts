@@ -196,6 +196,29 @@ describe("aggancio", () => {
     expect(Math.abs(frameAtSource(piece(p), ATTACK, fps) - DROP_F)).toBeLessThan(0.05);
   });
 
+  test("primo tratto vicino a 0,1x prima di un 1x: la rampa si accorcia e l'aggancio resta esatto", () => {
+    // The e2e's case: a mark 26 frames into a 6 s piece, dropped 80 frames later, then 1x after.
+    const r0 = validatePlan({
+      ...raw, markers: [{ t: DROP_F / fps, label: "drop", kind: "drop" }],
+      tracks: [{ id: "v1", kind: "video", items: [
+        { id: "volo", source: 7, in: 0, out: 6, start: 0, speed: 1 },
+        { id: "attacco", source: 7, in: 6, out: 12, start: 6, speed: 1, speedCurve: [{ t: 0, speed: 0.5 }, { t: 0.6, speed: 0.5 }, { t: 1, speed: 2 }] },
+      ] }, { id: "a1", kind: "audio", items: [] }],
+    });
+    if (!r0.ok) throw new Error(r0.errors.join("; "));
+    const att = (p: EditPlan) => findItem(p, "attacco")!;
+    const n = itemFrames(att(r0.plan), fps);
+    const m = addClipMark(r0.plan, 170 / fps, { itemId: "attacco" });
+    const id = (m.ref as { id: string }).id;
+    const src = att(m.plan).marks![0]!.src;
+    const a = setAnchor(m.plan, "attacco", id, "m1", opts);
+    const b = setRetimeEnd(a, "attacco", "tail", true, opts);
+    const it = att(b);
+    expect(itemFrames(it, fps)).toBe(n);
+    expect(Math.abs(frameAtSource(it, src, fps) + 144 - DROP_F)).toBeLessThan(0.05);
+    for (let k = DROP_F - 144; k < n; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
+  });
+
   test("un aggancio a un mark che non c'e' non passa la validazione", () => {
     const p = anchored();
     const broken = { ...p, markers: [] };

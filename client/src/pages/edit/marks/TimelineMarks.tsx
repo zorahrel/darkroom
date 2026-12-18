@@ -9,8 +9,9 @@ import { MARK_HEX } from "./markStyle";
 
 /**
  * The marks on the timeline. Music marks sit in the top half of the ruler with a line down
- * through every row (the drop thicker); clip marks in the bottom half, with a dashed line
- * through the video rows only, at the frame where their source second plays now. A chip
+ * through every row (the drop thicker); clip marks on the clip itself, at the top of its
+ * video row, with a line through the video rows only (dashed when free, solid when anchored),
+ * at the frame where their source second plays now: the ruler's numbers stay readable. A chip
  * is a button: click puts the playhead on it and picks it (the bar shows its name, colour
  * and anchor), a horizontal drag moves it, snapping to the beats, the other marks and the
  * playhead (⇧ free). Dragging an anchored mark solves the curve again on every frame, so
@@ -24,7 +25,7 @@ type Props = {
   width: number;
   /** Height of ruler + rows: the music lines run all the way down. */
   height: number;
-  /** Top of the ruler's bottom half (clip chips) and the video rows. */
+  /** Height of the ruler (the music chips sit in its top half). */
   rulerH: number;
   lanes: Lane[];
   time: number;
@@ -119,7 +120,7 @@ export default function TimelineMarks(p: Props) {
     window.addEventListener("pointercancel", up);
   };
 
-  const half = p.rulerH / 2;
+  const clipTop = p.lanes.length ? p.lanes[0]!.top : p.rulerH;
   const videoBottom = p.lanes.length ? p.lanes[p.lanes.length - 1]!.top + p.lanes[p.lanes.length - 1]!.height : p.height;
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden z-[7]" data-testid="timeline-marks">
@@ -135,7 +136,7 @@ export default function TimelineMarks(p: Props) {
           <button type="button"
                   className="absolute pointer-events-auto ml-1 px-1 rounded-sm text-[9.5px] leading-[13px] whitespace-nowrap font-medium cursor-ew-resize outline-none focus-visible:ring-1 focus-visible:ring-white"
                   style={{
-                    top: music ? 1 : half + 1,
+                    top: music ? 1 : clipTop + 2,
                     background: music ? hex : "rgba(0,0,0,0.8)",
                     color: music ? "#0a0a0a" : hex,
                     border: music ? undefined : `1px solid ${hex}`,
@@ -156,7 +157,7 @@ export default function TimelineMarks(p: Props) {
             {music ? (
               <div className={`absolute top-0 bottom-0 -ml-px ${m.isDrop ? "w-[2px]" : "w-px"}`} style={{ background: hex, opacity: m.isDrop ? 0.85 : 0.65 }} />
             ) : (
-              <div className="absolute -ml-px w-0" style={{ top: half, height: videoBottom - half, borderLeft: `1px ${pinned ? "solid" : "dashed"} ${hex}`, opacity: 0.8 }} />
+              <div className="absolute -ml-px w-0" style={{ top: clipTop, height: videoBottom - clipTop, borderLeft: `1px ${pinned ? "solid" : "dashed"} ${hex}`, opacity: 0.8 }} />
             )}
             {chip}
           </div>
@@ -164,7 +165,7 @@ export default function TimelineMarks(p: Props) {
       })}
       {drag && (
         <div className="absolute pointer-events-none px-1 rounded-sm bg-black/90 text-[10px] leading-[13px] tabular-nums whitespace-nowrap text-neutral-100"
-             style={{ left: x(drag.frame) + 4, top: p.rulerH + 2 }} data-testid="mark-drag-label">
+             style={{ left: x(drag.frame) + 4, top: clipTop + 18 }} data-testid="mark-drag-label">
           f {drag.frame} · {(drag.frame / fps).toFixed(3).replace(".", ",")} s{drag.snapped ? <span className="text-sky-300"> · {drag.snapped}</span> : null}
         </div>
       )}

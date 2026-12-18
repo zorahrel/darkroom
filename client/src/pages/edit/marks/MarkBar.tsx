@@ -11,9 +11,9 @@ import { BAR_KEYS, MARK_COLOR_NAME, MARK_HEX } from "./markStyle";
 /**
  * The mark bar, on top of the timeline and always on view: the two "add a mark" buttons,
  * every mark of the plan as a button in time order (click = playhead there; ; and ' step
- * through them), and on the right the shortcuts used every minute. The picked mark opens
- * its card above the bar: name, colour, delete, and for a clip mark the music mark it
- * falls on (the anchor that re-times the piece).
+ * through them), and on the right the shortcuts used every minute. The picked mark takes
+ * the shortcuts' place in the same row (name, colour, delete, and for a clip mark the music
+ * mark it falls on): nothing opens over the panels and nothing below moves.
  */
 
 type Props = {
@@ -54,13 +54,14 @@ export default function MarkBar(p: Props) {
                       onClick={() => { p.onSelect(m.ref); if (m.frame !== null) p.onSeek(m.frame / fps); }} />
         ))}
       </div>
-      <div className="shrink-0 hidden lg:flex items-center gap-2 pl-2 border-l border-neutral-800 text-[10px] text-neutral-400 whitespace-nowrap"
-           data-testid="bar-keys">
-        {BAR_KEYS.map(([k, v]) => (
-          <span key={k}><kbd className="px-1 rounded-sm bg-neutral-800 text-neutral-200 font-sans">{k}</kbd> {v}</span>
-        ))}
-      </div>
-      {sel && <MarkCard {...p} m={sel} />}
+      {sel ? <MarkCard {...p} m={sel} /> : (
+        <div className="shrink-0 hidden lg:flex items-center gap-2 pl-2 border-l border-neutral-800 text-[10px] text-neutral-400 whitespace-nowrap"
+             data-testid="bar-keys">
+          {BAR_KEYS.map(([k, v]) => (
+            <span key={k}><kbd className="px-1 rounded-sm bg-neutral-800 text-neutral-200 font-sans">{k}</kbd> {v}</span>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -81,14 +82,14 @@ function MarkButton({ m, fps, on, atPlayhead, onClick }: { m: MarkView; fps: num
         : <span className="w-2 h-2 rounded-full shrink-0" style={{ background: hex }} />}
       <span className="max-w-[120px] truncate">{m.label}</span>
       {m.anchor && (pinned
-        ? <span className="text-neutral-400">→ {m.anchor.label}</span>
-        : <span className="text-rose-300" title="non cade più sul suo mark: riaggancia">⚠ {m.anchor.label}</span>)}
+        ? <Anchor className="w-3 h-3 shrink-0 text-emerald-300" aria-label={`agganciato a ${m.anchor.label}`} />
+        : <span className="text-rose-300" title="non cade più sul suo mark: riaggancia">⚠</span>)}
       <span className="text-neutral-400">{m.frame === null ? "fuori" : timecode(m.frame / fps, fps)}</span>
     </button>
   );
 }
 
-/** The picked mark: name, colour, anchor, delete. Sits above the bar, over the panels. */
+/** The picked mark: name, colour, anchor, delete, in the bar's own row. */
 function MarkCard(p: Props & { m: MarkView }) {
   const { plan, m } = p;
   const fps = plan.fps;
@@ -110,39 +111,31 @@ function MarkCard(p: Props & { m: MarkView }) {
     ? listMarks(plan).filter((x) => x.anchor?.to === m.ref.id).map((x) => x.label)
     : [];
   return (
-    <div className="absolute left-2 bottom-full mb-1 z-30 w-[330px] p-2 rounded-sm border border-neutral-700 bg-neutral-950 shadow-none text-[11px] space-y-2"
-         data-testid="mark-card" data-kind={m.ref.kind} onKeyDown={(e) => { if (e.key === "Escape") p.onSelect(null); }}>
-      <div className="flex items-center gap-1.5">
-        {clip ? <Film className="w-3.5 h-3.5" style={{ color: MARK_HEX[m.color] }} aria-hidden /> : <Music2 className="w-3.5 h-3.5" style={{ color: MARK_HEX[m.color] }} aria-hidden />}
-        <span className="text-neutral-400">{clip ? `mark di clip · ${m.src!.toFixed(2).replace(".", ",")} s della clip` : "mark della musica"}</span>
-        <span className="ml-auto tabular-nums text-neutral-400">{m.frame === null ? "" : `f ${m.frame}`}</span>
-        <button type="button" onClick={() => p.onSelect(null)} className="text-neutral-400 hover:text-neutral-100" aria-label="chiudi" title="chiudi  esc">
-          <X className="w-3.5 h-3.5" />
-        </button>
+    <div className="shrink-0 flex items-center gap-1.5 pl-2 border-l border-neutral-800 whitespace-nowrap"
+         data-testid="mark-card" data-kind={m.ref.kind} onKeyDown={(e) => { if (e.key === "Escape") p.onSelect(null); }}
+         title={`${clip ? `mark di clip: ${m.src!.toFixed(2).replace(".", ",")} s della clip` : "mark della musica"}${anchoredHere.length ? ` · qui cade: ${anchoredHere.join(", ")}` : ""} · trascinalo sulla timeline per spostarlo · canc lo toglie`}>
+      {clip ? <Film className="w-3.5 h-3.5 shrink-0" style={{ color: MARK_HEX[m.color] }} aria-hidden /> : <Music2 className="w-3.5 h-3.5 shrink-0" style={{ color: MARK_HEX[m.color] }} aria-hidden />}
+      <Field value={label} onChange={setLabel} className="w-28"
+             onEnter={() => run(`rinominato il mark «${m.label}» in «${label.trim() || "mark"}»`, () => updateMark(plan, m.ref, { label }))} />
+      <div className="flex items-center gap-1" role="radiogroup" aria-label="colore">
+        {MARK_COLORS.map((c) => (
+          <button key={c} type="button" role="radio" aria-checked={m.color === c} title={MARK_COLOR_NAME[c]}
+                  onClick={() => run(`mark «${m.label}» ${MARK_COLOR_NAME[c]}`, () => updateMark(plan, m.ref, { color: c }))}
+                  className="w-3 h-3 rounded-full" style={{ background: MARK_HEX[c], boxShadow: m.color === c ? "0 0 0 1.5px #121314, 0 0 0 3px #f5f5f5" : undefined }} />
+        ))}
       </div>
-      <div className="flex items-center gap-1.5">
-        <Field value={label} onChange={setLabel} className="flex-1"
-               onEnter={() => run(`rinominato il mark «${m.label}» in «${label.trim() || "mark"}»`, () => updateMark(plan, m.ref, { label }))} />
-        <div className="flex items-center gap-1" role="radiogroup" aria-label="colore">
-          {MARK_COLORS.map((c) => (
-            <button key={c} type="button" role="radio" aria-checked={m.color === c} title={MARK_COLOR_NAME[c]}
-                    onClick={() => run(`mark «${m.label}» ${MARK_COLOR_NAME[c]}`, () => updateMark(plan, m.ref, { color: c }))}
-                    className="w-3.5 h-3.5 rounded-full" style={{ background: MARK_HEX[c], boxShadow: m.color === c ? "0 0 0 1.5px #0a0a0a, 0 0 0 3px #f5f5f5" : undefined }} />
-          ))}
-        </div>
-      </div>
-      {clip && item && (
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <Anchor className="w-3.5 h-3.5 text-neutral-300" aria-hidden />
+      {clip && item && music.length > 0 && (
+        <>
+          <Anchor className="w-3.5 h-3.5 shrink-0 text-neutral-300 ml-1" aria-hidden />
           <span className="text-neutral-300">cade su</span>
-          <select className="bg-neutral-950 border border-neutral-700 rounded-sm px-1 py-0.5 text-[10.5px] text-neutral-100"
+          <select className="bg-neutral-950 border border-neutral-700 rounded-sm px-1 py-0.5 text-[10.5px] text-neutral-100 max-w-[130px]"
                   data-testid="anchor-select" value={m.anchor?.to ?? ""}
                   onChange={(e) => {
                     const to = e.target.value || null;
                     const name = music.find((x) => x.id === to)?.label;
                     run(to ? `agganciato «${m.label}» a «${name}»` : `sganciato «${m.label}»`, () => setAnchor(plan, item.id, clip.id, to, opts));
                   }}>
-            <option value="">— nessun mark (libero)</option>
+            <option value="">— libero</option>
             {music.map((x) => <option key={x.id} value={x.id}>{x.label} · f {Math.round(x.t * fps)}</option>)}
           </select>
           {m.anchor && (pinned
@@ -153,17 +146,17 @@ function MarkCard(p: Props & { m: MarkView }) {
                 staccato di {Math.abs(m.anchor.off).toFixed(1).replace(".", ",")} f: riaggancia
               </button>
             ))}
-        </div>
+        </>
       )}
-      {clip && !music.length && <div className="text-neutral-400">per agganciarlo serve un mark della musica: M sulla testina</div>}
-      {!!anchoredHere.length && <div className="text-neutral-400">qui cade: {anchoredHere.join(", ")}</div>}
-      <div className="flex items-center">
-        <span className="text-[10px] text-neutral-400">trascinalo sulla timeline per spostarlo · canc lo toglie</span>
-        <button type="button" data-testid="mark-delete" className="ml-auto flex items-center gap-1 text-rose-300 hover:text-rose-200"
-                onClick={() => { run(`eliminato il mark «${m.label}»`, () => removeMark(plan, m.ref)); p.onSelect(null); }}>
-          <Trash2 className="w-3.5 h-3.5" aria-hidden />elimina
-        </button>
-      </div>
+      {clip && !music.length && <span className="text-neutral-400">per agganciarlo: M lascia un mark sulla musica</span>}
+      <button type="button" data-testid="mark-delete" title="elimina il mark  canc" aria-label="elimina il mark"
+              className="ml-1 p-0.5 text-rose-300 hover:text-rose-200"
+              onClick={() => { run(`eliminato il mark «${m.label}»`, () => removeMark(plan, m.ref)); p.onSelect(null); }}>
+        <Trash2 className="w-3.5 h-3.5" aria-hidden />
+      </button>
+      <button type="button" onClick={() => p.onSelect(null)} className="p-0.5 text-neutral-400 hover:text-neutral-100" aria-label="chiudi" title="chiudi  esc">
+        <X className="w-3.5 h-3.5" />
+      </button>
     </div>
   );
 }
