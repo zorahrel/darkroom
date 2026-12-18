@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { existsSync } from "node:fs";
 import { extname, join } from "node:path";
-import { EditError, planDuration } from "../../shared/editPlan.ts";
+import { EditError, mainMusicClip, planDuration } from "../../shared/editPlan.ts";
 import {
   emptyPlan, enqueueRender, library, loadPlan, musicBeats, planSources, renderJobs, resolveSource, savePlan,
 } from "../edit.ts";
@@ -11,6 +11,7 @@ import {
 } from "../editHistory.ts";
 import { listProjects, currentProjectId, dataDir } from "../project.ts";
 import { filmstrip, filmstripImage } from "../filmstrip.ts";
+import { waveform } from "../waveform.ts";
 import { serveClipFile } from "./clips.ts";
 
 /**
@@ -121,7 +122,7 @@ editRoutes.post("/api/edit/history/restore", async (c) => {
 editRoutes.get("/api/edit/beats", async (c) => {
   try {
     const plan = loadPlan();
-    if (!plan?.music) return c.json({ error: "il piano non ha una musica" }, 404);
+    if (!plan || !mainMusicClip(plan)) return c.json({ error: "il piano non ha una musica" }, 404);
     return c.json(await musicBeats(plan));
   } catch (e) {
     return fail(c, e);
@@ -166,6 +167,18 @@ editRoutes.get("/api/edit/filmstrip", async (c) => {
   if (!path) return c.json({ error: "sorgente non trovata nel progetto" }, 404);
   try {
     return c.json(await filmstrip(path, filmstripDir()));
+  } catch (e) {
+    return fail(c, e);
+  }
+});
+
+/** The waveform of an audio source (or a clip's sound): peaks of the whole file, made once. */
+editRoutes.get("/api/edit/waveform", async (c) => {
+  const raw = c.req.query("source") ?? "";
+  const path = raw === "" ? null : resolveSource(/^\d+$/.test(raw) ? Number(raw) : raw);
+  if (!path) return c.json({ error: "sorgente non trovata nel progetto" }, 404);
+  try {
+    return c.json(await waveform(path, join(dataDir(), "cache", "waveform")), 200, { "cache-control": "private, max-age=60" });
   } catch (e) {
     return fail(c, e);
   }

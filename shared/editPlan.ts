@@ -108,9 +108,27 @@ export type Anchor = { mark: string; to: string };
 export type Retime = { anchors: Anchor[]; head?: "natural"; tail?: "natural" };
 
 export type TrackKind = "video" | "audio";
-export type EditTrack = { id: string; kind: TrackKind; items: EditItem[] };
+export type EditTrack = {
+  id: string;
+  kind: TrackKind;
+  items: EditItem[];
+  /** Audio tracks: silent in the preview and the render, the pieces stay. */
+  muted?: boolean;
+};
 
-export type Music = {
+/**
+ * The music track: an audio track like any other (its clips are cut, moved and trimmed
+ * with the same operations), plus two roles. Its clips are what the beat grid, the drops
+ * and the music's marks belong to (`followMusic`), and the timeline names it «Musica».
+ */
+export const MUSIC_TRACK = "music";
+
+/**
+ * The music as plans stored it before it became a track (`plan.music`): ONE song played
+ * from `offset` at timeline 0 to the plan's end. Read only: validation turns it into a
+ * clip of the music track (`migrateMusic`), sound unchanged.
+ */
+export type LegacyMusic = {
   /** Path relative to the project root (or a clip id, whose audio is used). */
   source: SourceRef;
   /** Song second that plays at timeline 0. */
@@ -141,7 +159,6 @@ export type EditPlan = {
   /** Photo the rendered clip is archived under (default: the first video source's). */
   photoId?: string;
   tracks: EditTrack[];
-  music?: Music | null;
   markers: Marker[];
   beats?: Beats | null;
 };
@@ -551,7 +568,7 @@ function checkSourceRef(x: unknown, where: string, errors: string[]): x is Sourc
   return false;
 }
 
-function checkEffects(e: unknown, where: string, errors: string[]): Effects {
+function checkEffects(e: unknown, where: string, errors: string[], maxFade = 10): Effects {
   if (e == null) return {};
   if (!isObj(e)) {
     errors.push(`${where}: gli effetti devono essere un oggetto`);
@@ -562,7 +579,9 @@ function checkEffects(e: unknown, where: string, errors: string[]): Effects {
   const secs = (k: "flashIn" | "fadeIn" | "fadeOut" | "dissolveIn") => {
     const v = e[k];
     if (v === undefined) return;
-    if (!isNum(v) || v <= 0 || v > 10) errors.push(`${where}: ${k} va in secondi, fra 0 e 10`);
+    // An audio piece (the music) may fade longer than a picture: up to 30 s, as the old `music` did.
+    const max = k === "fadeIn" || k === "fadeOut" ? maxFade : 10;
+    if (!isNum(v) || v <= 0 || v > max) errors.push(`${where}: ${k} va in secondi, fra 0 e ${max}`);
   };
   secs("flashIn");
   secs("fadeIn");
@@ -636,11 +655,21 @@ function checkClipMarks(raw: Record<string, unknown>, where: string, errors: str
 
 export type ValidationResult = { ok: true; plan: EditPlan } | { ok: false; errors: string[] };
 
+export type ValidateCtx = {
+  /** Real source lengths: a missing source or a window past its end is an error. */
+  sourceDuration?: SourceDurations;
+  /**
+   * Song lengths for the migration of an old `music` only (never an error): its clip stops
+   * where the song does instead of asking for seconds that are not there.
+   */
+  songDuration?: SourceDurations;
+};
+
 /**
  * Check an untrusted plan and return it normalized (defaults filled, starts on the frame
  * grid). Errors are complete, not first-only: the person fixes everything in one pass.
  */
-export function validatePlan(input: unknown, ctx: { sourceDuration?: SourceDurations } = {}): ValidationResult {
+export function validatePlan(input: unknown, ctx: ValidateCtx = {}): ValidationResult {
   const errors: string[] = [];
   if (!isObj(input)) return { ok: false, errors: ["il piano deve essere un oggetto JSON"] };
   const p = input;
@@ -671,6 +700,7 @@ export function validatePlan(input: unknown, ctx: { sourceDuration?: SourceDurat
     else trackIds.add(tid);
     const kind = rawTrack.kind;
     if (kind !== "video" && kind !== "audio") errors.push(`${tw}: kind deve essere "video" o "audio"`);
+    if (rawTrack.muted !== undefined && typeof rawTrack.muted !== "boolean") errors.push(`${tw}: muted vuole true o false`);
     const items: EditItem[] = [];
     for (const [ii, raw] of (Array.isArray(rawTrack.items) ? rawTrack.items : []).entries()) {
       const name = isObj(raw) && typeof raw.id === "string" ? `pezzo "${raw.id}"` : `${tw}, pezzo ${ii + 1}`;
@@ -698,7 +728,7 @@ export function validatePlan(input: unknown, ctx: { sourceDuration?: SourceDurat
       if (!isNum(raw.start) || raw.start < 0) errors.push(`${name}: start deve essere un numero >= 0`);
       if (raw.gain !== undefined && (!isNum(raw.gain) || raw.gain < 0 || raw.gain > 4)) errors.push(`${name}: gain va da 0 a 4`);
       if (raw.label !== undefined && typeof raw.label !== "string") errors.push(`${name}: label deve essere un testo`);
-      const effects = checkEffects(raw.effects, name, errors);
+      const effects = checkEffects(raw.effects, name, errors, kind === "audio" ? 30 : 10);
       checkClipMarks(raw, name, errors, kind === "audio");
       if (errors.length > before) continue;
       const item: EditItem = {
@@ -727,14 +757,14 @@ export function validatePlan(input: unknown, ctx: { sourceDuration?: SourceDurat
         errors.push(`${tw}: i pezzi "${a.id}" e "${b.id}" si sovrappongono (${(itemEndFrame(a, F) - itemStartFrame(b, F))} fotogrammi)`);
       }
     }
-    tracks.push({ id: tid as string, kind: kind as TrackKind, items });
+    tracks.push({ id: tid as string, kind: kind as TrackKind, items, ...(rawTrack.muted === true ? { muted: true } : {}) });
   }
 
-  let music: Music | null = null;
   if (p.music != null) {
     const m = p.music;
     if (!isObj(m)) errors.push("music deve essere un oggetto");
     else {
+      const before = errors.length;
       checkSourceRef(m.source, "musica", errors);
       const offset = m.offset ?? 0;
       const gain = m.gain ?? 1;
@@ -743,7 +773,12 @@ export function validatePlan(input: unknown, ctx: { sourceDuration?: SourceDurat
       for (const k of ["fadeIn", "fadeOut"] as const) {
         if (m[k] !== undefined && (!isNum(m[k]) || (m[k] as number) < 0 || (m[k] as number) > 30)) errors.push(`musica: ${k} va in secondi, fra 0 e 30`);
       }
-      music = { ...(m as unknown as Music), offset: offset as number, gain: gain as number };
+      if (errors.length === before) {
+        const legacy = { ...(m as unknown as LegacyMusic), offset: offset as number, gain: gain as number };
+        const r = migrateMusic(tracks, legacy, F, ctx.songDuration ?? ctx.sourceDuration);
+        if (typeof r === "string") errors.push(r);
+        else tracks.splice(0, tracks.length, ...r);
+      }
     }
   }
 
@@ -785,15 +820,47 @@ export function validatePlan(input: unknown, ctx: { sourceDuration?: SourceDurat
     height: p.height as number,
     ...(p.photoId !== undefined ? { photoId: p.photoId as string } : {}),
     tracks,
-    music,
     markers,
     beats,
   };
   return { ok: true, plan };
 }
 
+/**
+ * The old `music` as a clip of the music track, with the SAME sound: the song from
+ * `offset` at timeline 0 to the plan's end (the old render trimmed it there), its gain and
+ * its fades (the old fade out sat on the plan's end, which is now the clip's end). Pure.
+ * A song shorter than that stops with the song (the old render padded silence there). A
+ * plan with nothing else in it keeps the rest of the song, or 30 s when its length is not
+ * known. Returns the new track list, or the reason it cannot.
+ */
+export function migrateMusic(tracks: EditTrack[], m: LegacyMusic, fps: number, songDuration?: SourceDurations): EditTrack[] | string {
+  const at = tracks.findIndex((t) => t.id === MUSIC_TRACK);
+  if (at >= 0 && (tracks[at]!.kind !== "audio" || tracks[at]!.items.length)) {
+    return `il piano ha sia la musica vecchia (music) sia la traccia "${MUSIC_TRACK}": tienine una`;
+  }
+  let end = 0;
+  for (const tr of tracks) for (const it of tr.items) end = Math.max(end, itemEndFrame(it, fps));
+  const song = songDuration?.(m.source);
+  let out = end >= 1 ? round6(m.offset + end / fps) : round6(m.offset + (song !== undefined ? song - m.offset : 30));
+  if (song !== undefined && out > song) out = round6(song);
+  if (!(out > m.offset)) return `musica: la canzone finisce (${song ?? "?"} s) prima dell'offset ${m.offset} s`;
+  const taken = new Set(tracks.flatMap((t) => t.items.map((i) => i.id)));
+  let id = "musica";
+  for (let n = 2; taken.has(id); n++) id = `musica-${n}`;
+  const fx: Effects = {};
+  if (m.fadeIn) fx.fadeIn = m.fadeIn;
+  if (m.fadeOut) fx.fadeOut = m.fadeOut;
+  const item: EditItem = {
+    id, label: String(m.source).split("/").pop(), source: m.source, in: m.offset, out, start: 0, speed: 1, effects: fx, gain: m.gain,
+  };
+  if (itemFrames(item, fps) < 1) return "musica: dura meno di un fotogramma";
+  const track: EditTrack = { id: MUSIC_TRACK, kind: "audio", items: [item] };
+  return at >= 0 ? tracks.map((t, i) => (i === at ? { ...t, items: [item] } : t)) : [...tracks, track];
+}
+
 /** Validate or throw one EditError whose message lists every problem. */
-export function parsePlan(input: unknown, ctx: { sourceDuration?: SourceDurations } = {}): EditPlan {
+export function parsePlan(input: unknown, ctx: ValidateCtx = {}): EditPlan {
   const r = validatePlan(input, ctx);
   if (!r.ok) throw new EditError(r.errors.join("; "));
   return r.plan;
@@ -1364,6 +1431,147 @@ export function updateItem(plan: EditPlan, itemId: string, patch: Partial<Omit<E
   return r.plan;
 }
 
+/** Mute or unmute an audio track (the music too): its pieces stay, they just do not sound. */
+export function setTrackMuted(plan: EditPlan, trackId: string, muted: boolean): EditPlan {
+  const tr = plan.tracks.find((t) => t.id === trackId);
+  if (!tr) throw new EditError(`traccia "${trackId}" non trovata`);
+  if (tr.kind !== "audio") throw new EditError("si silenziano solo le tracce audio: il video e' gia' muto");
+  return {
+    ...plan,
+    tracks: plan.tracks.map((t) => {
+      if (t.id !== trackId) return t;
+      const { muted: _m, ...rest } = t;
+      return muted ? { ...rest, muted: true } : rest;
+    }),
+  };
+}
+
+// ---- Sound: what the render mixes and the preview plays ------------------------------
+// ONE list for both: the render (server/edit.ts) turns each voice into atrim/atempo/volume/
+// afade/adelay, the preview (client preview/audio.ts) into a buffer source and a gain ramp.
+
+/** One audio piece as it sounds: source window, place on the timeline, gain and fades. */
+export type AudioVoice = {
+  itemId: string;
+  trackId: string;
+  source: SourceRef;
+  /** Source seconds read (the piece's window). */
+  in: number;
+  out: number;
+  /** Timeline second it starts (on the frame grid) and its length in frames. */
+  start: number;
+  frames: number;
+  speed: number;
+  /** Linear gain (1 = as recorded). */
+  gain: number;
+  /** Seconds of linear fade at the head and the tail (ffmpeg afade's default `tri`). */
+  fadeIn: number;
+  fadeOut: number;
+};
+
+/** Every piece of every audio track that is not muted, track by track, in timeline order. */
+export function audioVoices(plan: EditPlan): AudioVoice[] {
+  const fps = plan.fps;
+  const out: AudioVoice[] = [];
+  for (const tr of plan.tracks) {
+    if (tr.kind !== "audio" || tr.muted) continue;
+    for (const it of tr.items) {
+      out.push({
+        itemId: it.id, trackId: tr.id, source: it.source, in: it.in, out: it.out,
+        start: itemStartFrame(it, fps) / fps, frames: itemFrames(it, fps), speed: it.speed,
+        gain: it.gain ?? 1, fadeIn: it.effects.fadeIn ?? 0, fadeOut: it.effects.fadeOut ?? 0,
+      });
+    }
+  }
+  return out;
+}
+
+/** Gain of a voice at its local second `t` (0 outside it): its gain times the two linear fades. */
+export function voiceLevel(v: Pick<AudioVoice, "gain" | "fadeIn" | "fadeOut">, t: number, len: number): number {
+  if (t < 0 || t >= len) return 0;
+  let g = v.gain;
+  if (v.fadeIn) g *= Math.min(1, Math.max(0, t / v.fadeIn));
+  if (v.fadeOut) g *= Math.min(1, Math.max(0, (len - t) / v.fadeOut));
+  return g;
+}
+
+/** Linear gain to dB (what the inspector shows); 0 is -Infinity. */
+export const gainToDb = (g: number): number => (g > 0 ? 20 * Math.log10(g) : -Infinity);
+/** dB to linear gain, inside the plan's 0..4 (+12 dB); at or below -60 dB it is silence. */
+export const dbToGain = (db: number): number => (db <= -60 ? 0 : Math.min(4, round6(10 ** (db / 20))));
+
+// ---- The music track: the song's own time -------------------------------------------
+
+export const musicTrack = (plan: EditPlan): EditTrack | null =>
+  plan.tracks.find((t) => t.id === MUSIC_TRACK && t.kind === "audio") ?? null;
+
+export const isMusicItem = (plan: EditPlan, itemId: string): boolean =>
+  !!musicTrack(plan)?.items.some((i) => i.id === itemId);
+
+/** The clip the beat grid and the drops are measured on: the longest music clip (the first on a tie). */
+export function mainMusicClip(plan: EditPlan): EditItem | null {
+  let best: EditItem | null = null;
+  for (const it of musicTrack(plan)?.items ?? []) if (!best || itemFrames(it, plan.fps) > itemFrames(best, plan.fps)) best = it;
+  return best;
+}
+
+/** Timeline second at which song second `s` of a clip plays (continued past its ends). */
+export const songToTimeline = (item: EditItem, s: number, fps: number): number =>
+  (itemStartFrame(item, fps) + frameAtSource(item, s, fps)) / fps;
+
+/** Song second a clip plays at timeline second `t` (continued past its ends). */
+export const timelineToSong = (item: EditItem, t: number, fps: number): number =>
+  sourceAtFrame(item, t * fps - itemStartFrame(item, fps), fps);
+
+/**
+ * After a gesture: what belongs to the SONG follows its clips. A mark of the music (the
+ * drop, "they arrive") sitting on a music clip keeps its song second, so it travels with
+ * the clip when that is moved or slipped, and stays put when the clip is only trimmed or
+ * cut (the song does not move under it then). The beat grid follows the main music clip
+ * (`mainMusicClip`): one grid for the timeline, so after the song is cut into pieces moved
+ * apart it is the longest piece's beats that snapping uses. A mark over a deleted clip,
+ * or over no clip, stays where it is. Pure; returns `after` itself when nothing moves.
+ */
+export function followMusic(before: EditPlan, after: EditPlan): EditPlan {
+  const a = musicTrack(before);
+  const b = musicTrack(after);
+  if (!a || !b || before.fps !== after.fps) return after;
+  const fps = after.fps;
+  const now = new Map(b.items.map((i) => [i.id, i]));
+  /** Where timeline second t of clip `old` plays now (null: the clip is gone or nothing changed). */
+  const moveT = (old: EditItem, t: number): number | null => {
+    const cur = now.get(old.id);
+    if (!cur || cur === old) return null;
+    const t2 = songToTimeline(cur, timelineToSong(old, t, fps), fps);
+    return Math.abs(t2 - t) < 1e-9 ? null : t2;
+  };
+  let changed = false;
+  const markers = after.markers.map((m) => {
+    // Only marks the gesture did not touch itself (same instant in both plans).
+    if (!before.markers.some((x) => x.t === m.t && (m.id ? x.id === m.id : x.label === m.label))) return m;
+    const f = Math.floor(m.t * fps + 1e-6);
+    const old = a.items.find((it) => f >= itemStartFrame(it, fps) && f < itemEndFrame(it, fps));
+    const t2 = old ? moveT(old, m.t) : null;
+    if (t2 === null) return m;
+    changed = true;
+    return { ...m, t: Math.max(0, round6(t2)) };
+  });
+  let beats = after.beats;
+  const main = mainMusicClip(after);
+  const was = main ? a.items.find((i) => i.id === main.id) : undefined;
+  if (beats && before.beats && beats.firstBeat === before.beats.firstBeat && beats.bpm === before.beats.bpm && was) {
+    const t0 = itemStartFrame(was, fps) / fps;
+    const t2 = moveT(was, t0);
+    if (t2 !== null) {
+      const per = 60 / beats.bpm;
+      beats = { ...beats, firstBeat: round6((((beats.firstBeat + t2 - t0) % per) + per) % per) };
+      changed = true;
+    }
+  }
+  if (!changed) return after;
+  return { ...after, markers: [...markers].sort((x, y) => x.t - y.t), beats };
+}
+
 /** An empty plan, for a project that has none yet. */
 export function emptyPlan(opts: { fps?: number; width?: number; height?: number } = {}): EditPlan {
   return {
@@ -1375,8 +1583,8 @@ export function emptyPlan(opts: { fps?: number; width?: number; height?: number 
     tracks: [
       { id: "v1", kind: "video", items: [] },
       { id: "a1", kind: "audio", items: [] },
+      { id: MUSIC_TRACK, kind: "audio", items: [] },
     ],
-    music: null,
     markers: [],
     beats: null,
   };

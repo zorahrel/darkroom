@@ -1,6 +1,7 @@
 /**
- * Sound of the montage preview with Web Audio: the music from its offset, with its gain and
- * fades, plus the pieces of the audio tracks. Only the stretch the plan uses is decoded.
+ * Sound of the montage preview with Web Audio: the pieces of the audio tracks (the music is
+ * one of them), from the same list the render mixes (`audioVoices` in shared/editPlan.ts),
+ * with the same gain and linear fades (`voiceLevel`). Only the stretch the plan uses is decoded.
  * While playing, the AudioContext clock is the master clock of the preview (the picture
  * follows the sound, never the other way); scrubbing is silent.
  *
@@ -8,7 +9,7 @@
  * (playbackRate), while the render keeps the pitch (atempo).
  */
 import { ALL_FORMATS, AudioBufferSink, Input, UrlSource } from "mediabunny";
-import { itemFrames, itemStartFrame, planDuration, type EditPlan, type SourceRef } from "../../../../../shared/editPlan";
+import { audioVoices, voiceLevel, type EditPlan, type SourceRef } from "../../../../../shared/editPlan";
 
 /** One scheduled sound: `buffer` starts at timeline second `start` and plays at `speed`. */
 type Voice = {
@@ -58,17 +59,8 @@ async function decodeRange(ctx: BaseAudioContext, url: string, from: number, to:
   }
 }
 
-const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
-
-/** Envelope of a voice at its local second `t` (afade is linear: `tri`). */
-function envelope(v: Voice, t: number): number {
-  const len = v.end - v.start;
-  if (t < 0 || t >= len) return 0;
-  let g = v.gain;
-  if (v.fadeIn) g *= clamp01(t / v.fadeIn);
-  if (v.fadeOut) g *= clamp01((len - t) / v.fadeOut);
-  return g;
-}
+/** Envelope of a voice at its local second `t`: the render's volume and afade, shared. */
+const envelope = (v: Voice, t: number): number => voiceLevel(v, t, v.end - v.start);
 
 /**
  * Tests must never reach the speakers of the Mac someone is working at: automated browsers
@@ -95,6 +87,8 @@ export class PreviewAudio {
   private generation = 0;
   ready: Promise<void> = Promise.resolve();
 
+  /** Decoded windows by source and range: a cut or a gain change does not decode again. */
+  private decoded = new Map<string, Promise<AudioBuffer>>();
   /** Every voice goes through here; at 0 when the page runs muted (see `previewMuted`). */
   private readonly master: GainNode;
 
@@ -105,27 +99,32 @@ export class PreviewAudio {
     this.master.connect(this.ctx.destination);
   }
 
+  private decode(url: string, from: number, to: number): Promise<AudioBuffer> {
+    const k = `${url}|${from}|${to}`;
+    let p = this.decoded.get(k);
+    if (!p) {
+      p = decodeRange(this.ctx, url, from, to);
+      p.catch(() => this.decoded.delete(k));
+      if (this.decoded.size > 32) this.decoded.delete(this.decoded.keys().next().value!);
+      this.decoded.set(k, p);
+    }
+    return p;
+  }
+
   /** (Re)load what the plan plays; cheap when the audio part of the plan did not change. */
   load(plan: EditPlan, mediaUrl: (ref: SourceRef) => string) {
-    const D = planDuration(plan);
-    const audioItems = plan.tracks.filter((t) => t.kind === "audio").flatMap((t) => t.items);
-    const key = JSON.stringify([plan.music, audioItems, plan.fps, D]);
+    const list = audioVoices(plan);
+    const key = JSON.stringify([list, plan.fps]);
     if (key === this.loadKey) return this.ready;
     this.loadKey = key;
     this.ready = (async () => {
       const voices: Voice[] = [];
-      if (plan.music) {
-        const m = plan.music;
-        // Half a second past the end, as the render reads it.
-        const buffer = await decodeRange(this.ctx, mediaUrl(m.source), m.offset, m.offset + D + 0.5);
-        voices.push({ buffer, start: 0, end: D, speed: 1, gain: m.gain, fadeIn: m.fadeIn ?? 0, fadeOut: m.fadeOut ?? 0 });
-      }
-      for (const it of audioItems) {
-        const buffer = await decodeRange(this.ctx, mediaUrl(it.source), it.in, it.out + 0.1);
-        const start = itemStartFrame(it, plan.fps) / plan.fps;
+      for (const v of list) {
+        // A tenth of a second past `out`, as the render reads it.
+        const buffer = await this.decode(mediaUrl(v.source), v.in, v.out + 0.1);
         voices.push({
-          buffer, start, end: start + itemFrames(it, plan.fps) / plan.fps, speed: it.speed,
-          gain: it.gain ?? 1, fadeIn: it.effects.fadeIn ?? 0, fadeOut: it.effects.fadeOut ?? 0,
+          buffer, start: v.start, end: v.start + v.frames / plan.fps, speed: v.speed,
+          gain: v.gain, fadeIn: v.fadeIn, fadeOut: v.fadeOut,
         });
       }
       if (this.loadKey === key) this.voices = voices;

@@ -38,6 +38,8 @@ const DRAGO = {
 const plan = (): EditPlan => parsePlan(structuredClone(DRAGO));
 const frames = (p: EditPlan, id: string) => itemFrames(findItem(p, id)!, p.fps);
 const startF = (p: EditPlan, id: string) => itemStartFrame(findItem(p, id)!, p.fps);
+/** End of the video track: the music is a clip of its own now and keeps its length when the video ripples. */
+const videoEnd = (p: EditPlan) => Math.max(0, ...p.tracks.find((t) => t.kind === "video")!.items.map((i) => itemStartFrame(i, p.fps) + itemFrames(i, p.fps)));
 const errorsOf = (raw: unknown, ctx = {}) => {
   const r = validatePlan(raw, ctx);
   return r.ok ? [] : r.errors;
@@ -171,7 +173,9 @@ describe("pure operations", () => {
     const ripple = trimEnd(plan(), "carezza", 6, { ripple: true });
     expect(startF(ripple, "arrivo")).toBe(144);
     expect(startF(ripple, "attacco")).toBe(221);
-    expect(planFrames(ripple)).toBe(384 - 29);
+    expect(videoEnd(ripple)).toBe(384 - 29);
+    // The music clip (the old `music`, to the old end) does not ripple with the video.
+    expect(planFrames(ripple)).toBe(384);
   });
 
   test("trim end cannot run into the next piece or past the source", () => {
@@ -211,7 +215,7 @@ describe("pure operations", () => {
     const q = rippleDelete(plan(), "carezza");
     expect(startF(q, "arrivo")).toBe(96);
     expect(startF(q, "attacco")).toBe(173);
-    expect(planFrames(q)).toBe(307);
+    expect(videoEnd(q)).toBe(307);
   });
 
   test("close gap: a lifted piece leaves a hole that Delete closes", () => {

@@ -140,4 +140,8 @@ Angoli piccoli: `rounded-sm` 2 px (campi, checkbox, tasti s), `rounded` 4 px (ta
 - 23/09 Immagini: ogni immagine vive dentro Darkroom (foto, versione, reference), i confronti si mostrano lì, mai collage fuori (`feedback_tutto_in_darkroom`).
 - 27/07 Pane: dopo una verifica UI non chiudere il browser pane, lo vuole aperto per guardarci lui (`feedback_browser_pane`).
 - 18/12 «quando modifico un punto è difficile gestirlo in maniera precisa perché si allarga la timeline, ha senso, ma non riesco però a spostare il punto orizzontalmente comunque, cancellarlo o aggiungerne... l'UI dovrebbe essere perfetta e completa per tutto» → ogni editor di valori ha tutti i gesti (sposta in 2D, aggiungi, togli, numeri scrivibili, annulla) e la scala non cambia sotto il cursore durante un trascinamento.
+<<<<<<< HEAD
+- 18/12 «dovrei anche poter selezionare la traccia audio come un qualsiasi video editor, e tagliare ecc.» → la musica è una traccia di clip come il video: si sceglie con un clic, si taglia (B, ⌘B), si sposta, si rifila, ha dissolvenze a maniglia e volume in dB; stessi gesti e stessi tasti della traccia video, nessun pannello a parte.
+=======
 - 19/12 «non riesco ancora a far in modo da quando iniziano a vedersi i draghi a quando attaccano più veloce, e dall'attacco naturale e sul drop. Mancano strumenti a vista, come la possibilità di lasciare un mark: sulla musica ma anche sulla clip, e vederli come tastini da qualche parte insieme alle solite shortcuts» → i momenti si segnano (mark di musica e di clip), stanno sempre a vista come tasti con le scorciatoie principali accanto, e un momento della clip si aggancia a uno della musica invece di indovinarlo coi punti della curva.
+>>>>>>> main

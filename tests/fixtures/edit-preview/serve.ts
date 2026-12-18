@@ -62,7 +62,6 @@ export function probe(path: string): SourceInfo {
 export function planSourceInfos(plan: EditPlan, root = DRAGO_ROOT): Record<string, SourceInfo> {
   const out: Record<string, SourceInfo> = {};
   const refs = plan.tracks.flatMap((t) => t.items.map((i) => i.source));
-  if (plan.music) refs.push(plan.music.source);
   for (const ref of refs) {
     const p = resolveRef(ref, root);
     if (!p) throw new Error(`sorgente ${String(ref)} non trovata`);

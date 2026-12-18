@@ -13,7 +13,7 @@ import {
 } from "../shared/editPlan";
 
 const plan: EditPlan = {
-  version: 1, fps: 24, width: 1080, height: 1920, markers: [], beats: null, music: null,
+  version: 1, fps: 24, width: 1080, height: 1920, markers: [], beats: null,
   tracks: [
     {
       id: "v1", kind: "video", items: [
@@ -175,7 +175,7 @@ describe("frameState = grafo ffmpeg del render", () => {
 describe("colpo spostato dall'editor: anteprima e render sullo stesso fotogramma", () => {
   // A curved piece (slow, then fast) with the drago's hit, moved by the editor operation.
   const curved: EditPlan = {
-    version: 1, fps, width: 1080, height: 1920, markers: [], beats: null, music: null,
+    version: 1, fps, width: 1080, height: 1920, markers: [], beats: null,
     tracks: [{ id: "v1", kind: "video", items: [
       { id: "volo", source: 1, in: 0, out: 2, start: 0, speed: 1, effects: {} },
       { id: "attacco", source: 1, in: 6, out: 12, start: 2, speed: 1,

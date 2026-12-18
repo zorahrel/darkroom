@@ -30,10 +30,12 @@ export type Beats = {
   bpm: number;
   grid: { bpm: number; firstBeat: number };
   beats: number[];
+  /** Drops where the music clips play them, timeline seconds. */
   drops: { t: number; rise: number }[];
-  /** Peaks over the WHOLE song, `rate` per second; timeline t is song t + offset. */
-  waveform: { rate: number; peaks: number[]; offset: number };
 };
+
+/** Peaks of a whole source (`server/waveform.ts`): `rate` per second, bytes 0..255 in base64. */
+export type WaveformJson = { rate: number; duration: number; peaks: string };
 
 /** The server's history (`server/editHistory.ts`): the line with plans, dropped steps without. */
 export type HistoryMeta = { duration: number; pieces: number };
@@ -59,6 +61,7 @@ export const editApi = {
   step: (id: string) =>
     jsonFetch<HistoryStep<EditPlan> & { dropped: boolean }>(`/api/edit/history/${encodeURIComponent(id)}`, { cache: "no-store" }),
   beats: () => jsonFetch<Beats>("/api/edit/beats", { cache: "no-store" }),
+  waveform: (ref: SourceRef) => jsonFetch<WaveformJson>(`/api/edit/waveform?source=${encodeURIComponent(String(ref))}`),
   render: () => jsonFetch<{ ok: true; job: RenderJob }>("/api/edit/render", { method: "POST" }),
   renderStatus: () => jsonFetch<{ current: RenderJob | null; jobs: RenderJob[] }>("/api/edit/render", { cache: "no-store" }),
 };

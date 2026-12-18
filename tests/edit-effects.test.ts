@@ -22,7 +22,7 @@ const attacco: EditItem = {
   effects: { pushIn: { from: 1, to: 1.06 }, hits: [{ src: 9.42, flash: 0.25, punch: { scale: 1.15, duration: 0.3 } }] },
 };
 const raw: EditPlan = {
-  version: 1, revision: 0, fps, width: 1080, height: 1920, music: null,
+  version: 1, revision: 0, fps, width: 1080, height: 1920,
   beats: { bpm: 120, firstBeat: 0 },
   markers: [{ t: DROP, label: "drop", kind: "drop" }],
   tracks: [

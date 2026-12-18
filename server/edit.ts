@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
-  EditError, coverSize, flashEvents, frameAtSource, itemFrames, itemHits, itemStartFrame, planFrames, sourceAtFrame,
-  sourceKey, validatePlan, videoSegments, emptyPlan,
+  EditError, audioVoices, coverSize, flashEvents, frameAtSource, itemFrames, itemHits, mainMusicClip, musicTrack, planFrames,
+  songToTimeline, sourceAtFrame, sourceKey, timelineToSong, validatePlan, videoSegments, emptyPlan,
   type EditItem, type EditPlan, type SourceInfo, type SourceRef,
 } from "../shared/editPlan.ts";
 import { getClip, importClip, listAllClips, type ClipRow } from "./clips.ts";
@@ -67,7 +67,6 @@ export { sourceKey };
 export function planSources(plan: EditPlan): Record<string, MediaInfo | null> {
   const out: Record<string, MediaInfo | null> = {};
   const refs: SourceRef[] = plan.tracks.flatMap((t) => t.items.map((i) => i.source));
-  if (plan.music) refs.push(plan.music.source);
   for (const ref of refs) {
     const k = sourceKey(ref);
     if (k in out) continue;
@@ -104,7 +103,8 @@ export function loadPlan(): EditPlan | null {
   } catch (e) {
     throw new EditError(`edit.json non e' JSON valido: ${e instanceof Error ? e.message : String(e)}`);
   }
-  const r = validatePlan(raw);
+  // An old `music` becomes a clip of the music track that stops where the song does.
+  const r = validatePlan(raw, { songDuration: durationLookup() });
   if (!r.ok) throw new EditError(`edit.json non valido: ${r.errors.join("; ")}`);
   return r.plan;
 }
@@ -165,27 +165,36 @@ export function library(): Library {
 
 // ---- Beats -----------------------------------------------------------------
 
+/**
+ * Tempo, grid and drops of the music, measured on the main music clip (`mainMusicClip`):
+ * the grid is put on the timeline where that clip plays the song, and every drop is put
+ * where each music clip of the same song plays it (a drop the cuts left out is not there).
+ */
 export async function musicBeats(plan: EditPlan) {
-  if (!plan.music) throw new EditError("il piano non ha una musica");
-  const path = resolveSource(plan.music.source);
-  if (!path) throw new EditError(`la musica ${JSON.stringify(plan.music.source)} non si trova nel progetto`);
-  const dur = planFrames(plan) / plan.fps;
-  const a = await songAnalysis(path, { from: plan.music.offset, to: plan.music.offset + Math.max(dur, 1) });
-  const grid = timelineGrid(a, plan.music.offset);
+  const main = mainMusicClip(plan);
+  if (!main) throw new EditError("il piano non ha una musica");
+  const path = resolveSource(main.source);
+  if (!path) throw new EditError(`la musica ${JSON.stringify(main.source)} non si trova nel progetto`);
+  const fps = plan.fps;
+  const dur = planFrames(plan) / fps;
+  const a = await songAnalysis(path, { from: main.in, to: Math.max(main.out, main.in + 1) });
+  // Song second that would play at timeline 0, were the main clip continued backwards.
+  const grid = timelineGrid(a, timelineToSong(main, 0, fps));
   const period = 60 / a.bpm;
   const beats: number[] = [];
   for (let t = grid.firstBeat; t <= dur + 1e-9; t += period) beats.push(Math.round(t * 1000) / 1000);
+  const clips = (musicTrack(plan)?.items ?? []).filter((it) => sourceKey(it.source) === sourceKey(main.source));
+  const drops = a.drops.flatMap((d) => clips
+    .filter((it) => d.t >= it.in && d.t < it.out)
+    .map((it) => ({ t: Math.round(songToTimeline(it, d.t, fps) * 1000) / 1000, rise: d.rise })));
   return {
     bpm: a.bpm,
     /** Grid on the timeline, the shape of `plan.beats`. */
     grid,
     beats,
     song: { duration: a.duration, firstBeat: a.firstBeat, drops: a.drops },
-    /** Drops that fall inside the edit, in timeline seconds. */
-    drops: a.drops
-      .map((d) => ({ t: Math.round((d.t - plan.music!.offset) * 1000) / 1000, rise: d.rise }))
-      .filter((d) => d.t >= 0 && d.t <= dur),
-    waveform: { rate: a.waveformRate, peaks: a.waveform, offset: plan.music.offset },
+    /** Drops that play inside the edit, in timeline seconds. */
+    drops: drops.filter((d) => d.t >= 0 && d.t <= dur).sort((x, y) => x.t - y.t),
   };
 }
 
@@ -330,7 +339,6 @@ export function buildRenderArgs(plan: EditPlan, resolved: Resolved, outPath: str
   if (videoTracks.length > 1) throw new EditError("il render compone una sola traccia video: sposta i pezzi su una traccia");
   const total = planFrames(plan);
   if (total < 1) throw new EditError("il piano e' vuoto: niente da renderizzare");
-  const D = total / fps;
 
   const inputs: string[] = [];
   const graph: string[] = [];
@@ -432,53 +440,69 @@ export function buildRenderArgs(plan: EditPlan, resolved: Resolved, outPath: str
   }
   graph.push(`[${acc}]trim=end_frame=${total},setpts=PTS-STARTPTS[vout]`);
 
-  // Audio: the music from its offset, plus the pieces of the audio tracks.
-  const audio: string[] = [];
-  if (plan.music) {
-    const src = resolved(plan.music.source);
-    const k = addInput(src.path, plan.music.offset, D + 0.5);
-    const a = [`[${k}:a]asetpts=PTS-STARTPTS`, "aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo"];
-    if (plan.music.gain !== 1) a.push(`volume=${num(plan.music.gain)}`);
-    a.push("apad", `atrim=end=${num(D)}`);
-    if (plan.music.fadeIn) a.push(`afade=t=in:st=0:d=${num(plan.music.fadeIn)}`);
-    if (plan.music.fadeOut) a.push(`afade=t=out:st=${num(Math.max(0, D - plan.music.fadeOut))}:d=${num(plan.music.fadeOut)}`);
-    graph.push(`${a.join(",")}[mus]`);
-    audio.push("mus");
-  }
-  plan.tracks.filter((t) => t.kind === "audio").forEach((tr) => tr.items.forEach((it, j) => {
-    const src = resolved(it.source);
-    const n = itemFrames(it, fps);
-    const k = addInput(src.path, it.in, Math.min(it.out - it.in + 0.1, Math.max(0.05, src.duration - it.in)));
-    const label = `a_${tr.id}_${j}`.replace(/[^a-zA-Z0-9_]/g, "_");
-    const a = [`[${k}:a]asetpts=PTS-STARTPTS`];
-    const tempo = atempoChain(it.speed);
-    if (tempo) a.push(tempo);
-    a.push("aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo", "apad", `atrim=end=${num(n / fps)}`);
-    if (it.gain !== undefined && it.gain !== 1) a.push(`volume=${num(it.gain)}`);
-    if (it.effects.fadeIn) a.push(`afade=t=in:st=0:d=${num(it.effects.fadeIn)}`);
-    if (it.effects.fadeOut) a.push(`afade=t=out:st=${num(Math.max(0, n / fps - it.effects.fadeOut))}:d=${num(it.effects.fadeOut)}`);
-    const delayMs = Math.round((itemStartFrame(it, fps) / fps) * 1000);
-    if (delayMs > 0) a.push(`adelay=${delayMs}:all=1`);
-    graph.push(`${a.join(",")}[${label}]`);
-    audio.push(label);
-  }));
-  if (audio.length === 1) graph.push(`[${audio[0]}]apad,atrim=end=${num(D)}[aout]`);
-  else if (audio.length > 1) {
-    graph.push(`${audio.map((l) => `[${l}]`).join("")}amix=inputs=${audio.length}:normalize=0:duration=longest,apad,atrim=end=${num(D)}[aout]`);
-  }
+  const audio = audioGraph(plan, resolved, addInput, graph);
 
   const args = [
     "ffmpeg", "-v", "error", "-nostdin", "-y", "-progress", "pipe:1", "-nostats",
     ...inputs,
     "-filter_complex", graph.join(";"),
     "-map", "[vout]",
-    ...(audio.length ? ["-map", "[aout]", "-c:a", "aac", "-b:a", "256k"] : ["-an"]),
+    ...(audio ? ["-map", "[aout]", "-c:a", "aac", "-b:a", "256k"] : ["-an"]),
     "-c:v", "libx264", "-crf", "16", "-preset", "slow", "-pix_fmt", "yuv420p",
     "-frames:v", String(total),
     "-movflags", "+faststart",
     outPath,
   ];
   return { args, frames: total };
+}
+
+/**
+ * The sound of a plan into `graph`, ending on `[aout]` (false: the plan is silent). One
+ * input per voice of `audioVoices` (the list the preview plays too): read from `in`, re-timed
+ * by atempo, cut to its exact frames, gain, linear fades, then delayed to its start on the
+ * timeline; the voices are summed (amix without normalising) and padded or cut to the plan.
+ */
+export function audioGraph(
+  plan: EditPlan, resolved: Resolved, addInput: (path: string, ss: number, t: number) => number, graph: string[],
+): boolean {
+  const fps = plan.fps;
+  const D = planFrames(plan) / fps;
+  const labels: string[] = [];
+  for (const [j, v] of audioVoices(plan).entries()) {
+    const src = resolved(v.source);
+    const len = v.frames / fps;
+    const k = addInput(src.path, v.in, Math.min(v.out - v.in + 0.1, Math.max(0.05, src.duration - v.in)));
+    const label = `a_${v.trackId}_${j}`.replace(/[^a-zA-Z0-9_]/g, "_");
+    const a = [`[${k}:a]asetpts=PTS-STARTPTS`];
+    const tempo = atempoChain(v.speed);
+    if (tempo) a.push(tempo);
+    a.push("aresample=48000", "aformat=sample_fmts=fltp:channel_layouts=stereo", "apad", `atrim=end=${num(len)}`);
+    if (v.gain !== 1) a.push(`volume=${num(v.gain)}`);
+    if (v.fadeIn) a.push(`afade=t=in:st=0:d=${num(v.fadeIn)}`);
+    if (v.fadeOut) a.push(`afade=t=out:st=${num(Math.max(0, len - v.fadeOut))}:d=${num(v.fadeOut)}`);
+    const delayMs = Math.round(v.start * 1000);
+    if (delayMs > 0) a.push(`adelay=${delayMs}:all=1`);
+    graph.push(`${a.join(",")}[${label}]`);
+    labels.push(label);
+  }
+  if (labels.length === 1) graph.push(`[${labels[0]}]apad,atrim=end=${num(D)}[aout]`);
+  else if (labels.length > 1) {
+    graph.push(`${labels.map((l) => `[${l}]`).join("")}amix=inputs=${labels.length}:normalize=0:duration=longest,apad,atrim=end=${num(D)}[aout]`);
+  }
+  return labels.length > 0;
+}
+
+/** The ffmpeg command for the SOUND of a plan only, as 48 kHz stereo float WAV (checks, tests). */
+export function buildAudioArgs(plan: EditPlan, resolved: Resolved, outPath: string): string[] {
+  const inputs: string[] = [];
+  const graph: string[] = [];
+  let n = 0;
+  const has = audioGraph(plan, resolved, (path, ss, t) => {
+    inputs.push("-ss", num(ss), "-t", num(t), "-i", path);
+    return n++;
+  }, graph);
+  if (!has) throw new EditError("il piano non ha suono");
+  return ["ffmpeg", "-v", "error", "-nostdin", "-y", ...inputs, "-filter_complex", graph.join(";"), "-map", "[aout]", "-c:a", "pcm_f32le", outPath];
 }
 
 /** Resolve every source of a plan for the render, or throw naming the missing ones. */

@@ -1,7 +1,7 @@
 import type { SQLQueryBindings } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, extname, isAbsolute, join } from "node:path";
 import { db } from "./db.ts";
 import { dirs } from "./project.ts";
 
@@ -186,7 +186,7 @@ export type ImportClip = {
 export function importClip(photoId: string, input: ImportClip): ClipRow {
   ensure();
   const src = input.path;
-  if (!src.startsWith("/") || !existsSync(src) || !statSync(src).isFile()) {
+  if (!isAbsolute(src) || !existsSync(src) || !statSync(src).isFile()) {
     throw new Error("serve il percorso assoluto di un file esistente");
   }
   const ext = extname(src).toLowerCase();
