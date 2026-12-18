@@ -134,9 +134,10 @@ export async function openEditor(page: Page) {
 export async function filmstripsLoaded(page: Page) {
   await expect.poll(() => page.evaluate(() => {
     const pieces = [...document.querySelectorAll('[data-testid^="piece-"]')];
-    const imgs = pieces.flatMap((p) => [...p.querySelectorAll("img")]);
-    const waiting = pieces.reduce((n, p) => n + p.querySelectorAll("div.bg-neutral-900.border-r").length, 0);
-    return imgs.length > 0 && waiting === 0 && imgs.every((i) => i.complete && i.naturalWidth > 0);
+    // Filmstrip.tsx: a slot is "ready" once the source's sprite is decoded, "wait" before.
+    const ready = pieces.reduce((n, p) => n + p.querySelectorAll('[data-thumb="ready"]').length, 0);
+    const waiting = pieces.reduce((n, p) => n + p.querySelectorAll('[data-thumb="wait"]').length, 0);
+    return ready > 0 && waiting === 0;
   }), { timeout: 90_000 }).toBe(true);
 }
 
