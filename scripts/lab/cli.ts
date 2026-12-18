@@ -41,6 +41,8 @@ Immagini (Python, scripts/lab/):
 
 Database (versioni e cancello):
   import-version <project> <photo> <file.png> [--parent N] [--note T] [--recipe R]
+  regen <project> <photo> --from N --prompt-file p.txt [--ref foto-vera ...] [--count 3] [--note T]
+         rigenerazione INTERA da vN con ChatGPT web (gratis), max 3 candidati, ognuno versione figlia «non revisionato»
   review <project> <photo> <version> --reviewer X --author Y --verdict pass|fail --checklist file.json
          checklist: [{"item": 1, "feedback": "...", "status": "ok", "evidence": "..."}], una voce per feedback numerato
   annotate <project> <photo> <version> --mark "x0,y0,x1,y1:etichetta" [--mark ...] [--note T]
@@ -150,4 +152,9 @@ export function main(argv: string[]): number {
   fail(`comando sconosciuto: ${cmd}\n\n${HELP}`);
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (import.meta.main) {
+  const argv = process.argv.slice(2);
+  // regen e' asincrono (aspetta ChatGPT): non passa da main, che e' sincrono
+  if (argv[0] === "regen") process.exit(await (await import("./regen.ts")).regenCli(argv.slice(1)));
+  process.exit(main(argv));
+}
