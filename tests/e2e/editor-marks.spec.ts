@@ -291,7 +291,9 @@ test.describe.serial("mark e aggancio: dimostrazione", () => {
     expect(it.retime?.tail).toBe("natural");
     const ramp = panel.getByTestId("short-ramp");
     await expect(ramp).toBeVisible();
-    await ramp.scrollIntoViewIfNeeded();
+    // scrollIntoViewIfNeeded leaves a row that is 98,8% in view where it is (0,4 px under the aside's
+    // edge, measured 18/12); the row is brought whole into the inspector's scroll area instead.
+    await ramp.evaluate((e) => e.scrollIntoView({ block: "center" }));
     await expect(ramp).toBeInViewport({ ratio: 1 });
     expect(Math.abs(offDrop(it, it.marks![0]!.src))).toBeLessThan(0.1);
     expect(itemFrames(it, FPS)).toBe(N0);
