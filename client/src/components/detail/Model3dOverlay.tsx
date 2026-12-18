@@ -3,6 +3,7 @@ import { api } from "../../api/client";
 import type { Model3dInfo } from "../../api/types";
 import type { OverlayBox } from "./ZoomStage";
 import { pq } from "../../api/http";
+import { jawMaskUrl } from "./jawMask";
 
 /**
  * Il modello 3D scannerizzato di Attilio sopra la versione, in trasparenza: per confrontare
@@ -111,6 +112,8 @@ export function Model3dOverlay({
   const drag = useRef<{ x: number; y: number; start: Model3dAdjust } | null>(null);
   const turn = useRef<{ x: number; y: number; start: GridOffset } | null>(null);
   const grid = info.grid;
+  // 30 px della foto (circa 15 sullo schermo a foto intera), portati in pixel della vista
+  const jawMask = grid?.jaw?.length ? jawMaskUrl(grid.jaw, info.model.w, info.model.h, 30 / Math.hypot(a, b)) : null;
   return (
     <>
       {useSplat ? (
@@ -151,6 +154,7 @@ export function Model3dOverlay({
             transformOrigin: "0 0",
             transform: `matrix(${m.join(",")})`,
             opacity,
+            ...(jawMask ? { maskImage: jawMask, WebkitMaskImage: jawMask, maskSize: "100% 100%", WebkitMaskSize: "100% 100%", maskRepeat: "no-repeat", WebkitMaskRepeat: "no-repeat" } : {}),
           }}
         />
       )}

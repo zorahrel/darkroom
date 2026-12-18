@@ -2,7 +2,7 @@
 
   tmp-lab/venv-seg/bin/python scripts/face_landmarks.py IMG [IMG ...]
 
-Stampa un JSON: {path: {w, h, eye_l, eye_r, chin} | null}. Centri delle iridi (468, 473) e
+Stampa un JSON: {path: {w, h, eye_l, eye_r, chin, jaw} | null}. Centri delle iridi (468, 473) e
 punta del mento (152) della mesh a 478 punti, in pixel dell'immagine. Un PNG trasparente si
 compone su bianco prima del rilevamento: sul nero dell'alpha il viso non si trova.
 """
@@ -14,6 +14,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MODEL = os.environ.get("DARKROOM_FACE_LANDMARKER") or os.path.join(ROOT, "tmp-lab", "seg", "face_landmarker.task")
 URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"
 IRIS_A, IRIS_B, CHIN = 468, 473, 152
+# meta' bassa dell'ovale del viso, da un orecchio all'altro passando per il mento (152): dove finisce la testa
+JAW = [454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234]
 
 
 def detector():
@@ -54,7 +56,7 @@ def points(det, path):
     # eye_l = occhio a sinistra nell'immagine: le due immagini si accoppiano senza ambiguita'
     a, b = p(IRIS_A), p(IRIS_B)
     eye_l, eye_r = (a, b) if a[0] < b[0] else (b, a)
-    return {"w": w, "h": h, "eye_l": eye_l, "eye_r": eye_r, "chin": p(CHIN)}
+    return {"w": w, "h": h, "eye_l": eye_l, "eye_r": eye_r, "chin": p(CHIN), "jaw": [p(i) for i in JAW]}
 
 
 if __name__ == "__main__":

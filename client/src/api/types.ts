@@ -883,6 +883,8 @@ export type Model3dInfo =
       grid?: {
         model: string; photoPose: Model3dView; target: Model3dView; viewPose: Model3dView; gridView: Model3dView;
         limits: Model3dCoverage | null;
+        /** Linea della mascella della vista, in pixel della vista: sotto, l'overlay sulla foto si spegne. */
+        jaw?: [number, number][] | null;
       };
     };
 export type Model3dView = { yaw: number; pitch: number };

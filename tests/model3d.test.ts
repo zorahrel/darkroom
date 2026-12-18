@@ -251,15 +251,19 @@ describe("visore 3D a schermo intero", () => {
     writeFileSync(src, "png finto");
     const { version } = importVersion(currentProjectId(), PHOTO, src);
     const face = (dx: number): FacePoints => ({ w: 12, h: 12, eye_l: [3 + dx, 4], eye_r: [8 + dx, 4], chin: [5 + dx, 9] });
-    const detect = (paths: string[]) => ({ [paths[0]!]: face(0), [paths[1]!]: face(1) });
+    const jaw: Pt[] = [[10, 6], [6, 10], [2, 6]];
+    // la vista y3 ha gli occhi piu' vicini (girata): ruotando non deve cambiare la scala della testa
+    const detect = (paths: string[]) => ({ [paths[0]!]: paths[0]!.includes("y3_p0") ? { ...face(0), eye_r: [6, 4] as Pt, jaw } : { ...face(0), jaw }, [paths[1]!]: face(1) });
     const on = model3dFor(PHOTO, version, { align: true, detect, pose });
     expect(on).toMatchObject({ kind: "image-grid", grid: { gridView: { yaw: 0, pitch: 0 }, limits: { yaw: [-3, 3] } }, transform: { a: 1, b: 0, tx: 1, ty: 0 } });
     if (!on.available || !on.grid) throw new Error("griglia assente");
     expect(on.grid.photoPose.yaw).toBeCloseTo(0, 6);
     expect(on.grid.photoPose.pitch).toBeCloseTo(1.6, 6);
+    // la linea della mascella della vista arriva al client: sotto, l'overlay si spegne
+    expect(on.grid.jaw).toEqual(jaw);
     // ruotando oltre il limite il giro si ferma a -3 e prende la vista misurata piu' vicina
     const turned = model3dFor(PHOTO, version, { align: true, detect, pose, offset: { yaw: -30, pitch: 0 } });
-    expect(turned).toMatchObject({ grid: { target: { yaw: -3 }, gridView: { yaw: 3, pitch: 0 }, viewPose: { yaw: -4.8, pitch: 1.5 } } });
+    expect(turned).toMatchObject({ grid: { target: { yaw: -3 }, gridView: { yaw: 3, pitch: 0 }, viewPose: { yaw: -4.8, pitch: 1.5 } }, transform: { a: 1, b: 0, tx: 1, ty: 0 } });
     rmSync(join(dirs().DATA_DIR, "model3d", "_frames", "visore-prova"), { recursive: true, force: true });
     rmSync(join(refsDir(), "3d-visore-grid"), { recursive: true, force: true });
   });

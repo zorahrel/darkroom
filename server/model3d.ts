@@ -12,7 +12,7 @@ import { dirs, refsDir } from "./project.ts";
  */
 
 export type Pt = [number, number];
-export type FacePoints = { w: number; h: number; eye_l: Pt; eye_r: Pt; chin: Pt };
+export type FacePoints = { w: number; h: number; eye_l: Pt; eye_r: Pt; chin: Pt; jaw?: Pt[] };
 /** x' = a·x − b·y + tx, y' = b·x + a·y + ty: dai pixel del modello a quelli della versione. */
 export type Similarity = { a: number; b: number; tx: number; ty: number };
 /** Ottica della versione rispetto al modello: camera OpenCV (R riga per riga, t) e focale. */
@@ -107,7 +107,7 @@ export type Model3d =
 type View = { yaw: number; pitch: number };
 /** Dove sta la foto e quale vista della griglia le si mette sopra (convenzione della griglia: yaw + = testa girata
  *  verso la propria sinistra, pitch + = sguardo in su). */
-export type GridPlacement = { model: string; photoPose: View; target: View; viewPose: View; gridView: View; limits: Coverage | null };
+export type GridPlacement = { model: string; photoPose: View; target: View; viewPose: View; gridView: View; limits: Coverage | null; jaw: Pt[] | null };
 
 /**
  * Allineamento per versione, in cache su disco (data/model3d/<foto>/v<N>.json): MediaPipe costa
@@ -318,8 +318,9 @@ export function imageGridAssetPath(name: string, asset: string): string | null {
 }
 
 /** Chooses the measured grid view nearest a real scan frame and aligns it by eye points. */
-/** Cambia quando cambia il modo di allineare: invalida la cache su disco. 2 = sui due occhi, 3 = vista composta sul fondo del visore. */
-const GRID_ALIGN_VERSION = 3;
+/** Cambia quando cambia il modo di allineare: invalida la cache su disco. 2 = sui due occhi, 3 = vista composta sul fondo del visore,
+ *  4 = anche la linea della mascella della vista. */
+const GRID_ALIGN_VERSION = 4;
 /** Colore di fondo del visore (Tailwind neutral-900). */
 const VIEWER_BG = "23,23,23";
 
@@ -342,7 +343,7 @@ function nearestGridView(model: string, grid: ImageGridManifest, photoPose: View
   return rows.sort((a, b) => a.score - b.score)[0] ?? null;
 }
 
-type GridAligned = { url: string; key: string; viewPose: View; gridView: View; viewWasMeasured: boolean; transform: Similarity; image: { w: number; h: number }; photo: { w: number; h: number } };
+type GridAligned = { url: string; key: string; viewPose: View; gridView: View; viewWasMeasured: boolean; transform: Similarity; image: { w: number; h: number }; photo: { w: number; h: number }; jaw: Pt[] | null };
 
 /** La vista scelta posata sulla foto coi due occhi (scala dalla loro distanza, posizione dal loro centro), in cache su disco. */
 function alignGridView(model: string, grid: ImageGridManifest, selected: GridRow, photoPath: string, cachePath: string, detect: typeof detectFaces): GridAligned | { error: string } {
@@ -362,6 +363,8 @@ function alignGridView(model: string, grid: ImageGridManifest, selected: GridRow
     url: imageGridUrl(model, grid.views.replace("{yaw}", String(selected.gridYaw)).replace("{pitch}", String(selected.gridPitch))),
     key: selected.key, viewPose: { yaw: selected.yaw, pitch: selected.pitch }, gridView: { yaw: selected.gridYaw, pitch: selected.gridPitch }, viewWasMeasured: selected.measured,
     transform, image: { w: modelFace.w, h: modelFace.h }, photo: { w: photoFace.w, h: photoFace.h },
+    // in pixel della vista: sotto la mascella l'overlay sulla foto si spegne (collo e spalle di PanoHead sono inventati)
+    jaw: modelFace.jaw ?? null,
   };
   mkdirSync(join(cachePath, ".."), { recursive: true });
   writeFileSync(cachePath, JSON.stringify({ v: GRID_ALIGN_VERSION, mtimes, result }));
@@ -502,11 +505,20 @@ function gridModel3dFor(
   };
   const selected = nearestGridView(model, grid, target);
   if (!selected) return { ...base, error: "nessuna vista disponibile" };
-  const r = alignGridView(model, grid, selected, row.image_path, join(cacheDir, `v${version}-grid-${model}-${selected.key}.json`), opts.detect ?? detectFaces);
+  const align = (s: GridRow) => alignGridView(model, grid, s, row.image_path, join(cacheDir, `v${version}-grid-${model}-${s.key}.json`), opts.detect ?? detectFaces);
+  const r = align(selected);
   if ("error" in r) return { ...base, error: r.error };
+  // Ruotando, la vista nuova si posa con la similitudine della vista della foto: tutte le viste hanno la stessa camera e la
+  // testa nello stesso punto. Con gli occhi della vista girata la testa usciva 1/cos piu' grande (+20% a 34 gradi).
+  let transform = r.transform;
+  const home = nearestGridView(model, grid, { yaw: clampTo(photoPose.yaw, limits?.yaw), pitch: clampTo(photoPose.pitch, limits?.pitch) });
+  if (home && home.key !== selected.key) {
+    const h = align(home);
+    if (!("error" in h)) transform = h.transform;
+  }
   return {
-    ...base, url: r.url, transform: r.transform, version: r.photo, model: r.image, optics: null,
-    grid: { model, photoPose, target, viewPose: r.viewPose, gridView: r.gridView, limits },
+    ...base, url: r.url, transform, version: r.photo, model: r.image, optics: null,
+    grid: { model, photoPose, target, viewPose: r.viewPose, gridView: r.gridView, limits, jaw: r.jaw ?? null },
   };
 }
 

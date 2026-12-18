@@ -67,3 +67,20 @@ describe("angoli di vista del visore", () => {
     expect(modelViewAngles(q, camera, head).yaw).toBeCloseTo(40, 6);
   });
 });
+
+describe("maschera della mascella (overlay del giro sulla foto)", () => {
+  test("segue la mascella misurata, piena sopra e sfumata sotto", async () => {
+    const { jawMaskUrl } = await import("../client/src/components/detail/jawMask.ts");
+    const fade = 25.6; // sigma 10, il bordo scende di 12,8 px
+    const svg = decodeURIComponent(jawMaskUrl([[30, 50], [50, 70], [70, 50]], 100, 100, fade).replace(/^url\("data:image\/svg\+xml;utf8,|"\)$/g, ""));
+    expect(svg).toContain('stdDeviation="10.0"');
+    // ordinata da destra a sinistra e abbassata di 1,28 sigma: il mento (50,70) diventa (50,82.8)
+    expect(svg).toContain("L70.0,62.8 L50.0,82.8 L30.0,62.8");
+    // dagli orecchi in diagonale per il 40% della strada fino al mento: non in orizzontale (tagliava il lobo), non fino
+    // al mento (passavano pezzi di spalla ai bordi)
+    expect(svg).toContain("L140.0,70.8 L70.0,62.8");
+    expect(svg).toContain("L30.0,62.8 L-40.0,70.8");
+    // oltre i bordi dell'immagine, cosi' la sfocatura non spegne i capelli in alto
+    expect(svg).toContain("M-40.0,-40.0");
+  });
+});
