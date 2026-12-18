@@ -31,3 +31,9 @@
 .edit-tl .timeline-editor-cursor-top path { fill: #fb923c; }
 .edit-tl .timeline-editor-drag-line { border-left-color: rgba(125, 211, 252, 0.7); }
 .edit-tl .timeline-editor-edit-area .ReactVirtualized__Grid::-webkit-scrollbar { height: 6px; }
+
+/* The rows scroll exactly to the end of the plan (+ 24 px): the component sizes them in
+   whole ruler steps, the inline max-width loses to this one. See EditTimeline.tsx. */
+.edit-tl .timeline-editor-edit-area .ReactVirtualized__Grid__innerScrollContainer {
+  max-width: var(--tl-width) !important;
+}

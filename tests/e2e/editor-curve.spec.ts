@@ -1,8 +1,11 @@
 /**
- * E2E of the speed curve on the timeline: select a piece, drag a point of its curve up,
- * read the SAVED plan back (speedCurve exists, that point is faster, the piece is
- * shorter), undo it in one ⌘Z, then add a point with a double click and take it away with
- * Canc (the piece stays).
+ * E2E of the timeline on a throw-away project:
+ * - the speed curve: select a piece, drag a point of its curve up, read the SAVED plan back
+ *   (speedCurve exists, that point is faster, the piece is shorter), undo it in one ⌘Z,
+ *   then add a point with a double click and take it away with Canc (the piece stays);
+ * - the end of the timeline: it scrolls to the end of the plan + 24 px and no further,
+ *   grows only while a piece is dragged past the end, and a hole left behind is black.
+ * Each test records its own video.
  *
  * Isolated on purpose: the drago's edit.json is the one Attilio is looking at, and the
  * live backend may not know speed curves yet. This spec starts THIS checkout's backend
@@ -13,12 +16,12 @@
  *   E2E_CURVE_SOURCE   the video to cut (default: the drago clip)
  *   E2E_CURVE_PORT     backend port (default 3547), E2E_CURVE_WEB client port (default 4527)
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test, type BrowserContext, type Page } from "playwright/test";
+import { expect, test, type Browser, type BrowserContext, type Page } from "playwright/test";
 
 const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const BUN = process.env.BUN_BIN ?? "bun";
@@ -29,7 +32,8 @@ const WEB_PORT = Number(process.env.E2E_CURVE_WEB ?? 4527);
 const API = `http://127.0.0.1:${API_PORT}`;
 const BASE = `http://127.0.0.1:${WEB_PORT}`;
 const PROJECT = "curva-e2e";
-const OUT = join(homedir(), ".topics/media/drago-editor/curva.webm");
+const MEDIA = join(homedir(), ".topics/media/drago-editor");
+const END_MARGIN = 24; // client/src/pages/edit/logic.ts
 
 type Point = { t: number; speed: number };
 type Item = { id: string; in: number; out: number; start: number; speed: number; speedCurve?: Point[] };
@@ -67,8 +71,77 @@ async function waitUp(url: string, proc: ChildProcess, name: string) {
 let root: string;
 let server: ChildProcess;
 let web: ChildProcess;
-let context: BrowserContext;
-let page: Page;
+let shared: Browser;
+
+/** A page in a context of its own, recording at 1440×900; `t0` ≈ second 0 of its video. */
+async function recorded(): Promise<{ context: BrowserContext; page: Page; t0: number }> {
+  const context = await shared.newContext({
+    baseURL: BASE,
+    viewport: { width: 1440, height: 900 },
+    recordVideo: { dir: join(root, "video"), size: { width: 1440, height: 900 } },
+  });
+  const page = await context.newPage();
+  page.on("pageerror", (e) => console.log("[pageerror]", e.message));
+  return { context, page, t0: Date.now() };
+}
+/**
+ * Save the video as ~/.topics/media/drago-editor/<name>, from `from` seconds on: the page
+ * load before the gesture is cut (on a loaded Mac it alone can take 20 s), nothing else.
+ */
+async function keepVideo(context: BrowserContext, page: Page, name: string, from = 0) {
+  const video = page.video();
+  await page.close();
+  await context.close();
+  if (!video) return;
+  mkdirSync(MEDIA, { recursive: true });
+  const out = join(MEDIA, name);
+  const raw = join(root, `raw-${name}`);
+  const p = await video.path().catch(() => null);
+  if (p && existsSync(p)) copyFileSync(p, raw);
+  else await video.saveAs(raw);
+  // Re-encoded (fast VP8): a stream copy could only cut on a keyframe, every ~5 s here.
+  const cut = from > 0 && spawnSync("ffmpeg", [
+    "-v", "error", "-y", "-ss", from.toFixed(2), "-i", raw,
+    "-c:v", "libvpx", "-b:v", "3M", "-deadline", "realtime", "-cpu-used", "8", "-an", out,
+  ]).status === 0;
+  if (!cut) copyFileSync(raw, out);
+  console.log("VIDEO", out, cut ? `(da ${from.toFixed(1)} s della registrazione)` : "(intero)");
+}
+async function openProject(page: Page) {
+  await page.goto(`/p/${PROJECT}/video`);
+  await expect(page.getByTestId("edit-editor")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("piece-volo")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved", { timeout: 15_000 });
+}
+
+/** The scrolling rows of the timeline: their width, scroll and where the last piece ends. */
+const extent = (page: Page) => page.evaluate(() => {
+  const grid = document.querySelector<HTMLElement>(".timeline-editor-edit-area .ReactVirtualized__Grid")!;
+  const pieces = [...document.querySelectorAll<HTMLElement>('[data-testid^="piece-"]')];
+  const end = Math.max(...pieces.map((p) => p.getBoundingClientRect().right));
+  const r = grid.getBoundingClientRect();
+  return {
+    scrollLeft: grid.scrollLeft, scrollWidth: grid.scrollWidth, clientWidth: grid.clientWidth,
+    maxScroll: grid.scrollWidth - grid.clientWidth,
+    /** px between the end of the last piece and the right edge of the rows. */
+    tail: r.left + grid.clientWidth - end,
+  };
+});
+
+/** Scroll right with the wheel until it stops moving. */
+async function wheelToEnd(page: Page) {
+  const box = (await page.getByTestId("edit-timeline").boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.6, box.y + 80);
+  // Stopped = three wheel turns in a row that did not move it (one can land mid-frame).
+  let last = -1, still = 0;
+  for (let i = 0; i < 30 && still < 3; i++) {
+    await page.mouse.wheel(1500, 0);
+    await page.waitForTimeout(100);
+    const sl = (await extent(page)).scrollLeft;
+    still = sl === last ? still + 1 : 0;
+    last = sl;
+  }
+}
 
 test.describe.serial("curva di velocità sulla timeline", () => {
   test.beforeAll(async ({ browser }) => {
@@ -101,38 +174,23 @@ test.describe.serial("curva di velocità sulla timeline", () => {
     await waitUp(`${API}/api/edit?project=${PROJECT}`, server, "backend");
     await waitUp(BASE, web, "serve.ts");
 
-    context = await browser.newContext({
-      baseURL: BASE,
-      viewport: { width: 1440, height: 900 },
-      recordVideo: { dir: join(root, "video"), size: { width: 1440, height: 900 } },
-    });
-    page = await context.newPage();
-    page.on("pageerror", (e) => console.log("[pageerror]", e.message));
+    shared = browser;
   });
 
   test.afterAll(async () => {
-    const video = page?.video();
-    await page?.close();
-    await context?.close();
-    if (video) {
-      mkdirSync(join(homedir(), ".topics/media/drago-editor"), { recursive: true });
-      const p = await video.path().catch(() => null);
-      if (p && existsSync(p)) copyFileSync(p, OUT);
-      else await video.saveAs(OUT);
-      console.log("VIDEO", OUT);
-    }
     server?.kill();
     web?.kill();
     if (root) rmSync(root, { recursive: true, force: true });
   });
 
   test("trascina un punto in su, il piano salvato lo segue, ⌘Z lo riporta indietro", async () => {
-    test.setTimeout(60_000);
-    await page.goto(`/p/${PROJECT}/video`);
-    await expect(page.getByTestId("edit-editor")).toBeVisible({ timeout: 30_000 });
+    test.setTimeout(120_000);
+    const { context, page, t0 } = await recorded();
+    let from = 0;
+    try {
+    await openProject(page);
+    from = Math.max(0, (Date.now() - t0) / 1000 - 1);
     const piece = page.getByTestId("piece-volo");
-    await expect(piece).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved", { timeout: 15_000 });
     const before = await volo();
     expect(before.speedCurve).toBeUndefined();
 
@@ -192,5 +250,94 @@ test.describe.serial("curva di velocità sulla timeline", () => {
     await page.getByTestId("speed-mode-curve").click();
     await expect(page.getByTestId("speed-smooth")).toBeEnabled();
     await page.waitForTimeout(800);
+    } finally {
+      await keepVideo(context, page, "curva.webm", from);
+    }
+  });
+
+  test("la timeline finisce col piano: si allunga solo trascinando oltre, il buco è nero", async () => {
+    test.setTimeout(120_000);
+    const { context, page, t0 } = await recorded();
+    let from = 0;
+    try {
+      await openProject(page);
+      from = Math.max(0, (Date.now() - t0) / 1000 - 1);
+      // Zoom in: the plan gets wider than the window, so there is something to scroll.
+      await page.keyboard.press("+");
+      await page.keyboard.press("+");
+      await expect.poll(async () => (await extent(page)).maxScroll).toBeGreaterThan(200);
+
+      // 1. Scrolled all the way, the plan ends 24 px before the right edge: no empty seconds.
+      await wheelToEnd(page);
+      const rest = await extent(page);
+      expect(rest.scrollLeft).toBeCloseTo(rest.maxScroll, 0);
+      expect(rest.tail, "scrollando fino in fondo, dopo l'ultimo pezzo restano solo 24 px").toBeGreaterThanOrEqual(END_MARGIN - 2);
+      expect(rest.tail, "scrollando fino in fondo, dopo l'ultimo pezzo restano solo 24 px").toBeLessThanOrEqual(END_MARGIN + 2);
+      await page.waitForTimeout(500);
+
+      // 2. Drag the last piece past the end: the area grows while the hand is down.
+      const before = (await readPlan()).tracks[0]!.items.find((i) => i.id === "attacco")!;
+      const pb = (await page.getByTestId("piece-attacco").boundingBox())!;
+      // Grab it near its visible right end (clear of the trim handle).
+      const x0 = pb.x + pb.width - Math.min(pb.width * 0.5, 120), y0 = pb.y + pb.height * 0.75;
+      await page.mouse.move(x0, y0);
+      await page.mouse.down();
+      for (let i = 1; i <= 16; i++) {
+        await page.mouse.move(x0 + i * 10, y0);
+        await page.waitForTimeout(50);
+      }
+      const during = await extent(page);
+      expect(during.scrollWidth, "durante il trascinamento oltre la fine l'area si allunga").toBeGreaterThan(rest.scrollWidth + 60);
+      await page.waitForTimeout(300);
+      await page.mouse.up();
+
+      // 3. Let go: the piece moved, the hole behind it is black, the area ends with the new plan.
+      await expect.poll(async () => (await readPlan()).tracks[0]!.items.find((i) => i.id === "attacco")!.start, { timeout: 15_000 })
+        .toBeGreaterThan(before.start + 0.2);
+      const gap = page.getByTestId("video-gap").first();
+      await expect(gap).toBeVisible();
+      // Bring the whole hole into view (it sits right before the piece, maybe off to the
+      // left): this is not what is under test, so the scroll is set, not wheeled.
+      await page.evaluate(() => {
+        const grid = document.querySelector<HTMLElement>(".timeline-editor-edit-area .ReactVirtualized__Grid")!;
+        const g = document.querySelector<HTMLElement>('[data-testid="video-gap"]')!.getBoundingClientRect();
+        grid.scrollLeft = Math.max(0, grid.scrollLeft + g.left - grid.getBoundingClientRect().left - 120);
+      });
+      const rows = (await page.locator(".timeline-editor-edit-area").boundingBox())!;
+      await expect.poll(async () => (await gap.boundingBox())!.x, { timeout: 10_000 }).toBeGreaterThan(rows.x + 60);
+      const gb = (await gap.boundingBox())!;
+      expect(gb.width, "il buco si vede largo abbastanza da misurarlo").toBeGreaterThan(8);
+      expect(await gap.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe("rgb(0, 0, 0)");
+      // And on screen: the pixel in the middle of the hole.
+      const shot = await page.screenshot({ clip: { x: Math.round(gb.x + gb.width / 2) - 1, y: Math.round(gb.y + gb.height / 2) - 1, width: 2, height: 2 } });
+      expect(await page.evaluate(async (b64) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = Object.assign(document.createElement("canvas"), { width: img.width, height: img.height });
+        const g = c.getContext("2d")!;
+        g.drawImage(img, 0, 0);
+        return Math.max(...g.getImageData(0, 0, c.width, c.height).data.filter((_, i) => i % 4 !== 3));
+      }, shot.toString("base64")), "il buco fra i pezzi è nero sullo schermo").toBeLessThan(12);
+      await page.waitForTimeout(400);
+      await wheelToEnd(page);
+      const after = await extent(page);
+      expect(after.scrollWidth).toBeLessThan(during.scrollWidth);
+      expect(after.tail, "dopo il rilascio la timeline finisce alla nuova fine del piano").toBeGreaterThanOrEqual(END_MARGIN - 2);
+      expect(after.tail, "dopo il rilascio la timeline finisce alla nuova fine del piano").toBeLessThanOrEqual(END_MARGIN + 2);
+      await page.waitForTimeout(600);
+
+      // 4. Undo: the hole closes and the timeline ends where it ended.
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect(page.getByTestId("video-gap")).toHaveCount(0);
+      await wheelToEnd(page);
+      const back = await extent(page);
+      expect(back.scrollWidth).toBeLessThan(after.scrollWidth);
+      expect(back.tail).toBeGreaterThanOrEqual(END_MARGIN - 2);
+      expect(back.tail).toBeLessThanOrEqual(END_MARGIN + 2);
+      await page.waitForTimeout(600);
+    } finally {
+      await keepVideo(context, page, "fine-timeline.webm", from);
+    }
   });
 });

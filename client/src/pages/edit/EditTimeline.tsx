@@ -13,7 +13,8 @@ import { CURVE_GRID, curvePath, gridLabels, dragCurvePoint, speedLabel, speedTag
 import type { Beats } from "./api";
 import { mediaUrl } from "./api";
 import {
-  DRAG_TYPE, START_LEFT, clientXToTime, rulerLabel, rulerStep, snapEdge, snapMove, timeToPx,
+  DRAG_TYPE, START_LEFT, clientXToTime, maxScrollLeft, rulerLabel, rulerStep, snapEdge, snapMove,
+  timeToPx, timelineContentWidth, videoGaps,
   type DragPayload,
 } from "./logic";
 import { useFrame } from "./useFrames";
@@ -27,7 +28,17 @@ import { useFrame } from "./useFrames";
  * refused drag (overlap) simply snaps back.
  *
  * Drawn on top, in our own overlay: markers (the drop in orange), the snap guide while
- * dragging and the drop indicator for pieces coming from the library.
+ * dragging, the drop indicator for pieces coming from the library, and the holes of the
+ * video in black (what the preview and the render show there).
+ *
+ * The scrollable width is ours, not the component's (`timelineContentWidth`: the end of
+ * the plan + 24 px, or, while a piece is dragged or trimmed past the end, the piece + a
+ * lead). The component sizes its rows in whole ruler steps (it parseInt()s the scale
+ * counts) plus five spare ones, so you could scroll into seconds that do not exist. Two
+ * holds: `minScaleCount = maxScaleCount` = the steps that cover our width (rounded up),
+ * which also bounds a drag on the right (the lead is what lets a piece keep going); and
+ * a CSS max-width on the rows' inner scroll container (`--tl-width`, timeline.css) cuts
+ * the rest of that last step, so the scroll stops at our width to the pixel.
  *
  * The speed curve of the selected video piece is edited ON the piece (CurveEditor): no
  * extra row, so the layout never jumps when the selection changes, and the curve sits
@@ -70,7 +81,7 @@ export type CurvePoint = { id: string; index: number };
 
 type Gesture =
   | { kind: "move"; id: string; start: number; end: number; overlap: boolean; guide: number | null }
-  | { kind: "resize"; id: string; guide: number | null }
+  | { kind: "resize"; id: string; end: number; guide: number | null }
   | { kind: "slip"; id: string; dt: number };
 
 export default function EditTimeline(p: Props) {
@@ -111,7 +122,11 @@ export default function EditTimeline(p: Props) {
   const duration = planDuration(plan);
   const { scale, split } = rulerStep(pps, fps);
   const scaleWidth = scale * pps;
-  const minScaleCount = Math.max(1, Math.ceil((Math.max(duration, 1) + width / pps) / scale));
+  const dragEnd = gesture && (gesture.kind === "move" || gesture.kind === "resize") ? gesture.end : null;
+  const contentWidth = timelineContentWidth(duration, pps, dragEnd);
+  const scaleCount = Math.max(1, Math.ceil(contentWidth / scaleWidth - 1e-9));
+  // Never narrower than the window: the rows still fill it when the plan is short.
+  const rowsWidth = Math.max(START_LEFT + contentWidth, width);
 
   // ---- rows: tracks, then the music -------------------------------------------------
   const rows: { id: string; kind: "video" | "audio" | "music"; name: string }[] = useMemo(() => {
@@ -156,6 +171,13 @@ export default function EditTimeline(p: Props) {
   }, [time, pps, p.playing, scrollLeft, width]);
 
   const done = useCallback(() => { setGesture(null); setGen((g) => g + 1); }, []);
+
+  // The area shrank under the view (the plan got shorter, a drag past the end let go):
+  // the ruler and the rows must land together on the new end, not keep the old offset.
+  useEffect(() => {
+    const m = maxScrollLeft(contentWidth, width);
+    if (scrollLeft > m + 0.5) ref.current?.setScrollLeft(m);
+  }, [contentWidth, width, scrollLeft]);
   const srcDur = (it: EditItem) => p.sources[sourceKey(it.source)]?.duration;
   const snapOpts = (excludeItemId?: string) => ({ on: p.snap, pps, playhead: time, excludeItemId });
 
@@ -205,7 +227,7 @@ export default function EditTimeline(p: Props) {
       if (end - start < 1 / fps) return false;
     }
     const g = snapEdge(plan, dir === "left" ? start : end, snapOpts(it.id));
-    setGesture({ kind: "resize", id: it.id, guide: g.snapped });
+    setGesture({ kind: "resize", id: it.id, end, guide: g.snapped });
   };
   const onActionResizeEnd = ({ action, start, end, dir }: { action: TimelineAction; start: number; end: number; dir: "left" | "right" }) => {
     const it = findItem(plan, action.id);
@@ -403,6 +425,11 @@ export default function EditTimeline(p: Props) {
   const x = (t: number) => START_LEFT + t * pps - scrollLeft;
   const guide = gesture && gesture.kind !== "slip" ? gesture.guide : null;
   const rowsHeight = rows.reduce((s, r) => s + ROW_H[r.kind]!, 0);
+  // Holes of the video, black on every video row. Hidden while a piece moves or is
+  // trimmed: the overlay sits above the pieces and would cover the one under the hand.
+  const gaps = gesture && gesture.kind !== "slip" ? [] : videoGaps(plan);
+  const videoRows: number[] = [];
+  rows.reduce((top, r) => { if (r.kind === "video") videoRows.push(top); return top + ROW_H[r.kind]!; }, H_TIME + H_GAP);
 
   return (
     <div className="flex h-full min-h-0 bg-[#121314]" data-testid="edit-timeline">
@@ -421,7 +448,8 @@ export default function EditTimeline(p: Props) {
         ))}
       </div>
 
-      <div ref={box} className="relative flex-1 min-w-0 edit-tl" onDragOver={onDragOver} onDragLeave={() => setDrop(null)} onDrop={onDrop}
+      <div ref={box} className="relative flex-1 min-w-0 edit-tl" style={{ "--tl-width": `${rowsWidth}px` } as React.CSSProperties}
+           data-content-width={Math.round(START_LEFT + contentWidth)} onDragOver={onDragOver} onDragLeave={() => setDrop(null)} onDrop={onDrop}
            onWheel={(e) => { if (e.altKey || e.metaKey || e.ctrlKey) { e.preventDefault(); p.onZoom(e.deltaY < 0 ? 1 : -1); } }}>
         <Timeline
           ref={ref}
@@ -431,8 +459,8 @@ export default function EditTimeline(p: Props) {
           scaleSplitCount={split}
           scaleWidth={scaleWidth}
           startLeft={START_LEFT}
-          minScaleCount={minScaleCount}
-          maxScaleCount={Math.max(minScaleCount, 100000)}
+          minScaleCount={scaleCount}
+          maxScaleCount={scaleCount}
           rowHeight={ROW_H.video}
           dragLine={p.snap}
           autoScroll
@@ -456,8 +484,13 @@ export default function EditTimeline(p: Props) {
           style={{ width: "100%", height: "100%" }}
         />
 
-        {/* overlay: markers, snap guide, drop indicator */}
+        {/* overlay: holes of the video, markers, snap guide, drop indicator */}
         <div className="pointer-events-none absolute inset-0 overflow-hidden">
+          {gaps.flatMap((g) => videoRows.map((top) => (
+            <div key={`${g.start}-${top}`} data-testid="video-gap" title="vuoto: qui il video è nero"
+                 className="absolute bg-black rounded-[3px] border border-neutral-800/80"
+                 style={{ left: x(g.start), width: (g.end - g.start) * pps, top: top + 2, height: ROW_H.video! - 4 }} />
+          )))}
           {plan.markers.map((m) => {
             const isDrop = m.kind === "drop";
             const left = x(m.t);
