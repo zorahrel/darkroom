@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync 
 import { join } from "node:path";
 import { app } from "../server/app.ts";
 import { db } from "../server/db.ts";
-import { findModel, fitLine, frameOptics, gridPoseFit, imageGridForFrame, opticsAngles, listModels, listScans, model3dFor, nominalPose, similarity, type FacePoints, type Optics, type Pt, splatHeadCenter, eyeSimilarity } from "../server/model3d.ts";
+import { findModel, fitLine, frameOptics, gridPoseFit, imageGridForFrame, opticsAngles, listModels, listScans, model3dFor, nominalPose, similarity, type FacePoints, type Optics, type Pt, splatHeadCenter, eyeSimilarity, faceSimilarity } from "../server/model3d.ts";
 import { currentProjectId, dirs, refsDir } from "../server/project.ts";
 import { importVersion } from "../server/lab.ts";
 
@@ -181,6 +181,31 @@ describe("visore 3D a schermo intero", () => {
     expect(rx).toBeCloseTo(655, 6); expect(ry).toBeCloseTo(900, 6);
     expect(Math.hypot(rx - lx, ry - ly) / 230).toBeCloseTo(1, 9);
     expect(t.b).toBeCloseTo(0, 9);
+  });
+
+  test("la mascella conta: occhi + contorno basso, con gli occhi entro il 3%", () => {
+    // modello: occhi a 160 px; la foto ha il contorno del viso 6% piu' largo rispetto agli occhi (camera piu' lontana)
+    const jaw = (cx: number, cy: number, k: number): Pt[] => Array.from({ length: 21 }, (_, i) => {
+      const t = Math.PI * (i / 20);
+      return [cx + k * 170 * Math.cos(t), cy + k * 60 + k * 200 * Math.sin(t)] as Pt;
+    });
+    const src: FacePoints = { w: 768, h: 768, eye_l: [300, 330], eye_r: [460, 330], chin: [380, 590], jaw: jaw(380, 330, 1) };
+    const dst: FacePoints = { w: 1254, h: 1254, eye_l: [500, 600], eye_r: [692, 600], chin: [596, 912], jaw: jaw(596, 600, 1.2 * 1.06) };
+    const map = (t: { a: number; b: number; tx: number; ty: number }, [x, y]: Pt): Pt => [t.a * x - t.b * y + t.tx, t.b * x + t.a * y + t.ty];
+    const jawErr = (t: { a: number; b: number; tx: number; ty: number }) => Math.max(...src.jaw!.map((p, i) => Math.hypot(map(t, p)[0] - dst.jaw![i]![0], map(t, p)[1] - dst.jaw![i]![1])));
+    const eyeErr = (t: { a: number; b: number; tx: number; ty: number }) => {
+      const [l, r] = [map(t, src.eye_l), map(t, src.eye_r)];
+      return Math.abs(Math.hypot(r[0] - l[0], r[1] - l[1]) / 192 - 1);
+    };
+    const eyes = eyeSimilarity(src, dst), face = faceSimilarity(src, dst);
+    expect(jawErr(eyes)).toBeGreaterThan(15);
+    expect(jawErr(face)).toBeLessThan(jawErr(eyes) / 2);
+    expect(eyeErr(face)).toBeLessThanOrEqual(0.03);
+    // contorno che chiederebbe +15%: gli occhi restano comunque entro il 3%
+    const far = { ...dst, jaw: jaw(596, 600, 1.2 * 1.15) };
+    expect(eyeErr(faceSimilarity(src, far))).toBeLessThanOrEqual(0.03);
+    // senza contorno (vecchia cache, rilevatore senza jaw) resta la similitudine sugli occhi
+    expect(faceSimilarity({ ...src, jaw: undefined }, dst)).toEqual(eyes);
   });
 
   test("la posa nominale si legge dal nome del fotogramma", () => {

@@ -5,7 +5,7 @@ import {
 } from "../../../../../shared/editPlan";
 import type { SpeedPresetId } from "../../../../../shared/speedCurve";
 import { speedLabel, type Band } from "../curveView";
-import { dragTarget, planTowards, solveT, type DragTarget, type PointDrag } from "./drag";
+import { dragTarget, keepPoint, planTowards, solveT, type DragTarget, type PointDrag } from "./drag";
 
 /**
  * The one place that edits the speed curve: the big graph in the inspector and the curve
@@ -108,15 +108,42 @@ export function useCurveEditing(p: {
       : `il pezzo dura ${secs(itemFrames(it, next.fps) / next.fps)} s`;
   }, []);
 
+  /** «curva abbassata del N%» when the fixed length made the edit lower the whole curve. */
+  const fitNote = (before: { speed: number }[], next: EditPlan, itemId: string) => {
+    const after = curveOf(findItem(next, itemId)!);
+    const k = after[0]!.speed / before[0]!.speed;
+    const pct = Math.round((1 - k) * 100);
+    return pct >= 1 ? ` · curva abbassata del ${pct}% per stare nella clip` : "";
+  };
+
+  /**
+   * «altri punti abbassati del N%»: the point `keep` got what was asked and the others went
+   * down to make room. Measured on the fastest other point (the slow ones may sit on the
+   * minimum speed and not follow the factor).
+   */
+  const othersNote = (before: { speed: number }[], next: EditPlan, itemId: string, keep: number) => {
+    const after = curveOf(findItem(next, itemId)!);
+    const at = before.reduce((best, p, i) => (i !== keep && (best < 0 || p.speed > before[best]!.speed) ? i : best), -1);
+    if (at < 0) return "";
+    const pct = Math.round((1 - after[at]!.speed / before[at]!.speed) * 100);
+    return pct >= 1 ? ` · altri punti abbassati del ${pct}% per stare nella clip` : "";
+  };
+
   const nameOf = (plan: EditPlan, itemId: string) => {
     const it = findItem(plan, itemId);
     return it?.label ?? itemId;
   };
+  /** The status line is one short row: with a long note the piece's name is cut. */
+  const shortName = (name: string) => (name.length > 16 ? `${name.slice(0, 15)}…` : name);
 
   const remove = useCallback((itemId: string, index: number) => {
     const l = live.current;
-    attempt(() => removeCurvePoint(l.plan, itemId, index, opts(l.plan, itemId)),
-      (next) => `tolto un punto della curva di «${nameOf(l.plan, itemId)}» · ${lengthNote(next, itemId)}`,
+    const kept = curveOf(findItem(l.plan, itemId)!).filter((_, i) => i !== index);
+    attempt(() => removeCurvePoint(l.plan, itemId, index, { ...opts(l.plan, itemId), fit: true }),
+      (next) => {
+        const note = fitNote(kept, next, itemId);
+        return `tolto un punto della curva di «${note ? shortName(nameOf(l.plan, itemId)) : nameOf(l.plan, itemId)}»${note} · ${lengthNote(next, itemId)}`;
+      },
       () => l.setPoint(null));
   }, [attempt, opts, lengthNote]);
 
@@ -140,13 +167,17 @@ export function useCurveEditing(p: {
     const speed = to.speed ?? pts[index]!.speed;
     const inner = index > 0 && index < pts.length - 1;
     const t = to.seconds !== undefined && inner ? solveT(l.plan, itemId, index, speed, to.seconds, o) : undefined;
-    attempt(() => moveCurvePoint(l.plan, itemId, index, t === undefined ? { speed } : { t, speed }, o),
-      (next) => `curva di «${it.label ?? itemId}»: punto a ${speedLabel(curveOf(findItem(next, itemId)!)[index]!.speed)}× · ${lengthNote(next, itemId)}`);
+    attempt(() => moveCurvePoint(l.plan, itemId, index, t === undefined ? { speed } : { t, speed }, keepPoint(o, index)),
+      (next) => {
+        const note = othersNote(pts, next, itemId, index);
+        const name = it.label ?? itemId;
+        return `curva di «${note ? shortName(name) : name}»: punto a ${speedLabel(curveOf(findItem(next, itemId)!)[index]!.speed)}×${note} · ${lengthNote(next, itemId)}`;
+      });
   }, [attempt, opts, lengthNote]);
 
   const preset = useCallback((itemId: string, id: SpeedPresetId, label: string) => {
     const l = live.current;
-    attempt(() => applySpeedPreset(l.plan, itemId, id, opts(l.plan, itemId)),
+    attempt(() => applySpeedPreset(l.plan, itemId, id, { ...opts(l.plan, itemId), fit: true }),
       (next) => `curva «${label}» su «${nameOf(l.plan, itemId)}» · ${lengthNote(next, itemId)}`,
       () => l.setPoint(null));
   }, [attempt, opts, lengthNote]);
@@ -203,7 +234,9 @@ export function useCurveEditing(p: {
       const moved = last && findItem(last, itemId);
       if (last && moved && JSON.stringify(moved.speedCurve) !== JSON.stringify(it.speedCurve)) {
         const q = curveOf(moved)[index];
-        c.commit(last, `curva di «${it.label ?? itemId}»: punto a ${speedLabel(q?.speed ?? 1)}× · ${lengthNote(last, itemId)}`);
+        const note = othersNote(curveOf(it), last, itemId, index);
+        const name = it.label ?? itemId;
+        c.commit(last, `curva di «${note ? shortName(name) : name}»: punto a ${speedLabel(q?.speed ?? 1)}×${note} · ${lengthNote(last, itemId)}`);
       }
     };
     window.addEventListener("pointermove", mv);

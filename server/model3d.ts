@@ -50,6 +50,27 @@ export function eyeSimilarity(src: FacePoints, dst: FacePoints): Similarity {
   return similarity([src.eye_l, src.eye_r], [dst.eye_l, dst.eye_r]);
 }
 
+const mapPt = (t: Similarity, [x, y]: Pt): Pt => [t.a * x - t.b * y + t.tx, t.b * x + t.a * y + t.ty];
+/** Errore relativo della distanza fra gli occhi dopo la similitudine. */
+const eyeDistErr = (t: Similarity, src: FacePoints, dst: FacePoints) => {
+  const l = mapPt(t, src.eye_l), r = mapPt(t, src.eye_r);
+  return Math.abs(Math.hypot(r[0] - l[0], r[1] - l[1]) / Math.hypot(dst.eye_r[0] - dst.eye_l[0], dst.eye_r[1] - dst.eye_l[1]) - 1);
+};
+/** Occhi + i 21 punti del contorno basso (orecchio, mascella, mento). Sui soli occhi la scala viene dal punto piu' centrale
+ *  del viso, e con una camera piu' lontana di quella di PanoHead (v1044: zigomi/IPD 2,11 contro 2,04) il contorno del
+ *  modello usciva 3% piu' stretto: mascella sinistra 15 px dentro, mento 6 px su. Gli occhi pesano di piu' (x5) e non si
+ *  spostano oltre `maxEyeErr`: se il contorno chiede di piu' il loro peso sale, il resto e' forma, non allineamento. */
+export function faceSimilarity(src: FacePoints, dst: FacePoints, maxEyeErr = 0.03): Similarity {
+  const eyes = eyeSimilarity(src, dst);
+  if (!src.jaw?.length || src.jaw.length !== dst.jaw?.length) return eyes;
+  for (const w of [5, 10, 20, 40, 80, 160]) {
+    const e = (f: FacePoints) => Array.from({ length: w }, () => [f.eye_l, f.eye_r]).flat();
+    const t = similarity([...e(src), ...src.jaw], [...e(dst), ...dst.jaw!]);
+    if (eyeDistErr(t, src, dst) <= maxEyeErr) return t;
+  }
+  return eyes;
+}
+
 
 /** Il render del modello nei refs del progetto corrente, se c'e'. Con `name` quello
  *  (`3d-<name>-frontale.png`), altrimenti il piu' recente: un modello nuovo (`bun run lab head3d`)
@@ -320,8 +341,8 @@ export function imageGridAssetPath(name: string, asset: string): string | null {
 
 /** Chooses the measured grid view nearest a real scan frame and aligns it by eye points. */
 /** Cambia quando cambia il modo di allineare: invalida la cache su disco. 2 = sui due occhi, 3 = vista composta sul fondo del visore,
- *  4 = anche la linea della mascella della vista. */
-const GRID_ALIGN_VERSION = 4;
+ *  4 = anche la linea della mascella della vista, 5 = posata su occhi + contorno basso (faceSimilarity). */
+const GRID_ALIGN_VERSION = 5;
 /** Colore di fondo del visore (Tailwind neutral-900). */
 const VIEWER_BG = "23,23,23";
 
@@ -346,7 +367,7 @@ function nearestGridView(model: string, grid: ImageGridManifest, photoPose: View
 
 type GridAligned = { url: string; key: string; viewPose: View; gridView: View; viewWasMeasured: boolean; transform: Similarity; image: { w: number; h: number }; photo: { w: number; h: number }; jaw: Pt[] | null };
 
-/** La vista scelta posata sulla foto coi due occhi (scala dalla loro distanza, posizione dal loro centro), in cache su disco. */
+/** La vista scelta posata sulla foto su occhi e contorno basso del viso (faceSimilarity), in cache su disco. */
 function alignGridView(model: string, grid: ImageGridManifest, selected: GridRow, photoPath: string, cachePath: string, detect: typeof detectFaces): GridAligned | { error: string } {
   const modelPath = selected.path, framePath = photoPath;
   const mtimes = [statSync(modelPath).mtimeMs, statSync(framePath).mtimeMs];
@@ -359,7 +380,7 @@ function alignGridView(model: string, grid: ImageGridManifest, selected: GridRow
   const found = detect([modelPath, framePath], VIEWER_BG);
   const modelFace = found[modelPath], photoFace = found[framePath];
   if (!modelFace || !photoFace) return { error: "viso non trovato" };
-  const transform = eyeSimilarity(modelFace, photoFace);
+  const transform = faceSimilarity(modelFace, photoFace);
   const result = {
     url: imageGridUrl(model, grid.views.replace("{yaw}", String(selected.gridYaw)).replace("{pitch}", String(selected.gridPitch))),
     key: selected.key, viewPose: { yaw: selected.yaw, pitch: selected.pitch }, gridView: { yaw: selected.gridYaw, pitch: selected.gridPitch }, viewWasMeasured: selected.measured,
