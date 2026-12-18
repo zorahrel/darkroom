@@ -192,6 +192,15 @@ async function open(browser: Browser, viewport: { width: number; height: number 
     }
     return route.continue();
   });
+  // The "build del client e' VECCHIO" banner (33 px at the top of the page) comes from the live
+  // backend comparing the MAIN checkout's file dates with its dist: it appears and goes with
+  // other people's work, and it pushes the whole editor down. It is not the layout under test,
+  // so the status answer is served without it (the real height of the banner is not in the measures).
+  await context.route((u) => u.pathname === "/api/pipeline/status", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    return route.fulfill({ response: res, json: { ...body, stale_dist: null } });
+  });
   const page = await context.newPage();
   // Any other write under /api/edit (history, render) is not answered here: it is seen and fails the test.
   page.on("request", (r) => {
