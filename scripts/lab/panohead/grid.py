@@ -65,7 +65,7 @@ grid = {"type": "image-grid", "version": 1, "size": a.size, "low_size": a.low,
         "yaw": {"min": yaws[0], "max": yaws[-1], "step": yaws[1] - yaws[0], "wrap": yaws[0] == -180},
         "pitch": {"min": pitches[0], "max": pitches[-1], "step": pitches[1] - pitches[0]},
         "views": "views/y{yaw}_p{pitch}.webp", "low": "low/y{yaw}_p{pitch}.webp", "frontal": "views/y0_p0.webp",
-        "limits": {"yaw": [-60, 60], "pitch": [-10, 25]},  # fuori il render non e' pulito: il visore si ferma qui
+        "limits": {"yaw": [-51, 51], "pitch": [-10, 25]},  # fuori il render non e' pulito (a +-60 iride grigia e un frammento): il visore si ferma qui
         "convention": "gradi; yaw positivo = testa girata verso la propria sinistra, pitch positivo = sguardo in su (come scan.json); yaw e pitch della griglia = camera vera di PanoHead",
         "measured": measured, "measured_with": "meter.py: punti dlib + 3DDFA_V2, lo stesso stimatore delle foto in poses.json",
         "source": "PanoHead (pesi CC BY-NC-SA 4.0), inversione con PTI su 7 foto della seduta 08/12, perdita occhi 3 (inv5-occhi-3)"}
