@@ -179,7 +179,7 @@ test.describe.serial("annulla e cronologia del montaggio", () => {
     const labels = panel.getByTestId("history-label");
     await expect(labels).toHaveCount(6);
     const text = (await labels.allTextContents()).join(" | ");
-    for (const w of ["piano di partenza", "curva di «volo»", "tagliato alla testina", "aggiunto fade in", "spostato", "velocità 2"]) {
+    for (const w of ["piano di partenza", "curva di «volo»", "tagliato «attacco» a 0:03.50", "aggiunto fade in", "spostato", "velocità 2"]) {
       expect(text, `la cronologia nomina «${w}»`).toContain(w);
     }
     const rows = panel.getByTestId("history-row");
