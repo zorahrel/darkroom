@@ -114,8 +114,8 @@ const measure = (page: Page) => page.evaluate((ids) => {
   for (const id of ids) curve[id] = visible(q(id));
   curve["nome-pezzo"] = visible(q("edit-inspector")?.querySelector("input") ?? null);
   // The help line under the curve: reported (misure.json), not one of the elements that fail the spec.
-  const hint = [...aside.querySelectorAll("span")].find((e) => e.children.length === 0 && (e.textContent ?? "").startsWith("Trascina i punti")) ?? null;
-  const hintLine = visible(hint);
+  const hint = q("curve-help");
+  const hintLine = { ...visible(hint), text: hint?.textContent ?? null, textCut: hint ? hint.scrollWidth > hint.clientWidth + 0.5 : null };
   const header = document.querySelector('[data-testid="edit-editor"] header') as HTMLElement | null;
   const tabs = q("monitor-tabs-bar");
   const canvas = q("edit-preview-canvas") as HTMLCanvasElement | null;
@@ -151,6 +151,35 @@ const flush = () => {
   writeFileSync(file, JSON.stringify({ ...onDisk, ...all }, null, 2));
 };
 
+/** Share of non-black pixels of the program canvas (what the monitor shows). */
+const lit = (page: Page) => page.evaluate(() => {
+  const c = document.querySelector<HTMLCanvasElement>('[data-testid="edit-preview-canvas"]')!;
+  const s = Object.assign(document.createElement("canvas"), { width: 54, height: 96 });
+  const x = s.getContext("2d")!;
+  x.drawImage(c, 0, 0, 54, 96);
+  const d = x.getImageData(0, 0, 54, 96).data;
+  let n = 0;
+  for (let i = 0; i < d.length; i += 4) if (0.2126 * d[i]! + 0.7152 * d[i + 1]! + 0.0722 * d[i + 2]! > 16) n++;
+  return n / (54 * 96);
+});
+/** The monitor shows the video's picture, not the black it starts as. A plan whose first piece
+ *  does not begin at 0 shows black there, so the playhead is moved (a click on the ruler: it
+ *  writes nothing) inside the first piece. Shots taken on a black monitor prove nothing. */
+async function monitorLit(page: Page) {
+  const ok = async () => (await lit(page)) > 0.2;
+  const wait = async (ms: number) => { for (let t = 0; t < ms && !(await ok()); t += 100) await page.waitForTimeout(100); };
+  await wait(4000);
+  // The decoder sometimes does not hand over the first frame: each round moves the playhead
+  // to another place inside the piece, then waits for a picture.
+  for (let round = 0; round < 4 && !(await ok()); round++) {
+    const p = (await page.locator('[data-testid^="piece-"]').first().boundingBox())!;
+    const ruler = (await page.locator(".timeline-editor-time-area").first().boundingBox())!;
+    await page.mouse.click(p.x + Math.min(120 + round * 90, p.width / 2), ruler.y + ruler.height / 2);
+    await wait(8000);
+  }
+  await expect.poll(() => lit(page), { message: "il monitor mostra l'immagine del video", timeout: 15_000 }).toBeGreaterThan(0.2);
+}
+
 async function open(browser: Browser, viewport: { width: number; height: number }) {
   const context = await browser.newContext({ baseURL: BASE, viewport });
   let writes = 0;
@@ -178,6 +207,7 @@ async function open(browser: Browser, viewport: { width: number; height: number 
   await expect(page.getByTestId("edit-editor")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("edit-preview-canvas")).toBeVisible({ timeout: 30_000 });
   await expect(page.locator('[data-testid^="piece-"]').first()).toBeVisible({ timeout: 30_000 });
+  await monitorLit(page);
   await page.waitForTimeout(600);
   return { context, page, writes: () => writes + stray.length, stray: () => stray };
 }
@@ -264,7 +294,8 @@ for (const vp of SIZES) {
       size: tag,
       inspectorPx: [m1.inspectorWidth, m2.inspectorWidth, m3.inspectorWidth],
       canvas: m2.canvas, image: m2.image,
-      hintLineVisible: m2.hintLine.fullyVisible ? "sì" : `no (${m2.hintLine.why})`,
+      monitorLit: +(await lit(page)).toFixed(2),
+      hintLineVisible: m2.hintLine.fullyVisible ? "sì" : `no (${m2.hintLine.why})`, hintText: m2.hintLine.text, hintTextCut: m2.hintLine.textCut,
       menuEdges: list ? { left: +list.x.toFixed(1), right: +(list.x + list.width).toFixed(1), asideLeft: +asideBox.x.toFixed(1), asideRight: +(asideBox.x + asideBox.width).toFixed(1) } : null,
       curveNotVisible: Object.entries(m2.curve).filter(([, e]) => !e.fullyVisible).map(([k, e]) => `${k}: ${e.why}`),
       tabsMinusHeader: [m1.tabsMinusHeader, m2.tabsMinusHeader, m3.tabsMinusHeader],
@@ -373,6 +404,7 @@ test("video 1440×900: pezzo, Curva, forma scelta (il menu si chiude), punto tra
     const piece = page.getByTestId("piece-volo");
     await expect(piece).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("save-state")).toHaveAttribute("data-state", "saved", { timeout: 15_000 });
+    await monitorLit(page);
     await page.waitForTimeout(1500);
     const gesture = (Date.now() - t0) / 1000;
     const move = async (x: number, y: number, steps = 18) => { await page.mouse.move(x, y, { steps }); };
