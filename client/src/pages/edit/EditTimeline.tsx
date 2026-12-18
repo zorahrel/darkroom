@@ -17,7 +17,7 @@ import type { CurveEditing } from "./curve/useCurveEditing";
 import type { Beats } from "./api";
 import {
   DRAG_TYPE, START_LEFT, clientXToTime, maxScrollLeft, rulerLabel, rulerStep, snapEdge, snapMove,
-  timeToPx, timelineContentWidth, videoGaps,
+  followScroll, timelineContentWidth, videoGaps,
   type DragPayload,
 } from "./logic";
 import Filmstrip from "./Filmstrip";
@@ -284,9 +284,9 @@ export default function EditTimeline(p: Props) {
   useEffect(() => {
     ref.current?.setTime(time);
     if (!p.playing) return;
-    const x = timeToPx(time, pps) - scrollLeft;
-    if (x < 0 || x > width - HEAD_W - 40) ref.current?.setScrollLeft(Math.max(0, timeToPx(time, pps) - 80));
-  }, [time, pps, p.playing, scrollLeft, width]);
+    const to = followScroll(time, pps, scrollLeft, width, width - HEAD_W - 40, contentWidth);
+    if (to !== null) ref.current?.setScrollLeft(to);
+  }, [time, pps, p.playing, scrollLeft, width, contentWidth]);
 
   const done = useCallback(() => { setGesture(null); setGen((g) => g + 1); }, []);
 

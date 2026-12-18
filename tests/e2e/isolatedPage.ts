@@ -35,6 +35,8 @@ export async function openIsolated(browser: Browser, o: {
   apiPort: number;
   webPort: number;
   source?: string;
+  /** More symlinks in the project (path inside it -> real file). */
+  links?: Record<string, string>;
   /** Where the page's video goes (1440x900). */
   video?: string;
   /** localStorage set before the app starts. */
