@@ -99,6 +99,20 @@ describe("dragging on the timeline: the point stays under the cursor", () => {
     const naive = planFor(g, { t: g.t0 + dx / g.width, speed: g.speed0, snapped: null, axis: null });
     expect(Math.abs((g.t0 + dx / g.width) * seconds(naive) * pps - want)).toBeGreaterThan(1);
   });
+  test("a purely vertical drag keeps the point at the cursor's x while the piece shrinks", () => {
+    const pps = 100;
+    const p = custom();
+    const g = drag(p, 2, { pps, width: seconds(p) * pps });
+    const x = g.t0 * g.width;
+    const to = dragTarget(g, 0, -10);
+    expect(to.speed).toBeGreaterThan(1);
+    const next = planFor(g, to);
+    expect(seconds(next)).toBeLessThan(seconds(p));
+    expect(Math.abs(pts(next)[2]!.t * seconds(next) * pps - x)).toBeLessThan(0.01);
+    // On the graph (no pps) vertical means t stays.
+    const flat = drag(p, 2);
+    expect(dragTarget(flat, 0, -10).t).toBeUndefined();
+  });
   test("a typed time lands the point at that second of the re-timed piece (within a frame)", () => {
     const p = moveCurvePoint(custom(), "a", 3, { speed: 0.3 });
     const t = solveT(p, "a", 2, 0.3, 1.5);

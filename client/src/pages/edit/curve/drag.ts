@@ -12,7 +12,8 @@ import { speedToY, yToSpeed, type Band } from "../curveView";
  *  - Shift locks the gesture on its dominant axis, Alt moves ten times finer;
  *  - the magnet sticks the speed to 1x and the round guides when within a few px;
  *  - on the timeline the piece is drawn as long as it will be, so `t` is SOLVED so that
- *    the point lands under the cursor even while the piece stretches under it.
+ *    the point lands under the cursor even while the piece stretches under it, in a
+ *    sideways gesture and in a vertical one alike.
  *
  * Every position is computed from the gesture's start (never accumulated), so a drag
  * that goes out and comes back lands exactly where it started.
@@ -112,12 +113,15 @@ export function dragTarget(g: PointDrag, dx: number, dy: number, mods: DragMods 
       if (best <= (g.snapPx ?? 4)) { snapped = near; speed = near; }
     }
   }
-  if (isEnd(g) || axis === "y" || !dx) return { speed, snapped, axis };
+  if (isEnd(g)) return { speed, snapped, axis };
   const x = g.t0 * g.width + dx * k;
-  const t = g.pps
-    ? solveT(g.base, g.itemId, g.index, speed, x / g.pps, g.opts)
-    : x / Math.max(1, g.width);
-  return { t, speed, snapped, axis };
+  // On the timeline the piece stretches as the speed changes, so even a purely vertical
+  // gesture solves t: the point stays at the cursor's x instead of sliding away with the
+  // stretch (Shift on the vertical keeps that x too). On the graph the width is fixed and
+  // vertical means t stays.
+  if (g.pps) return { t: solveT(g.base, g.itemId, g.index, speed, x / g.pps, g.opts), speed, snapped, axis };
+  if (axis === "y" || !dx) return { speed, snapped, axis };
+  return { t: x / Math.max(1, g.width), speed, snapped, axis };
 }
 
 /** The plan for a target (moveCurvePoint keeps t between the neighbours). */

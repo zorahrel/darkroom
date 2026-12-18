@@ -7,6 +7,7 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +37,16 @@ async function waitUp(url: string, proc: ChildProcess, name: string) {
   }
 }
 
+/** True when something already listens on the port: a server left over by a killed run
+ *  would answer with ITS plan, and the spec would edit the wrong project without noticing. */
+function portBusy(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const s = createConnection({ host: "127.0.0.1", port });
+    s.once("connect", () => { s.destroy(); done(true); });
+    s.once("error", () => done(false));
+  });
+}
+
 export async function startIsolated(browser: Browser, o: {
   project: string;
   name: string;
@@ -51,6 +62,9 @@ export async function startIsolated(browser: Browser, o: {
   const source = o.source ?? DRAGO_SOURCE;
   expect(existsSync(source), `sorgente mancante: ${source}`).toBe(true);
   expect(existsSync(join(REPO, "dist/index.html")), "manca dist/: bun run build:client").toBe(true);
+  for (const port of [o.apiPort, o.webPort]) {
+    expect(await portBusy(port), `porta ${port} già occupata (un server di una corsa precedente?)`).toBe(false);
+  }
   const api = `http://127.0.0.1:${o.apiPort}`;
   const base = `http://127.0.0.1:${o.webPort}`;
   const root = mkdtempSync(join(tmpdir(), `darkroom-${o.project}-`));

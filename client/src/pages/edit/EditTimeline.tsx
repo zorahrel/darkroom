@@ -33,7 +33,8 @@ import { useFrame } from "./useFrames";
  * The speed curve of the selected video piece is edited ON the piece (CurveEditor): no
  * extra row, so the layout never jumps when the selection changes, and the curve sits
  * exactly over the frames it re-times. While a point is dragged the plan travels as a
- * draft (`onDraft`): preview and piece length follow live, and the gesture lands in the
+ * draft (`curveEdit`, shared with the inspector): preview and piece length follow live, the
+ * horizontal scale stays on the committed plan (`scalePlan`), and the gesture lands in the
  * undo history once, on release.
  */
 

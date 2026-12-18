@@ -105,7 +105,10 @@ test.describe.serial("curva di velocità: modifica precisa", () => {
 
     // ---- 1. sideways in the panel: t changes, speed stays, still 390 frames
     const p2 = await center(panel.getByTestId("curve-panel-point-2").locator("circle").first());
-    await pressAndMove(p2, 50, 0);
+    // A fraction of the plot, not fixed pixels: the inspector is ~760 px wide at 1440, so
+    // 50 px were only +0.07 of t.
+    const plotW = Number(await page.getByTestId("curve-panel-plot").getAttribute("data-plot-w"));
+    await pressAndMove(p2, plotW * 0.15, 0);
     await page.mouse.up();
     await expect.poll(async () => (await volo()).speedCurve![2]!.t, { timeout: 15_000 }).toBeGreaterThan(0.6);
     let it = await volo();
@@ -138,7 +141,8 @@ test.describe.serial("curva di velocità: modifica precisa", () => {
     await saved();
 
     // ---- 4. the numbers: exact speed, time within a frame
-    await panel.getByTestId("curve-panel-point-2").locator("circle").first().click();
+    // The <g>, not its first circle: the visible dot drawn over the hit area takes the click.
+    await panel.getByTestId("curve-panel-point-2").click();
     await page.getByTestId("curve-point-speed").fill("0,65");
     await page.getByTestId("curve-point-speed").press("Enter");
     await expect.poll(async () => (await volo()).speedCurve![2]!.speed, { timeout: 15_000 }).toBe(0.65);
@@ -183,19 +187,21 @@ test.describe.serial("curva di velocità: modifica precisa", () => {
     const w0 = (await piece.boundingBox())!.width;
     const t3 = (await volo()).speedCurve![3]!.t;
     const from = await center(pt3);
-    await pressAndMove(from, 0, -14);
+    await pressAndMove(from, 0, -5);
     const wLive = (await piece.boundingBox())!.width;
     expect(Math.abs(wLive - w0), "il pezzo si disegna lungo come sarà").toBeGreaterThan(3);
     expect((await piece.boundingBox())!.x, "il pezzo non si sposta sotto il dito").toBeCloseTo(left0, 0);
     expect(await scrollLeft(), "la timeline non scorre").toBe(sl0);
-    // Then sideways, still holding: the point follows the cursor while the piece stretches.
+    // The piece shrank around it, yet the point did not slide away from the finger.
+    expect(Math.abs((await center(pt3)).x - from.x), "in verticale il punto resta sotto il cursore").toBeLessThan(8);
+    // Then sideways (away from the next point), still holding: it follows the cursor.
     for (let i = 1; i <= 10; i++) {
-      await page.mouse.move(from.x + i * 4, from.y - 14);
+      await page.mouse.move(from.x - i * 4, from.y - 5);
       await page.waitForTimeout(16);
     }
     // Within one frame's width: the piece's length is whole frames, the cursor is not.
     const under = await center(pt3);
-    expect(Math.abs(under.x - (from.x + 40)), "il punto resta sotto il cursore").toBeLessThan(8);
+    expect(Math.abs(under.x - (from.x - 40)), "il punto resta sotto il cursore").toBeLessThan(8);
     expect(await scrollLeft()).toBe(sl0);
     await page.mouse.up();
     await expect.poll(async () => (await volo()).speedCurve![3]!.t, { timeout: 15_000 }).not.toBeCloseTo(t3, 3);
@@ -206,7 +212,7 @@ test.describe.serial("curva di velocità: modifica precisa", () => {
 
     // ---- 7. Alt-click on the timeline point takes it away
     const n = (await volo()).speedCurve!.length;
-    await editor.getByTestId("curve-point-2").locator("circle").first().click({ modifiers: ["Alt"] });
+    await editor.getByTestId("curve-point-2").click({ modifiers: ["Alt"] });
     await expect.poll(async () => (await volo()).speedCurve!.length, { timeout: 15_000 }).toBe(n - 1);
     await saved();
   });
