@@ -23,7 +23,9 @@ function clientSources(repoRoot: string): string[] {
       if (e.name === "node_modules" || e.name === "dist" || e.name.startsWith(".")) continue;
       const p = join(dir, e.name);
       if (e.isDirectory()) walk(p);
-      else if (/\.(tsx?|css|html)$/.test(e.name)) out.push(p.slice(repoRoot.length + 1));
+      // Always "/" in the key: a build made on Windows (offload to the PC) writes the
+      // stamp with "\\" and the Mac would then never find a single file in it.
+      else if (/\.(tsx?|css|html)$/.test(e.name)) out.push(p.slice(repoRoot.length + 1).replaceAll("\\", "/"));
     }
   };
   walk(join(repoRoot, "client"));
@@ -44,7 +46,9 @@ export function writeSourcesStamp(repoRoot: string, distDir = join(repoRoot, "di
 
 function readStamp(repoRoot: string): Record<string, string> | null {
   try {
-    return JSON.parse(readFileSync(join(repoRoot, "dist", SOURCES_STAMP), "utf8"));
+    const raw: Record<string, string> = JSON.parse(readFileSync(join(repoRoot, "dist", SOURCES_STAMP), "utf8"));
+    // Stamps written on Windows before the keys were normalised.
+    return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k.replaceAll("\\", "/"), v]));
   } catch {
     return null;
   }
