@@ -504,7 +504,8 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
           const last = [...targets].sort((a, b) => b.frame - a.frame)[0]!;
           throw new EditError(`dopo «${last.name}» restano ${fmt(needT / fps)} s di clip, troppo pochi per tornare a 1x: sposta «${last.name}» prima nella clip o aggancialo piu' avanti nella musica`);
         }
-        const lo = snap ? 1 : R / 2;
+        // Only the snap after a hit gives frames back: a shorter exit from a slow stretch is a jolt.
+        const lo = snap ? 1 : R;
         const gLo = excess(lo);
         /** The return length that pays exactly for a length of nn frames, or null. */
         const fit = (nn: number): number | null => {

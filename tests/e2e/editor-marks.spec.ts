@@ -7,10 +7,11 @@
  *     brings the playhead back onto its frame;
  *  b. ⇧M on frame 180 marks the source second shown there; in its card «cade su» picks the
  *     drop: the saved curve puts that source second on frame 250 (frameAtSource, under
- *     0.01 frames off) and the piece keeps its length in frames; «1× naturale» on the last
- *     stretch: the speed holds right up to the drop (never a brake before the hit), the ramp
- *     starts on the drop and is over 0,3 s later, then the clip plays flat (within 6% of
- *     1x: the flat part pays for the source the ramp did not play), still the same length;
+ *     0.01 frames off); after the drop the clip goes back to 1x and keeps its last second,
+ *     so the piece takes the frames that needs (Attilio, 19/12: the speed changes only
+ *     between anchors); «1× naturale» on the last stretch: the speed holds right up to the
+ *     drop (never a brake before the hit), the ramp starts on the drop and is over 0,3 s
+ *     later, then the clip plays at 1x exactly, and the piece keeps that length;
  *  c. ⌘Z gives the computed last stretch back, a second ⌘Z takes the anchor away: no
  *     retime in the saved plan, the second is off the drop;
  *  d. a clip mark on frame 170 (first stretch near 0,1x), anchored to the drop with the last
@@ -166,7 +167,12 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     const pinned = await attacco();
     const off = offDrop(pinned, mark.src);
     expect(Math.abs(off), `il secondo ${mark.src} della clip cade a ${off.toFixed(3)} fotogrammi dal drop`).toBeLessThan(0.01);
-    expect(itemFrames(pinned, FPS), "durata del pezzo invariata").toBe(N0);
+    // The clip keeps its last second (or stops less than a frame before it) and plays it at
+    // 1x: the piece takes the frames that needs.
+    const N1 = itemFrames(pinned, FPS);
+    expect(pinned.out, "la clip finisce dove finiva").toBeLessThanOrEqual(12);
+    expect(pinned.out).toBeGreaterThan(12 - 1 / FPS);
+    expect(Math.abs(speedAtFrame(pinned, N1 - 0.5, FPS) - 1), "dopo il drop 1x").toBeLessThan(0.002);
     expect(itemStartFrame(pinned, FPS)).toBe(S0);
     await expect(clip).toHaveAttribute("data-frame", String(DROP_F));
     await expect(card.getByTestId("anchor-state")).toHaveText("esatto");
@@ -179,15 +185,15 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     const natural = await attacco();
     const local = DROP_F - S0;
     noBrakeBefore(natural, local);
-    const flat = speedAtFrame(natural, N0 - 0.5, FPS);
+    const flat = speedAtFrame(natural, N1 - 0.5, FPS);
     expect(speedAtFrame(natural, local + 1, FPS), "la rampa parte sul drop").toBeGreaterThan(speedAtFrame(natural, local, FPS));
-    for (const x of [local + 8, local + 10, (local + N0) / 2, N0 - 0.5]) {
+    for (const x of [local + 8, local + 10, (local + N1) / 2, N1 - 0.5]) {
       const v = speedAtFrame(natural, x, FPS);
       expect(Math.abs(v - flat), `velocità al fotogramma ${S0 + x}: ${v}`).toBeLessThan(1e-4);
     }
-    expect(Math.abs(flat - 1)).toBeLessThan(0.06);
+    expect(Math.abs(flat - 1)).toBeLessThan(0.002);
     expect(Math.abs(offDrop(natural, mark.src)), "con l'ultimo tratto a 1x il mark resta sul drop").toBeLessThan(0.01);
-    expect(itemFrames(natural, FPS), "durata del pezzo invariata anche a 1x").toBe(N0);
+    expect(itemFrames(natural, FPS), "l'ultimo tratto naturale tiene la durata").toBe(N1);
     await expect(panel.getByTestId("stretch").last()).toHaveAttribute("data-mode", "natural");
     // The ramp after the drop lasts 0,3 s (7 frames): not declared as a jolt, no amber row.
     await expect(panel.getByTestId("short-ramp")).toHaveCount(0);
@@ -221,14 +227,15 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     await expect.poll(async () => (await attacco()).retime?.anchors ?? [], { timeout: 15_000 })
       .toEqual([{ mark: m170.id, to: dropId }]);
     await saved(page);
+    const N2 = itemFrames(await attacco(), FPS);
     await panel.getByTestId("natural-tail").click();
     await expect.poll(async () => (await attacco()).retime?.tail ?? null, { timeout: 15_000 }).toBe("natural");
     await saved(page);
     const at170 = await attacco();
     expect(Math.abs(offDrop(at170, m170.src))).toBeLessThan(0.01);
-    expect(itemFrames(at170, FPS)).toBe(N0);
+    expect(itemFrames(at170, FPS)).toBe(N2);
     noBrakeBefore(at170, DROP_F - S0);
-    expect(Math.abs(speedAtFrame(at170, N0 - 0.5, FPS) - 1)).toBeLessThan(0.06);
+    expect(Math.abs(speedAtFrame(at170, N2 - 0.5, FPS) - 1)).toBeLessThan(0.002);
     await expect(panel.getByTestId("short-ramp")).toHaveCount(0);
 
     // e. The drop dragged one beat later (120 bpm: 12 frames) with the mouse, read back from
@@ -259,7 +266,7 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     expect(movedPlan.markers.map((m) => Math.round(m.t * FPS))).toContain(MUSIC_F);
     const dragged = findItem(movedPlan, "attacco")!;
     expect(Math.abs(itemStartFrame(dragged, FPS) + frameAtSource(dragged, m170.src, FPS) - newDrop)).toBeLessThan(0.01);
-    expect(itemFrames(dragged, FPS)).toBe(N0);
+    expect(itemFrames(dragged, FPS)).toBe(N2);
     noBrakeBefore(dragged, newDrop - S0);
   });
 });
@@ -346,7 +353,8 @@ test.describe.serial("mark e aggancio: dimostrazione", () => {
     await lastRow.evaluate((e) => e.scrollIntoView({ block: "center" }));
     await expect(lastRow).toBeInViewport({ ratio: 1 });
     expect(Math.abs(offDrop(it, it.marks![0]!.src))).toBeLessThan(0.01);
-    expect(itemFrames(it, FPS)).toBe(N0);
+    // After the drop 1x exactly, whatever length that takes.
+    expect(Math.abs(speedAtFrame(it, itemFrames(it, FPS) - 0.5, FPS) - 1)).toBeLessThan(0.002);
     await page.waitForTimeout(400);
     await expect(card).toBeVisible();
     await expect(panel).toBeInViewport();
