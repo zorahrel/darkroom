@@ -177,6 +177,8 @@ def test_edit_region_flux_fill_offline():
     g = build_workflow_fill({"image": "a.png", "mask": "m.png"}, "skin", 3, 28, 30.0, 1.0)
     assert g["ks"]["inputs"]["model"] == ["dd", 0] and g["ks"]["inputs"]["latent_image"] == ["inp", 2]
     assert g["inp"]["inputs"]["noise_mask"] is True and g["unet"]["class_type"] == "UnetLoaderGGUF"
+    hard = build_workflow_fill({"image": "a.png", "mask": "m.png"}, "skin", 3, 28, 30.0, 1.0, dd=False)
+    assert "dd" not in hard and hard["ks"]["inputs"]["model"] == ["unet", 0]
     m = np.zeros((40, 40), np.float32)
     m[18:22, 5:35] = 1
     s = soft_mask(m, 4)
