@@ -261,11 +261,14 @@ export class PreviewEngine {
     this.stats = { ...this.stats, drawn: 0, skipped: 0, playSeconds: 0, avOffset: 0, avMean: 0, avWorst: 0, avFrames: 0 };
     const token = this.play;
     // Do not let a slow first decode of the music hold the picture: start silent, then join.
-    const audioReady = this.audio.ready.then(async () => {
+    const audio = this.audio;
+    const plan = this.plan;
+    // A load that failed earlier is retried here, so play is never silent for good.
+    const audioReady = audio.ready.catch(() => audio.load(plan, this.mediaUrl)).then(async () => {
       if (this.play !== token) return;
       await this.audio!.start(() => this.clockTime(), rate);
     });
-    void audioReady;
+    audioReady.catch((err) => console.warn("[edit] music did not start:", err));
     this.prefetchFrom(t);
     const tick = () => {
       if (this.play !== token) return;

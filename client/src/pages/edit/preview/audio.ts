@@ -132,6 +132,13 @@ export class PreviewAudio {
       }
       if (this.loadKey === key) this.voices = voices;
     })();
+    // A failed decode (server restarting, a fetch cut short) must not stick: with the key kept,
+    // every later load of the same plan handed back the same rejected promise and play stayed
+    // silent until a reload.
+    this.ready.catch((err) => {
+      console.warn("[edit] music not loaded, will retry on play:", err);
+      if (this.loadKey === key) this.loadKey = null;
+    });
     return this.ready;
   }
 
