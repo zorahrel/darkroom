@@ -9,20 +9,12 @@ import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { LabError, annotateVersion, deliver, importVersion, parseMarkArg, recordReview } from "../../server/lab.ts";
+import { labPython } from "./python.ts";
 
 const REPO = resolve(import.meta.dir, "../..");
 // `bun run` parte dalla radice del repo: i percorsi relativi valgono da dove l'agente l'ha lanciato
 const CWD = process.env.INIT_CWD ?? process.cwd();
 const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify", "heal", "head3d", "head3d-surface"];
-
-// Homebrew sposta python3 alla versione nuova senza i pacchetti (18/12: python3 = 3.15 senza numpy, lab rotto):
-// si prende il primo python che ha numpy, cosi' un aggiornamento non spegne gli strumenti
-function labPython(): string {
-  for (const py of ["python3", "python3.14", "python3.13", "python3.12"]) {
-    if (spawnSync(py, ["-c", "import numpy"], { stdio: "ignore" }).status === 0) return py;
-  }
-  return "python3";
-}
 
 const HELP = `bun run lab <comando> [--help]
 

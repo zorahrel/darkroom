@@ -249,6 +249,19 @@ def _inner_disp(u, d, inner_radius, inner_band, d_in=None, wn=None, wgt=0.0, ban
     return wgt * np.where(u <= wn, band, fade) + (1 - wgt) * base
 
 
+def _row_radius(protect, y, tt, s, inner_radius, inner_band):
+    """Con --protect: la compressione dentro il soggetto si spegne 1 px prima del primo pixel protetto della riga
+    (es. il viso sopra la mascella), cosi' quei pixel non si muovono mai."""
+    if protect is None:
+        return inner_radius
+    xs = np.nonzero(protect[y])[0]
+    u = s * (xs - tt)
+    u = u[u >= 0]
+    if not u.size:
+        return inner_radius
+    return float(max(min(inner_radius, u.min() - inner_band - 1.0), 0.5))
+
+
 def _inner_args(plan, k):
     if "d_in" not in plan or plan["inner_w"][k] <= 0:
         return {}
@@ -268,7 +281,7 @@ def _check_monotone(D, plan, side):
 
 
 def displacement_carry(L, plan, side, inner_radius=70.0, outer_pad=40.0, carry_band=6.0, inner_band=0.0,
-                       split_sigma=5.0, ramp=5, sky_lum=120.0):
+                       split_sigma=5.0, ramp=5, sky_lum=120.0, protect=None):
     """Modo carry. Ritorna (Dc, S, W): Dc spostamento (dentro: compressione nella pelle; fuori: rigido), S = 1 dove
     la trama e' quella spostata (lato del soggetto rispetto alla cucitura), W = peso delle sfumature spostate
     (1 -> 0 su +-ramp px intorno alla cucitura). Oltre la cucitura l'immagine resta quella originale.
@@ -332,7 +345,8 @@ def displacement_carry(L, plan, side, inner_radius=70.0, outer_pad=40.0, carry_b
         u = s * (x - tt[k])  # >0 dentro il soggetto
         xs = lo[i] + seam[i]
         v = s * (x - xs)     # >=0 dal lato del soggetto rispetto alla cucitura
-        Dc[y] = np.where(u >= 0, _inner_disp(u, d[k], inner_radius, inner_band, **_inner_args(plan, k)),
+        ir = _row_radius(protect, y, tt[k], s, inner_radius, inner_band)
+        Dc[y] = np.where(u >= 0, _inner_disp(u, d[k], ir, inner_band, **_inner_args(plan, k)),
                          d[k] * np.where(v >= -ramp, 1.0, 0.0))
         # trama: dissolvenza corta (+-2 px) invece del taglio netto, che lungo la cucitura lascerebbe un filo
         th = np.clip((v + 2) / 4, 0, 1)
@@ -342,7 +356,8 @@ def displacement_carry(L, plan, side, inner_radius=70.0, outer_pad=40.0, carry_b
     return Dc, S, W
 
 
-def displacement(L, plan, side, inner_radius=70.0, outer_pad=25.0, sky_lum=120.0, sky_margin=4.0, inner_band=0.0):
+def displacement(L, plan, side, inner_radius=70.0, outer_pad=25.0, sky_lum=120.0, sky_margin=4.0, inner_band=0.0,
+                 protect=None):
     """Campo D (spostamento orizzontale, mappa all'indietro: out(x) = src(x - D))."""
     s = _inward(side)
     h, w = L.shape
@@ -367,7 +382,8 @@ def displacement(L, plan, side, inner_radius=70.0, outer_pad=25.0, sky_lum=120.0
         if abs(d[k]) < 0.05:
             continue
         u = s * (x - tt[k])  # >0 dentro il soggetto
-        D[int(y)] = np.where(u >= 0, _inner_disp(u, d[k], inner_radius, inner_band, **_inner_args(plan, k)),
+        ir = _row_radius(protect, int(y), tt[k], s, inner_radius, inner_band)
+        D[int(y)] = np.where(u >= 0, _inner_disp(u, d[k], ir, inner_band, **_inner_args(plan, k)),
                              d[k] * np.clip(1 + u / Ls[k], 0, 1))
     return D
 
@@ -430,7 +446,8 @@ def warp(src, D, grain="auto", grain_max_lum=40.0, grain_cap=2.0, seed=1132):
 
 
 def liquify(src, strokes, inner_radius=70.0, outer_pad=25.0, max_shift=None, grain="auto", window=8,
-            outer_mode="stretch", carry_band=6.0, inner_band=0.0, split_sigma=5.0, inner_blend=6, inner_compress="crest"):
+            outer_mode="stretch", carry_band=6.0, inner_band=0.0, split_sigma=5.0, inner_blend=6, inner_compress="crest",
+            protect=None, whole_px=False):
     """strokes: [(side, current Nx2, target Nx2[, inner_target Nx2 o None])]. Ritorna (immagine float, report)."""
     L = lum(src)
     D = np.zeros(L.shape)
@@ -442,12 +459,17 @@ def liquify(src, strokes, inner_radius=70.0, outer_pad=25.0, max_shift=None, gra
         inner_tgt = stroke[3] if len(stroke) > 3 else None
         plan = plan_stroke(L, side, cur, tgt, max_shift, window, fill_gaps=carry, inner_target=inner_tgt,
                            inner_blend=inner_blend, inner_compress=inner_compress)
+        if whole_px:
+            # spostamento intero per riga: la trama portata dal bordo si copia, non si ricampiona (mezzo pixel
+            # di bicubica attenua la grana in orizzontale e la direzione della grana sale)
+            plan["d"] = np.round(plan["d"])
         if carry:
-            Dk, Sk, Wk = displacement_carry(L, plan, side, inner_radius, outer_pad, carry_band, inner_band, split_sigma)
+            Dk, Sk, Wk = displacement_carry(L, plan, side, inner_radius, outer_pad, carry_band, inner_band, split_sigma,
+                                            protect=protect)
             Sm += Sk
             Wm += Wk
         else:
-            Dk = displacement(L, plan, side, inner_radius, outer_pad, inner_band=inner_band)
+            Dk = displacement(L, plan, side, inner_radius, outer_pad, inner_band=inner_band, protect=protect)
         if "d_in" in plan:
             _check_monotone(Dk, plan, side)
         if np.any((np.abs(D) > 1e-3) & (np.abs(Dk) > 1e-3)):
@@ -459,6 +481,8 @@ def liquify(src, strokes, inner_radius=70.0, outer_pad=25.0, max_shift=None, gra
         D = D * Wm  # per il report: lo spostamento che si vede davvero
     else:
         out, grain_px, kept = warp(src, D, grain)
+    if protect is not None:
+        out[protect] = src[protect]  # i pixel protetti restano quelli d'origine, per costruzione
     out = np.clip(np.round(out), 0, 255)
     Lo = lum(out)
     report = {"grain_px": grain_px, "grain_kept": None if kept is None else round(kept, 3),
@@ -530,6 +554,10 @@ def add_parser(sub):
                         "light = ogni tratto della luce cede spazio quanto e' scuro (il chiaro resta rigido)")
     p.add_argument("--split-sigma", type=float, default=5.0, help="carry: sigma fra sfumature e trama (5)")
     p.add_argument("--grain", default="auto", help="grana sullo sfondo stirato: auto (misurata), 0, o ampiezza")
+    p.add_argument("--protect", help="maschera PNG (bianco = mai spostato, es. il viso sopra la mascella): la "
+                        "compressione dentro il soggetto si spegne 1 px prima")
+    p.add_argument("--whole-px", action="store_true",
+                   help="spostamento arrotondato al pixel per riga: la trama portata non viene ricampionata")
     p.add_argument("--report", help="JSON con il contorno per riga: attuale, target, spostamento, ottenuto")
     p.add_argument("--out", required=True)
     p.set_defaults(func=run)
@@ -546,8 +574,12 @@ def run(a):
         inner[side] = parse_points(pts)
     strokes = [(s, parse_points(c), parse_points(t), inner.get(s)) for s, c, t in zip(a.side, a.current, a.target)]
     src = load_rgb(a.image)
+    protect = None
+    if a.protect:
+        from PIL import Image
+        protect = np.asarray(Image.open(a.protect).convert("L")) > 127
     out, rep = liquify(src, strokes, a.inner_radius, a.outer_pad, a.max_shift, a.grain, a.window,
-                       a.outer_mode, a.carry_band, a.inner_band, a.split_sigma, a.inner_blend, a.inner_compress)
+                       a.outer_mode, a.carry_band, a.inner_band, a.split_sigma, a.inner_blend, a.inner_compress, protect, a.whole_px)
     save_rgb(out, a.out)
     if a.report:
         json.dump(rep, open(a.report, "w"), indent=1)
