@@ -256,6 +256,7 @@ export class PreviewEngine {
       this.audio = new PreviewAudio();
       void this.audio.load(this.plan, this.mediaUrl);
     }
+    this.audio.unlock();
     this.play = { t0: t, perf0: performance.now(), rate, onTime, onEnded, lastFrame: -1, lastPrefetch: -1 };
     this.stats = { ...this.stats, drawn: 0, skipped: 0, playSeconds: 0, avOffset: 0, avMean: 0, avWorst: 0, avFrames: 0 };
     const token = this.play;

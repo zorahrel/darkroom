@@ -93,6 +93,9 @@ export class PreviewAudio {
   private readonly master: GainNode;
 
   constructor() {
+    // iPhone: without this the ring/silent switch silences Web Audio (a <video> would still sound).
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (session) session.type = "playback";
     this.ctx = new AudioContext({ latencyHint: "interactive" });
     this.master = this.ctx.createGain();
     this.master.gain.value = previewMuted() ? 0 : 1;
@@ -130,6 +133,20 @@ export class PreviewAudio {
       if (this.loadKey === key) this.voices = voices;
     })();
     return this.ready;
+  }
+
+  /**
+   * Wake the context inside the click that asked to play. Safari (and every iOS browser) only
+   * lets a context start within the user gesture, and `start()` runs later, after the music is
+   * decoded: resumed there, the context stays suspended and the preview plays silent.
+   */
+  unlock() {
+    if (this.ctx.state === "running") return;
+    void this.ctx.resume();
+    const tick = this.ctx.createBufferSource();
+    tick.buffer = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+    tick.connect(this.ctx.destination);
+    tick.start();
   }
 
   get hasSound(): boolean {
