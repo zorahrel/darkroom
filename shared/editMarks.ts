@@ -10,10 +10,12 @@
  *   Time Remap keyframes, in CapCut's curve: the time map stays the one of
  *   shared/editPlan.ts, so preview and export need nothing new).
  *
- * The piece keeps its length in frames ("durata fissa"): an anchor is a timeline frame, so
- * nothing on the track may move under it. Between two anchors the speed is decided by
- * them; before the first and after the last one it is either "natural" (1x, which moves
- * `in` or `out` in the source) or what keeps `in` / `out` where they are.
+ * An anchor is a timeline frame, so nothing before it may move. Between two anchors the
+ * speed is decided by them; outside them the clip plays at 1x (Attilio, 19/12). Before the
+ * first one the head is either "natural" (1x, which moves `in` in the source) or what keeps
+ * `in` where it is; after the last one the clip goes back to 1x and the piece takes the frames
+ * that needs: "natural" keeps the length and moves `out` (until the clip runs out), otherwise
+ * `out` stays and the length moves.
  *
  * Pure and immutable like editPlan.ts. Messages are in Italian: they reach Attilio.
  */
@@ -305,12 +307,15 @@ export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], 
   let sIn = item.in;
   let sOut = item.out;
   if (mode.head === "natural") sIn = first ? first.src - first.frame / fps : item.in;
+  // After the last anchor the clip plays at 1x and the piece takes the frames that needs
+  // (solveRetime): a natural tail that would run past the end of the clip stops there.
   if (mode.tail === "natural") sOut = last ? last.src + (n - last.frame) / fps : sIn + n / fps;
+  if (mode.tail === "natural" && last && sourceDuration !== undefined) sOut = Math.min(sOut, clipEnd(sourceDuration, fps));
   if (sIn < -1e-9) {
     throw new EditError(`primo tratto a 1x: «${first!.name}» (${fmt(first!.src)} s) al fotogramma ${Math.round(first!.frame) + itemStartFrame(item, fps)} vorrebbe la clip da ${fmt(sIn)} s, prima del suo inizio: lascia calcolare il primo tratto o aggancia a un mark piu' avanti`);
   }
-  if (sourceDuration !== undefined && sOut > sourceDuration + 1e-6) {
-    throw new EditError(`ultimo tratto a 1x: servirebbe la clip fino a ${fmt(sOut)} s, ma finisce a ${fmt(sourceDuration)} s: lascia calcolare l'ultimo tratto, accorcia il pezzo o aggancia «${last ? last.name : "il mark"}» piu' avanti nella musica`);
+  if (!last && sourceDuration !== undefined && sOut > sourceDuration + 1e-6) {
+    throw new EditError(`a 1x servirebbe la clip fino a ${fmt(sOut)} s, ma finisce a ${fmt(sourceDuration)} s: accorcia il pezzo`);
   }
   if (first && first.src <= sIn + 1e-9) throw new EditError(`«${first.name}» (${fmt(first.src)} s) e' prima dell'inizio di ${name} nella clip (${fmt(sIn)} s): allunga il pezzo all'indietro o metti 1x il primo tratto`);
   if (last && last.src >= sOut - 1e-9) throw new EditError(`«${last.name}» (${fmt(last.src)} s) e' dopo la fine di ${name} nella clip (${fmt(sOut)} s): allunga il pezzo o metti 1x l'ultimo tratto`);
@@ -322,7 +327,9 @@ export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], 
     const speed = ((q.src - p.src) * fps) / (q.frame - p.frame);
     const natural = (i === 1 && mode.head === "natural") || (i === knots.length - 1 && mode.tail === "natural");
     const auto = !natural && (i === 1 || i === knots.length - 1) && !(i === 1 && i === knots.length - 1);
-    if (speed < MIN_SPEED || speed > MAX_SPEED) {
+    // The stretch after the last anchor plays at 1x whatever its nominal speed: nothing to refuse.
+    const tail = ts.length > 0 && i === knots.length - 1;
+    if (!tail && (speed < MIN_SPEED || speed > MAX_SPEED)) {
       throw new EditError(`fra ${p.name} e ${q.name} la clip dovrebbe andare a ${fmt(speed)}× (si va da ${MIN_SPEED}× a ${MAX_SPEED}×): avvicina o allontana i mark nella musica`);
     }
     out.push({ a: p.frame, b: q.frame, s0: p.src, s1: q.src, speed, mode: natural ? "natural" : auto || ts.length === 0 ? "auto" : "pinned" });
@@ -331,41 +338,45 @@ export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], 
 }
 
 /**
- * The speed curve that puts every target's source second on its local frame, keeping the
- * piece `itemFrames` long. The curve is piecewise LINEAR in speed (constant acceleration),
- * drawn with dense points so the PCHIP between them reads as a straight line:
+ * The speed curve that puts every target's source second on its local frame. Attilio's rule
+ * (19/12, final): the speed changes only between two anchors; everywhere else the clip plays
+ * at its natural speed, 1x exactly, so it comes out natural without bending the original.
+ * The curve is piecewise LINEAR in speed (constant acceleration), drawn with dense points so
+ * the PCHIP between them reads as a straight line:
  *
  * - A stretch faster than the one before it (and closing on an anchor) is a RISE: one
- *   straight ramp that starts already in the stretch before, as late as it can, and reaches
- *   its top exactly on the closing mark (the hit). Never a brake before that mark.
- * - Every other stretch is FLAT: it holds the speed it arrived with up to its opening mark,
- *   changes to its own level in EXIT_RAMP_S after the mark (inside the action), then holds
- *   it; when the next stretch is a rise, the ramp leaves this level at its start point.
+ *   straight ramp that reaches its top exactly on the closing mark (the hit), never a brake
+ *   before it. After a natural first stretch it starts ON the opening mark, so the head is
+ *   1x right up to it (drago rev 200); after a computed one it starts in that stretch, as late
+ *   as keeps the speed from jumping more than STEEP_PER_FRAME between two frames.
+ * - Every other stretch between anchors is FLAT: it holds the speed it arrived with up to its
+ *   opening mark, changes to its own level in EXIT_RAMP_S after the mark, then holds it.
+ * - After the last anchor the clip goes back to 1x (in RETURN_FRAMES after a hit, EXIT_RAMP_S
+ *   after a flat stretch) and stays at 1x exactly to the end. The piece takes the frames that
+ *   needs: a computed last stretch keeps `out` and moves the length, a natural one keeps the
+ *   length and moves `out` until the clip runs out. The fraction of a frame left by a whole
+ *   number of frames is paid by a shorter return, never by the 1x; when the return is too small
+ *   to pay it, the clip stops less than a frame before `out`.
  *
- * Where a rise starts ("quanto basta"): the latest frame that keeps the speed from jumping
- * more than STEEP_PER_FRAME between two frames. After a natural first stretch (1x) the start
- * is also what keeps the piece's first second in the clip (`in`) where it is, when that
- * means more clip than 1x would play: the 1x head then accelerates before the mark instead of
- * the window being cut (Attilio's hand-made curve, drago rev 191). A natural head never goes
- * under 1x and never moves `in` before the start of the clip. What these rules cannot do
- * without a jolt the panel declares (retimeReport `bumps`), never a hidden step.
- *
- * Solved on the ideal piecewise-linear model (linear in the levels), then corrected on the
- * curve the render plays (Newton, Jacobian from the model) until the anchors are exact.
+ * What these rules cannot do without a jolt the panel declares (retimeReport `bumps`), never a
+ * hidden step. Solved on the ideal piecewise-linear model (linear in the levels), then
+ * corrected on the curve the render plays (Newton, Jacobian from the model) until the anchors
+ * are exact.
  */
 export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[], mode: { head?: "natural"; tail?: "natural" }, sourceDuration?: number): Solved {
   const n = itemFrames(item, fps);
   const parts = stretches(item, fps, targets, mode, sourceDuration);
   const N = parts.length;
-  const sOut = parts[N - 1]!.s1;
   const headNatural = N > 1 && mode.head === "natural";
+  /** The stretch after the last anchor (-1 without anchors): 1x, its area decides the length. */
+  const T = N > 1 ? N - 1 : -1;
   const rise = riseFlags(parts);
   const head = parts[0]!;
   /** Source frames each stretch has to play. */
   const need = parts.map((s) => (s.s1 - s.s0) * fps);
-  // One unknown level per stretch, one area per stretch: a natural head is 1x and its area is
-  // free (it moves `in`), so it leaves both lists.
-  const U = parts.map((_, j) => j).filter((j) => !(headNatural && j === 0));
+  // One unknown level per stretch, one area per stretch: a natural head and the tail are 1x
+  // and their areas are free (they move `in`, and `out` or the length), so they leave both lists.
+  const U = parts.map((_, j) => j).filter((j) => !(headNatural && j === 0) && j !== T);
   let stuck = -1;
   for (const scale of [1, 0.5, 0.25, 0.1]) {
     const r = attempt(scale);
@@ -382,12 +393,18 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
 
   function attempt(scale: number): { solved: Solved } | { stuck: number } {
     /** Frames of the change of speed after the opening mark of a flat stretch. */
-    const D = parts.map((s, j) => (j === 0 || rise[j] ? 0 : Math.max(1, Math.min((s.b - s.a) / 2, fps * EXIT_RAMP_S * scale))));
-    const knots = (lv: number[], r0: number[]): Knot[] => {
+    const D = parts.map((s, j) => (j === 0 || rise[j] || j === T ? 0 : Math.max(1, Math.min((s.b - s.a) / 2, fps * EXIT_RAMP_S * scale))));
+    /** The return to 1x after the last anchor: the snap after a hit, or a flat stretch's exit. */
+    const snap = T > 0 && rise[T - 1]!;
+    const R = T < 0 ? 0 : snap ? RETURN_FRAMES : Math.max(1, Math.min((parts[T]!.b - parts[T]!.a) / 2, fps * EXIT_RAMP_S * scale));
+    const tail0: Tail = { L: R, nn: T < 0 ? n : Math.max(n, Math.ceil(parts[T]!.a + R) + 2) };
+    const knots = (lv: number[], r0: number[], tail: Tail = tail0): Knot[] => {
       const k: Knot[] = [];
-      const push = (f: number, v: number) => { if (!k.length || f > k[k.length - 1]!.f + 1e-3) k.push({ f, v }); };
+      const push = (f: number, v: number, kind?: Knot["kind"]) => { if (!k.length || f > k[k.length - 1]!.f + 1e-3) k.push(kind ? { f, v, kind } : { f, v }); };
       parts.forEach((s, j) => {
-        if (rise[j]) { push(s.b, lv[j]!); return; }
+        if (rise[j]) { push(s.b, lv[j]!, "rise"); return; }
+        // The snap after a hit is one PCHIP segment, peak to 1x (the shape of rev 200).
+        if (j === T) { push(s.a + tail.L, 1, snap ? "snap" : undefined); push(Math.max(tail.nn, s.a + tail.L + 0.01), 1); return; }
         push(j === 0 ? 0 : s.a + D[j]!, lv[j]!);
         push(rise[j + 1] ? r0[j + 1]! : s.b, lv[j]!);
       });
@@ -395,7 +412,7 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
     };
     /** Levels for given ramp starts: the areas are linear in them, one solve is exact. */
     const levelsFor = (r0: number[]): number[] | null => {
-      const base: number[] = parts.map((_, j) => (headNatural && j === 0 ? 1 : 0));
+      const base: number[] = parts.map((_, j) => ((headNatural && j === 0) || j === T ? 1 : 0));
       const kb = knots(base, r0);
       const rhs = U.map((j) => need[j]! - knotArea(kb, parts[j]!.a, parts[j]!.b));
       const A = U.map(() => new Array<number>(U.length).fill(0));
@@ -411,7 +428,6 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
       U.forEach((u, c) => { lv[u] = x[c]!; });
       return lv;
     };
-    const headIn = (lv: number[], r0: number[]) => head.s1 - knotArea(knots(lv, r0), 0, head.b) / fps;
     const with_ = (r0: number[], j: number, x: number) => { const r = r0.slice(); r[j] = x; return r; };
     /** Latest x in [lo, hi] where ok holds (lo when it never does). */
     const latest = (lo: number, hi: number, ok: (x: number) => boolean) => {
@@ -423,86 +439,101 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
 
     // Where each rise starts. Gauss-Seidel: a start changes the levels the others see.
     const r0 = parts.map((s) => s.a);
-    let pin: number | null = null; // the `in` the natural head must keep exactly
     for (let round = 0; round < 4; round++) {
       for (let j = 1; j < N; j++) {
         if (!rise[j] || rise[j - 1]) continue;
+        // After a natural head the rise starts on its opening mark: 1x right up to it.
+        if (j === 1 && headNatural) continue;
         const lo = j === 1 ? 0 : parts[j - 1]!.a + D[j - 1]!;
-        const a = parts[j]!.a;
         const gentle = (x: number) => {
           const lv = levelsFor(with_(r0, j, x));
           return !!lv && (lv[j]! - lv[j - 1]!) / (parts[j]!.b - x) <= STEEP_PER_FRAME * RAMP_CORNER;
         };
-        let x = latest(lo, a, gentle);
-        if (j === 1) pin = null;
-        if (j === 1 && headNatural) {
-          const inAt = (y: number) => { const lv = levelsFor(with_(r0, 1, y)); return lv ? headIn(lv, with_(r0, 1, y)) : NaN; };
-          // Less than a tenth of a millisecond more clip than 1x is noise, not a window to keep.
-          const keep = item.in < head.s0 - 1e-4 ? item.in : head.s0;
-          const kept = latest(lo, a, (y) => inAt(y) <= keep + 1e-9);
-          if (kept < x) { x = kept; if (kept > lo) pin = keep; }
-          if (inAt(x) < -1e-9) {
-            // Never before the start of the clip: the earliest start that keeps `in` at 0.
-            let bad = x;
-            let good = a;
-            for (let i = 0; i < 50; i++) { const m = (bad + good) / 2; if (inAt(m) >= 0) good = m; else bad = m; }
-            // At the mark itself the head is plain 1x and `in` is already exact: nothing to pin.
-            x = good > a - 0.05 ? a : good;
-            pin = x < a ? 0 : null;
-          }
-        }
-        r0[j] = x;
+        r0[j] = latest(lo, parts[j]!.a, gentle);
       }
     }
     const ideal = levelsFor(r0);
     if (!ideal) return { stuck: -1 };
     const out = ideal.findIndex((v) => !(v >= MIN_SPEED && v <= MAX_SPEED));
     if (out >= 0) return { stuck: out };
-    const pinned = pin !== null && rise[1] && !rise[0];
 
-    // The curve the render plays: correct the ideal model until every area is exact.
+    // The curve the render plays: correct the ideal model until every area is exact. The tail
+    // comes after the last anchor, so nothing here depends on its length.
     const lv = ideal.slice();
-    const vars = pinned ? U.length + 1 : U.length;
-    const get = (l: number[], r: number[], i: number) => (i < U.length ? l[U[i]!]! : r[1]!);
-    const set = (l: number[], r: number[], i: number, x: number) => { if (i < U.length) l[U[i]!] = x; else r[1] = Math.max(0, Math.min(parts[1]!.a, x)); };
-    const residual = (areaOf: (a: number, b: number) => number) => {
-      const res = U.map((j) => need[j]! - areaOf(parts[j]!.a, parts[j]!.b));
-      if (pinned) res.push((head.s1 - pin!) * fps - areaOf(0, head.b));
-      return res;
-    };
-    let pts: SpeedPoint[] = [];
+    const residual = (areaOf: (a: number, b: number) => number) => U.map((j) => need[j]! - areaOf(parts[j]!.a, parts[j]!.b));
     for (let iter = 0; iter < 40; iter++) {
-      pts = dense(knots(lv, r0), n);
-      const c = pts;
-      const res = residual((a, b) => realArea(c, n, a, b));
-      if (Math.max(...res.map(Math.abs)) < 1e-7) break;
-      // Jacobian of the model at this state (exact in the levels, a small step for the start).
+      const c = dense(knots(lv, r0), tail0.nn);
+      const res = residual((a, b) => realArea(c, tail0.nn, a, b));
+      if (!res.length || Math.max(...res.map(Math.abs)) < 1e-7) break;
+      // Jacobian of the model at this state (exact in the levels).
       const k0 = knots(lv, r0);
       const r0Res = residual((a, b) => knotArea(k0, a, b));
-      const J = r0Res.map(() => new Array<number>(vars).fill(0));
-      for (let i = 0; i < vars; i++) {
-        const h = 1e-3;
+      const J = r0Res.map(() => new Array<number>(U.length).fill(0));
+      U.forEach((u, i) => {
         const l2 = lv.slice();
-        const r2 = r0.slice();
-        set(l2, r2, i, get(l2, r2, i) + h);
-        const k2 = knots(l2, r2);
-        const res2 = residual((a, b) => knotArea(k2, a, b));
-        res2.forEach((x, r) => { J[r]![i] = -(x - r0Res[r]!) / h; });
-      }
+        l2[u] = l2[u]! + 1e-3;
+        const k2 = knots(l2, r0);
+        residual((a, b) => knotArea(k2, a, b)).forEach((x, r) => { J[r]![i] = -(x - r0Res[r]!) / 1e-3; });
+      });
       const step = solveLinear(J, res);
       if (!step) break;
-      for (let i = 0; i < vars; i++) set(lv, r0, i, get(lv, r0, i) + step[i]!);
+      U.forEach((u, i) => { lv[u] = lv[u]! + step[i]!; });
     }
     if (lv.some((v) => !(v >= MIN_SPEED && v <= MAX_SPEED))) return { stuck: lv.findIndex((v) => !(v >= MIN_SPEED && v <= MAX_SPEED)) };
-    const final = pts.map((p) => ({ t: round6(p.t), speed: round6(p.speed) }));
-    // A pinned `in` is exact by construction; a ramp that starts on the mark leaves the head at 1x.
-    const early = headNatural && rise[1] && r0[1]! < parts[1]!.a - 1e-6;
-    const sIn = pinned ? pin! : early ? head.s1 - realArea(final, n, 0, head.b) / fps : head.s0;
-    if (sIn < -1e-6) return { stuck: 0 };
-    const solved: Solved = { in: round6(Math.max(0, sIn)) || 0, out: round6(sOut), speedCurve: final, speed: round6(curveMean(final)) };
+
+    // The tail: 1x after the return, and the length (or `out`) that makes it come out exact.
+    let tail = tail0;
+    let sOut = parts[N - 1]!.s1;
+    let frames = n;
+    if (T > 0) {
+      const sp = parts[T]!;
+      /** Source frames the return plays beyond 1x when it lasts L frames. */
+      const excess = (L: number) => { const t = { ...tail0, L }; return realArea(dense(knots(lv, r0, t), t.nn), t.nn, sp.a, sp.a + L) - L; };
+      const gR = excess(R);
+      const end = sourceDuration === undefined ? Infinity : clipEnd(sourceDuration, fps);
+      let keep: number | null = mode.tail === "natural" ? null : item.out;
+      if (keep === null) {
+        sOut = sp.s0 + (gR + n - sp.a) / fps;
+        if (sOut > end + 1e-6) keep = end;
+      }
+      if (keep !== null) {
+        sOut = keep;
+        const needT = (keep - sp.s0) * fps;
+        const exact = sp.a + needT - gR;
+        if (exact < sp.a + R + 1) {
+          const last = [...targets].sort((a, b) => b.frame - a.frame)[0]!;
+          throw new EditError(`dopo «${last.name}» restano ${fmt(needT / fps)} s di clip, troppo pochi per tornare a 1x: sposta «${last.name}» prima nella clip o aggancialo piu' avanti nella musica`);
+        }
+        const lo = snap ? 1 : R / 2;
+        const gLo = excess(lo);
+        /** The return length that pays exactly for a length of nn frames, or null. */
+        const fit = (nn: number): number | null => {
+          const g = needT - (nn - sp.a);
+          if ((gLo - g) * (gR - g) > 0) return null;
+          let a = lo;
+          let b = R;
+          for (let i = 0; i < 50; i++) { const m = (a + b) / 2; if ((excess(m) - g) * (gLo - g) > 0) a = m; else b = m; }
+          return (a + b) / 2;
+        };
+        const whole = [Math.ceil(exact - 1e-9), Math.floor(exact + 1e-9)].sort((a, b) => Math.abs(a - exact) - Math.abs(b - exact));
+        let found: Tail | null = null;
+        for (const nn of whole) { const L = fit(nn); if (L !== null) { found = { L, nn }; break; } }
+        if (!found) {
+          // The return is too small to pay for the fraction: the fewer frames, still 1x, and the
+          // clip stops less than a frame before `out` (never past it, never another speed).
+          found = { L: R, nn: Math.max(Math.floor(exact + 1e-9), Math.ceil(sp.a + R) + 1) };
+          sOut = sp.s0 + (gR + found.nn - sp.a) / fps;
+        }
+        tail = found;
+        frames = found.nn;
+      }
+    }
+    const final = dense(knots(lv, r0, { ...tail, nn: frames }), frames).map((p) => ({ t: round6(p.t), speed: round6(p.speed) }));
+    // A natural head is plain 1x up to the first anchor: `in` is exact by construction.
+    const solved: Solved = { in: round6(Math.max(0, head.s0)) || 0, out: round6(sOut), speedCurve: final, speed: round6(curveMean(final)) };
     // The proof, on the very mapping the preview and the render use.
     const check: EditItem = { ...item, ...solved };
-    if (itemFrames(check, fps) !== n) return { stuck: -1 };
+    if (itemFrames(check, fps) !== frames) return { stuck: -1 };
     for (const t of targets) {
       const off = frameAtSource(check, t.src, fps) - t.frame;
       if (Math.abs(off) > 0.01) {
@@ -513,12 +544,22 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
   }
 }
 
+/** The stretch after the last anchor: return to 1x in L frames, piece end nn. */
+type Tail = { L: number; nn: number };
+
+/** Last whole frame of a clip, in seconds: where a 1x tail stops when the clip runs out. */
+const clipEnd = (duration: number, fps: number) => Math.floor(duration * fps + 1e-3) / fps;
+
 /** A stretch that closes on an anchor and is faster than the one before it: a straight rise. */
 function riseFlags(parts: Stretch[]): boolean[] {
   return parts.map((s, j) => j > 0 && j < parts.length - 1 && s.speed > parts[j - 1]!.speed * (1 + 1e-9));
 }
 
-type Knot = { f: number; v: number };
+/**
+ * A corner of the ideal curve. `kind` says how the segment that ends here is drawn: a rise
+ * into a hit gets a point every RAMP_POINT_FRAMES, the snap after it is one PCHIP span.
+ */
+type Knot = { f: number; v: number; kind?: "rise" | "snap" };
 
 /** Integral of a piecewise-linear speed over frames a..b: source frames played. */
 function knotArea(k: Knot[], a: number, b: number): number {
@@ -542,14 +583,19 @@ function realArea(c: SpeedPoint[], n: number, a: number, b: number): number {
 
 /**
  * The knots as curve points, with points every RAMP_LOG_STEP of log-speed along each sloped
- * segment: PCHIP in log-speed between them then follows the straight line. Over the 32-point
- * cap the longest segments give points back first.
+ * segment: PCHIP in log-speed between them then follows the straight line. A rise into a hit
+ * gets one every RAMP_POINT_FRAMES instead, the spacing of Attilio's hand-made curve (rev 200):
+ * PCHIP rounds the corner where it leaves the level over those first frames, then draws the
+ * line. The snap after the hit is a single PCHIP span. Over the 32-point cap the longest
+ * segments give points back first.
  */
 function dense(k: Knot[], n: number): SpeedPoint[] {
   if (k.length > CURVE_MAX_POINTS) throw new EditError(`troppi agganci su un pezzo: al massimo ${Math.floor(CURVE_MAX_POINTS / 2) - 1}`);
   const want = k.slice(1).map((q, i) => {
     const d = Math.abs(Math.log(q.v / k[i]!.v));
-    return d < 1e-9 ? 0 : Math.max(1, Math.ceil(d / RAMP_LOG_STEP)) - 1;
+    if (d < 1e-9 || q.kind === "snap") return 0;
+    if (q.kind === "rise") return Math.max(1, Math.round((q.f - k[i]!.f) / RAMP_POINT_FRAMES)) - 1;
+    return Math.max(1, Math.ceil(d / RAMP_LOG_STEP)) - 1;
   });
   let extra = want.reduce((a, b) => a + b, 0) - (CURVE_MAX_POINTS - k.length);
   while (extra-- > 0) {
@@ -606,6 +652,8 @@ export type Bump = { kind: "steep" | "brake" | "under"; from: number; to: number
 export const SHORT_RAMP_FRAMES = 6;
 /** Length of the change of speed after a mark into a flat stretch: 0,3 s, inside the action. */
 export const EXIT_RAMP_S = 0.3;
+/** Frames of the return to 1x after the last hit (Attilio, 19/12: "al massimo 3 fotogrammi"). */
+export const RETURN_FRAMES = 3;
 export const JOLT_RATIO = 1.5;
 /** Over this change of speed from one frame to the next, a rise reads as a step. */
 export const STEEP_PER_FRAME = 0.1;
@@ -617,6 +665,8 @@ export const STEEP_PER_FRAME = 0.1;
 const RAMP_CORNER = 0.7;
 /** Log-speed covered by one interval of a straight ramp: dense enough that PCHIP draws a line. */
 const RAMP_LOG_STEP = 0.075;
+/** Frames between two points of a rise into a hit (Attilio's rev 200: 3,2). */
+const RAMP_POINT_FRAMES = 3;
 
 /** Local frame a music mark falls on: on the grid when it is (within 0,01), else exact. */
 function markFrame(t: number, fps: number): number {
@@ -642,11 +692,12 @@ export function retimeReport(plan: EditPlan, item: EditItem, sourceDuration?: nu
       return { src: m.src, frame: markFrame(to.t, fps) - s0, name: m.label, toName: to.label };
     });
     const raw = stretches(item, fps, targets, r, sourceDuration);
-    // A natural last stretch after a computed one plays its flat part at the speed that pays
-    // for the ramp after the mark: the panel shows that speed, not a nominal 1x. A natural
-    // first stretch that accelerates before the mark shows where it really starts in the clip.
+    const rise = riseFlags(raw);
+    // The stretch after the last anchor: the speed its flat part really plays (1x once solved)
+    // and the clip second it really ends on. A first stretch that does not start where the
+    // clip does (a computed head that keeps `in`) shows where it really starts.
     const parts = raw.map((s, i, all) => {
-      if (s.mode === "natural" && i > 0 && all[i - 1]!.mode !== "natural") return { ...s, speed: speedAtFrame(item, s.b - 1, fps) };
+      if (targets.length && i === all.length - 1) return { ...s, s1: item.out, speed: speedAtFrame(item, s.b - 1, fps) };
       if (s.mode === "natural" && i === 0 && Math.abs(item.in - s.s0) > 1e-6) return { ...s, s0: item.in, speed: ((s.s1 - item.in) * fps) / (s.b - s.a) };
       return s;
     });
@@ -667,11 +718,12 @@ export function retimeReport(plan: EditPlan, item: EditItem, sourceDuration?: nu
         const v = speedAtFrame(item, f, fps);
         if (v > lo && v < hi) frames++;
       }
-      const jolt = frames < SHORT_RAMP_FRAMES && Math.max(from, to) / Math.min(from, to) > JOLT_RATIO;
+      // The snap back to 1x right after the last hit is the shape Attilio asked for (19/12): not a jolt.
+      const snapBack = i === parts.length - 1 && rise[i - 1]!;
+      const jolt = !snapBack && frames < SHORT_RAMP_FRAMES && Math.max(from, to) / Math.min(from, to) > JOLT_RATIO;
       ramps.push({ frame: k + s0, frames, from, to, jolt });
     }
     const bumps: Bump[] = [];
-    const rise = riseFlags(raw);
     raw.forEach((s, j) => {
       if (!rise[j]) return;
       const prev = raw[j - 1]!;

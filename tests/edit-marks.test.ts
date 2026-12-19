@@ -1,8 +1,9 @@
 /**
  * Marks and anchors (shared/editMarks.ts): a clip mark follows its source second when the
  * curve changes; an anchor puts a source second exactly on a music frame, alone or with
- * others, with the piece's length kept and a natural stretch really at 1x; the time map
- * stays monotone and smooth; impossible anchors say why.
+ * others; outside the stretches between anchors the clip plays at 1x exactly and the piece
+ * takes the frames that needs (Attilio, 19/12); the time map stays monotone and smooth;
+ * impossible anchors say why.
  */
 import { describe, expect, test } from "bun:test";
 import {
@@ -17,6 +18,8 @@ import {
 const fps = 24;
 const DROP_F = 250;
 const SRC_DUR = 17.042;
+/** Last whole frame of the clip: where a 1x tail stops when the clip runs out. */
+const CLIP_END = 409 / fps;
 const ATTACK = 9.42;
 const dur = () => SRC_DUR;
 
@@ -101,10 +104,21 @@ describe("aggancio", () => {
     return setRetimeEnd(a, "drago", "tail", true, opts);
   };
 
-  test("un aggancio: 9,42 s della clip cade esattamente sul fotogramma del drop, durata invariata", () => {
+  test("un aggancio: 9,42 s della clip cade esattamente sul fotogramma del drop; dopo, 1x fino alla fine della clip", () => {
+    // Computed last stretch: `out` stays, 1x after the drop, the piece takes the frames that needs.
+    const { plan: q, id } = clipMarkAt(plan, ATTACK, "attacco");
+    const pinned = piece(setAnchor(q, "drago", id, "m1", opts));
+    const n = itemFrames(pinned, fps);
+    // `out` stays, or stops less than a frame before it when the return cannot pay the
+    // fraction a whole number of frames leaves: never another speed.
+    expect(pinned.out).toBeLessThanOrEqual(drago.out);
+    expect(pinned.out).toBeGreaterThan(drago.out - 1 / fps);
+    expect(Math.abs(frameAtSource(pinned, ATTACK, fps) - DROP_F)).toBeLessThan(0.01);
+    for (let k = Math.ceil(DROP_F + EXIT_RAMP_S * fps); k < n; k++) expect(Math.abs(speedAtFrame(pinned, k, fps) - 1), `fotogramma ${k}`).toBeLessThan(0.002);
+    expect(Math.abs(n - (DROP_F + (drago.out - ATTACK) * fps))).toBeLessThan(2);
     const p = anchored();
     const it = piece(p);
-    expect(itemFrames(it, fps)).toBe(390);
+    expect(itemFrames(it, fps)).toBe(n);
     expect(Math.abs(frameAtSource(it, ATTACK, fps) - DROP_F)).toBeLessThan(0.05);
     expect(Math.abs(sourceAtFrame(it, DROP_F, fps) - ATTACK)).toBeLessThan(0.05 / fps);
     expect(validatePlan(p, { sourceDuration: dur }).ok).toBe(true);
@@ -118,9 +132,13 @@ describe("aggancio", () => {
     const it = piece(anchored());
     // On the drago the speed change at the drop is small (about 0,9x to 1x): nothing to declare.
     for (const q of retimeReport(anchored(), it).ramps) expect(q.jolt).toBe(false);
-    // The ramp to 1x starts on the drop and is over 8 frames later.
-    for (let k = DROP_F + EXIT_RAMP_S * fps; k < 390; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
-    expect(it.out).toBeCloseTo(ATTACK + (390 - DROP_F) / fps, 5);
+    // The ramp to 1x starts on the drop and is over 8 frames later; then 1x exactly, and the
+    // natural tail keeps the length: `out` is where 1x gets to.
+    const n = itemFrames(it, fps);
+    const from = Math.ceil(DROP_F + EXIT_RAMP_S * fps);
+    for (let k = from; k < n; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.002);
+    expect(it.out).toBeCloseTo(sourceAtFrame(it, from, fps) + (n - from) / fps, 4);
+    expect(it.out).toBeLessThanOrEqual(CLIP_END + 1e-6);
   });
 
   test("due agganci: draghi visibili su «arrivano», attacco sul drop, poi 1x", () => {
@@ -130,11 +148,15 @@ describe("aggancio", () => {
     const d = clipMarkAt(p, 4.1, "draghi visibili");
     p = setAnchor(d.plan, "drago", d.id, (m.ref as { id: string }).id, opts);
     const it = piece(p);
-    expect(itemFrames(it, fps)).toBe(390);
+    // The natural tail keeps the length, unless the clip runs out first: the snap after the new
+    // rise into the drop plays a few frames more than the old exit, so the piece ends earlier.
+    const n = itemFrames(it, fps);
+    expect(n).toBeLessThanOrEqual(itemFrames(piece(anchored()), fps));
+    expect(it.out).toBeLessThanOrEqual(CLIP_END + 1e-6);
     expect(Math.abs(frameAtSource(it, 4.1, fps) - 120)).toBeLessThan(0.05);
     expect(Math.abs(frameAtSource(it, ATTACK, fps) - DROP_F)).toBeLessThan(0.05);
     expect(it.in).toBe(0);
-    for (let k = DROP_F + EXIT_RAMP_S * fps; k < 390; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
+    for (let k = Math.ceil(DROP_F + EXIT_RAMP_S * fps); k < n; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.002);
     // Slow before the dragons, faster from the dragons to the attack.
     expect(4.1 / (120 / fps)).toBeLessThan((ATTACK - 4.1) / (130 / fps));
   });
@@ -183,15 +205,24 @@ describe("aggancio", () => {
     expect(validatePlan(off).ok).toBe(true);
   });
 
-  test("impossibile: ordine invertito, sorgente che non basta, mark fuori dal pezzo", () => {
+  test("impossibile: ordine invertito, mark fuori dal pezzo; la sorgente che non basta accorcia il pezzo, non la velocita'", () => {
     let p = anchored();
     const early = addMusicMark(p, 300 / fps, { label: "dopo il drop" });
     const d = clipMarkAt(early.plan, 4.1, "draghi visibili");
     expect(() => setAnchor(d.plan, "drago", d.id, (early.ref as { id: string }).id, opts)).toThrow("ordine invertito");
-    // 1x after an attack at 16 s would need the clip up to 21.8 s.
+    // 1x after an attack at 16 s: the clip ends a second later, so the piece ends there too.
     const late = clipMarkAt(plan, 16, "fine");
     const a = setAnchor(late.plan, "drago", late.id, "m1", opts);
-    expect(() => setRetimeEnd(a, "drago", "tail", true, opts)).toThrow("finisce a 17,04 s");
+    const short = piece(setRetimeEnd(a, "drago", "tail", true, opts));
+    const ns = itemFrames(short, fps);
+    expect(short.out).toBeCloseTo(CLIP_END, 6);
+    expect(ns).toBeLessThan(DROP_F + 30);
+    for (let k = Math.ceil(DROP_F + EXIT_RAMP_S * fps); k < ns; k++) expect(speedAtFrame(short, k, fps)).toBeGreaterThanOrEqual(1 - 0.002);
+    expect(Math.abs(speedAtFrame(short, ns - 1, fps) - 1)).toBeLessThan(0.01);
+    expect(Math.abs(frameAtSource(short, 16, fps) - DROP_F)).toBeLessThan(0.01);
+    // Not even a second of clip after the mark: too little to go back to 1x, and it says why.
+    const edge = clipMarkAt(plan, 16.95, "ultimo istante");
+    expect(() => setAnchor(edge.plan, "drago", edge.id, "m1", opts)).toThrow("troppo pochi per tornare a 1x");
     const out = addMusicMark(plan, 20, { label: "fuori" });
     const c = clipMarkAt(out.plan, ATTACK, "attacco");
     expect(() => setAnchor(c.plan, "drago", c.id, (out.ref as { id: string }).id, opts)).toThrow("fuori da");
@@ -210,11 +241,13 @@ describe("aggancio", () => {
     });
     if (!r0.ok) throw new Error(r0.errors.join("; "));
     const att = (p: EditPlan) => findItem(p, "attacco")!;
-    const n = itemFrames(att(r0.plan), fps);
     const m = addClipMark(r0.plan, 170 / fps, { itemId: "attacco" });
     const id = (m.ref as { id: string }).id;
     const src = att(m.plan).marks![0]!.src;
     const a = setAnchor(m.plan, "attacco", id, "m1", opts);
+    // Computed last stretch: `out` stays, 1x after the drop, the length is what that takes.
+    expect(att(a).out).toBe(12);
+    const n = itemFrames(att(a), fps);
     const b = setRetimeEnd(a, "attacco", "tail", true, opts);
     const it = att(b);
     const local = DROP_F - 144;
@@ -224,11 +257,9 @@ describe("aggancio", () => {
     const slow = speedAtFrame(it, local, fps);
     expect(slow).toBeLessThan(0.2);
     for (let x = 0; x <= local; x += 0.25) expect(Math.abs(speedAtFrame(it, x, fps) - slow)).toBeLessThan(1e-6);
-    // After the 8-frame ramp the flat part pays for the source the ramp did not play.
+    // After the 8-frame ramp: 1x exactly (the natural tail moves `out`, not the speed).
     const flat = speedAtFrame(it, n - 1, fps);
-    for (let k = local + EXIT_RAMP_S * fps; k < n; k++) expect(Math.abs(speedAtFrame(it, k, fps) - flat)).toBeLessThan(1e-6);
-    expect(flat).toBeGreaterThan(1);
-    expect(flat).toBeLessThan(1.1);
+    for (let k = Math.ceil(local + EXIT_RAMP_S * fps); k < n; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.002);
     // The panel reads the ramp from the drop, and shows the real speed of the last stretch.
     const report = retimeReport(b, it);
     const ramp = report.ramps.find((q) => q.frame === DROP_F)!;
@@ -299,14 +330,19 @@ describe("niente frenata prima del colpo", () => {
     expect(ramp.jolt).toBe(false);
   });
 
-  test("i mark restano esatti al centesimo di fotogramma; durata e sorgente invariate", () => {
-    for (const [c1, f1] of [["m4", 119], ["m2", 158]] as const) {
+  test("i mark restano esatti al centesimo di fotogramma; la clip finisce prima: il pezzo si accorcia, l'1x resta", () => {
+    for (const [c1, f1, frames] of [["m4", 119, 353], ["m2", 158, 348]] as const) {
       const it = piece(solve(c1, "m3"));
       exact(it, DRAGHI, f1);
       exact(it, ATTACCO, 177);
-      expect(itemFrames(it, fps)).toBe(354);
+      // 177 frames of 1x after the hit were the whole clip; the snap after the hit plays a few
+      // more (more after the steeper rise from 158), so the clip ends earlier and the piece with it.
+      const n = itemFrames(it, fps);
+      expect(n).toBe(frames);
       expect(it.in).toBeCloseTo(DRAGHI - f1 / fps, 6);
-      expect(it.out).toBeCloseTo(ATTACCO + (354 - 177) / fps, 6);
+      expect(it.out).toBeLessThanOrEqual(SRC_END);
+      expect(it.out).toBeGreaterThan(SRC_END - 1 / fps);
+      for (let k = 180; k < n; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1), `fotogramma ${k}`).toBeLessThan(0.002);
     }
   });
 
@@ -344,10 +380,11 @@ describe("niente frenata prima del colpo", () => {
 
 /**
  * A faster stretch into a hit is ONE straight ramp (Attilio, 19/12, drago rev 191 made by
- * hand): constant acceleration that starts already in the stretch before, as late as it can,
- * and peaks exactly on the hit; then back to the stretch after in 0,3 s. Never a hold-then-
- * step. The drago as it is in rev 191: 330 frames, «draghi» (141/24 s) on «barra draghi»
- * (5,066634 s, between frames 121 and 122) and «attacco» (232/24 s) on the drop (frame 160).
+ * hand): constant acceleration that peaks exactly on the hit, never a hold-then-step. After a
+ * natural head it starts ON the opening mark (the rule of the evening of 19/12: the speed
+ * changes only between the two anchors); after a computed head it starts in it, as late as it
+ * can. The drago as it is in rev 191: «draghi» (141/24 s) on «barra draghi» (5,066634 s,
+ * between frames 121 and 122) and «attacco» (232/24 s) on the drop (frame 160).
  */
 describe("rampa dritta fino al colpo", () => {
   const SRC_END = 17.041667;
@@ -382,36 +419,19 @@ describe("rampa dritta fino al colpo", () => {
     return worst;
   };
 
-  test("gli agganci della 191 ridanno la curva della 191: draghi e colpo al loro posto, velocita' entro il 3%", () => {
-    const it = solved();
-    const saved = piece(rev191);
-    expect(itemFrames(it, fps)).toBe(330);
-    for (const src of [DRAGHI, ATTACCO]) expect(Math.abs(frameAtSource(it, src, fps) - frameAtSource(saved, src, fps))).toBeLessThan(0.2);
-    expect(Math.abs(frameAtSource(it, DRAGHI, fps) - 5.066634 * fps)).toBeLessThan(0.01);
+  test("la 191 con la regola del 19/12: 1x esatto fino a «barra draghi» (si sposta l'inizio della clip), poi una retta fino al drop", () => {
+    const p = resolveItem(rev191, "drago", o);
+    const it = piece(p);
+    const m4 = 5.066634 * fps;
+    expect(it.in).toBeCloseTo(DRAGHI - 5.066634, 5);
+    expect(Math.abs(frameAtSource(it, DRAGHI, fps) - m4)).toBeLessThan(0.01);
     expect(Math.abs(frameAtSource(it, ATTACCO, fps) - 160)).toBeLessThan(0.01);
-    for (const f of [80, 100, 121, 140, 159, 165, 170]) {
-      const v = speedAtFrame(it, f, fps);
-      const ref = speedAtFrame(saved, f, fps);
-      expect(Math.abs(v / ref - 1), `fotogramma ${f}: ${v.toFixed(3)}× contro ${ref.toFixed(3)}× della 191`).toBeLessThan(0.03);
-    }
-    // The clip still starts where it did: the 1x head accelerates instead of being cut.
-    expect(it.in).toBe(0);
-    expect(it.speedCurve!.length).toBeLessThanOrEqual(32);
-    expect(validatePlan(resolveItem(rev191, "drago", o), o).ok).toBe(true);
-  });
-
-  test("una retta: 1x, poi accelerazione costante fino al drop, mai sotto 1x, nessun salto; 0,3 s dopo e' di nuovo 1x", () => {
-    const it = solved();
-    // Where the ramp leaves 1x, and the straight line from there to the drop.
-    let r0 = 0;
-    while (speedAtFrame(it, r0 + 1, fps) < 1 + 1e-6) r0++;
-    expect(r0).toBeGreaterThan(70);
-    expect(r0).toBeLessThan(121); // it starts BEFORE the dragons' mark
+    for (let f = 0; f <= 121; f++) expect(Math.abs(speedAtFrame(it, f, fps) - 1), `fotogramma ${f}`).toBeLessThan(0.002);
     const peak = speedAtFrame(it, 160, fps);
-    expect(peak).toBeGreaterThan(2.6);
-    for (let f = r0 + 3; f <= 157; f++) {
-      const line = 1 + ((peak - 1) * (f - r0)) / (160 - r0);
-      expect(Math.abs(speedAtFrame(it, f, fps) / line - 1), `fotogramma ${f}`).toBeLessThan(0.03);
+    expect(peak).toBeGreaterThan(3.5);
+    for (let f = Math.ceil(m4) + 3; f <= 157; f++) {
+      const line = 1 + ((peak - 1) * (f - m4)) / (160 - m4);
+      expect(Math.abs(speedAtFrame(it, f, fps) / line - 1), `fotogramma ${f}`).toBeLessThan(0.02);
     }
     let prev = speedAtFrame(it, 0, fps);
     for (let x = 0.25; x <= 160; x += 0.25) {
@@ -421,9 +441,15 @@ describe("rampa dritta fino al colpo", () => {
       prev = v;
     }
     expect(maxStep(it, 0, 160)).toBeLessThan(0.1);
-    expect(speedAtFrame(it, 161, fps)).toBeLessThan(peak);
-    for (let f = Math.ceil(160 + EXIT_RAMP_S * fps); f < 330; f++) expect(Math.abs(speedAtFrame(it, f, fps) - 1)).toBeLessThan(0.01);
-    expect(retimeReport(resolveItem(rev191, "drago", o), it, SRC_END).bumps).toEqual([]);
+    // Back to 1x within 3 frames of the hit, then 1x exactly up to the end of the clip.
+    const n = itemFrames(it, fps);
+    expect(it.out).toBe(SRC_END);
+    for (let f = 163; f < n; f++) expect(Math.abs(speedAtFrame(it, f, fps) - 1), `fotogramma ${f}`).toBeLessThan(0.002);
+    expect(it.speedCurve!.length).toBeLessThanOrEqual(32);
+    expect(validatePlan(p, o).ok).toBe(true);
+    const report = retimeReport(p, it, SRC_END);
+    expect(report.bumps).toEqual([]);
+    expect(report.ramps.map((q) => q.jolt)).toEqual([false, false]);
   });
 
   test("primo tratto calcolato: la rampa parte prima del mark quanto basta per non superare 0,1x a fotogramma", () => {
@@ -461,5 +487,116 @@ describe("rampa dritta fino al colpo", () => {
     expect(bumps.map((b) => b.kind)).toEqual(["steep"]);
     expect(bumps[0]!.to).toBe(160);
     expect(bumps[0]!.value).toBeGreaterThan(0.1);
+  });
+});
+
+/**
+ * Attilio's rule (19/12, final): «non deve cambiare velocità, solo fra draghi e attacco al
+ * massimo possiamo cambiarla, così esce naturale senza storpiare l'originale». Outside the
+ * stretch between the two anchors the clip plays at 1x exactly; inside it, one straight rise
+ * from 1x to the peak on the hit; after the hit back to 1x in at most 3 frames, then 1x to
+ * the end; when 1x does not fit the piece, the piece takes the frames it needs. The drago as
+ * saved in revision 200, with the curve Attilio made by hand: 1x to 141, rise to 3,74x on the
+ * drop (179,4), 1x again by 182,4, 353 frames, the clip to its last frame.
+ */
+describe("1x fuori dal tratto dei draghi (rev 200)", () => {
+  const CLIP = 17.041995;
+  const OUT = 409 / fps;
+  const DRAGHI = 5.875;
+  const ATTACCO = 9.666666666666666;
+  const BEAT = 60 / 150;
+  /** The curve of rev 200, as saved. */
+  const REV200 = [[0, 1], [0.399433, 1], [0.408499, 1.2283], [0.417564, 1.4565], [0.426629, 1.6848], [0.435694, 1.9131],
+    [0.444759, 2.1413], [0.453824, 2.3696], [0.46289, 2.5979], [0.471955, 2.8261], [0.48102, 3.0544], [0.490085, 3.2827],
+    [0.49915, 3.511], [0.508215, 3.7392], [0.516714, 1], [1, 1]].map(([t, speed]) => ({ t: t!, speed: speed! }));
+  const markers = [
+      {id: "m1", t: 1.075249499187522, label: "(vecchio) slowmo", kind: "note"},
+      {id: "m5", t: 3.9752821658541886, label: "mark 4", kind: "note"},
+      {id: "m6", t: 4.516948832520855, label: "mark 5", kind: "note"},
+      {id: "m4", t: 5.875249499187522, label: "barra draghi", kind: "note"},
+      {id: "m2", t: 6.683615499187522, label: "«all I do is» (165,63 s)", kind: "note"},
+      {id: "m3", t: 7.475249499187522, label: "drop (166,423 s) = attacco", kind: "drop"},
+  ];
+  const make = (shift: { id: string; dt: number } | null = null) => {
+    const r = validatePlan({
+      version: 1, revision: 200, fps, width: 1080, height: 1920, beats: { bpm: 150, firstBeat: 1.075249499187522 },
+      markers: markers.map((m) => (shift && m.id === shift.id ? { ...m, t: m.t + shift.dt } : m)),
+      tracks: [{ id: "v1", kind: "video", items: [{
+        id: "drago", source: 7, in: 0, out: OUT, start: 0, speed: 1.158689, speedCurve: REV200, effects: { pushIn: { from: 1, to: 1.06 } },
+        marks: [{ id: "c1", src: DRAGHI, label: "draghi" }, { id: "c2", src: ATTACCO, label: "attacco" }],
+        retime: { anchors: [{ mark: "c2", to: "m3" }, { mark: "c1", to: "m4" }], head: "natural" },
+      }] }, { id: "a1", kind: "audio", items: [] }],
+    });
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    return r.plan;
+  };
+  const o = { sourceDuration: () => CLIP };
+  const rev200 = make();
+  const saved = piece(rev200);
+  /** Local frame of a music mark of the plan (on the grid when it is within 0,01). */
+  const at = (p: EditPlan, id: string) => { const f = p.markers.find((m) => m.id === id)!.t * fps; return Math.abs(f - Math.round(f)) < 0.01 ? Math.round(f) : f; };
+  /** Largest |speed - 1| over the frames of the piece outside [a, b]. */
+  const off1x = (it: EditItem, a: number, b: number) => {
+    let worst = 0;
+    for (let f = 0; f < itemFrames(it, fps); f++) if (f < a || f > b) worst = Math.max(worst, Math.abs(speedAtFrame(it, f, fps) - 1));
+    return worst;
+  };
+
+  test("gli agganci della 200 ridanno la curva fatta a mano: entro l'1% a ogni fotogramma, 1x esatto fuori da 141-183", () => {
+    const p = resolveItem(rev200, "drago", o);
+    const it = piece(p);
+    expect(itemFrames(it, fps)).toBe(353);
+    expect(it.in).toBe(0);
+    expect(it.out).toBeCloseTo(OUT, 6);
+    expect(Math.abs(frameAtSource(it, DRAGHI, fps) - 141)).toBeLessThan(0.01);
+    expect(Math.abs(frameAtSource(it, ATTACCO, fps) - at(rev200, "m3"))).toBeLessThan(0.01);
+    for (let f = 0; f < 353; f++) {
+      const v = speedAtFrame(it, f, fps);
+      const ref = speedAtFrame(saved, f, fps);
+      expect(Math.abs(v / ref - 1), `fotogramma ${f}: ${v.toFixed(4)}× contro ${ref.toFixed(4)}× della 200`).toBeLessThan(0.01);
+    }
+    expect(off1x(it, 141, 183)).toBeLessThan(0.002);
+    expect(it.speedCurve!.length).toBeLessThanOrEqual(32);
+    expect(validatePlan(p, o).ok).toBe(true);
+  });
+
+  test("dentro il tratto sale e basta fino al colpo; dopo il colpo e' di nuovo 1x entro 3 fotogrammi", () => {
+    const it = piece(resolveItem(rev200, "drago", o));
+    const hit = at(rev200, "m3");
+    let prev = speedAtFrame(it, 141, fps);
+    for (let x = 141.25; x <= hit; x += 0.25) { const v = speedAtFrame(it, x, fps); expect(v, `${x}`).toBeGreaterThanOrEqual(prev - 1e-9); prev = v; }
+    expect(speedAtFrame(it, hit, fps)).toBeGreaterThan(3.7);
+    for (let x = hit + 3; x < hit + 20; x += 0.25) expect(Math.abs(speedAtFrame(it, x, fps) - 1), `${x}`).toBeLessThan(0.002);
+    // The panel: the snap after the hit is the shape asked for, not a jolt; the tail reads 1x.
+    const report = retimeReport(resolveItem(rev200, "drago", o), it, CLIP);
+    expect(report.bumps).toEqual([]);
+    expect(report.ramps.every((q) => !q.jolt)).toBe(true);
+    expect(report.stretches.map((s) => +s.speed.toFixed(3))).toEqual([1, report.stretches[1]!.speed > 2 ? +report.stretches[1]!.speed.toFixed(3) : -1, 1]);
+  });
+
+  test("m4 o m3 spostati di un battito: cambiano il picco o la durata, mai l'1x fuori dal tratto", () => {
+    const peaks = new Set<number>();
+    const lengths = new Set<number>();
+    for (const shift of [{ id: "m4", dt: -BEAT }, { id: "m3", dt: -BEAT }, { id: "m3", dt: BEAT }]) {
+      const p = resolveItem(make(shift), "drago", o);
+      const it = piece(p);
+      const a = at(p, "m4");
+      const b = at(p, "m3");
+      expect(Math.abs(frameAtSource(it, DRAGHI, fps) - a), `${shift.id} ${shift.dt}`).toBeLessThan(0.01);
+      expect(Math.abs(frameAtSource(it, ATTACCO, fps) - b), `${shift.id} ${shift.dt}`).toBeLessThan(0.01);
+      expect(off1x(it, Math.floor(a), b + 3), `${shift.id} ${shift.dt}`).toBeLessThan(0.002);
+      // The head at 1x moves `in`; the tail at 1x keeps the clip to its last frame.
+      expect(it.in).toBeCloseTo(DRAGHI - a / fps, 5);
+      expect(it.out).toBeCloseTo(OUT, 6);
+      peaks.add(+speedAtFrame(it, b, fps).toFixed(2));
+      lengths.add(itemFrames(it, fps));
+    }
+    // Earlier dragons: a longer, gentler rise. Drop a beat earlier or later: the length follows it.
+    expect(peaks.size).toBeGreaterThan(1);
+    expect([...lengths].sort()).toEqual([342, 355, 364]);
+  });
+
+  test("draghi un battito piu' tardi: a 1x servirebbe la clip prima del suo inizio, e lo dice invece di rallentare", () => {
+    expect(() => resolveItem(make({ id: "m4", dt: BEAT }), "drago", o)).toThrow("prima del suo inizio");
   });
 });
