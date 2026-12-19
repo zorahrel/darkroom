@@ -9,7 +9,7 @@
  *     drop: the saved curve puts that source second on frame 250 (frameAtSource, under
  *     0.01 frames off) and the piece keeps its length in frames; «1× naturale» on the last
  *     stretch: the speed holds right up to the drop (never a brake before the hit), the ramp
- *     starts on the drop and is over 8 frames later, then the clip plays flat (within 6% of
+ *     starts on the drop and is over 0,3 s later, then the clip plays flat (within 6% of
  *     1x: the flat part pays for the source the ramp did not play), still the same length;
  *  c. ⌘Z gives the computed last stretch back, a second ⌘Z takes the anchor away: no
  *     retime in the saved plan, the second is off the drop;
@@ -189,8 +189,9 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     expect(Math.abs(offDrop(natural, mark.src)), "con l'ultimo tratto a 1x il mark resta sul drop").toBeLessThan(0.01);
     expect(itemFrames(natural, FPS), "durata del pezzo invariata anche a 1x").toBe(N0);
     await expect(panel.getByTestId("stretch").last()).toHaveAttribute("data-mode", "natural");
-    // The ramp after the drop is 8 frames long: not declared as a jolt.
+    // The ramp after the drop lasts 0,3 s (7 frames): not declared as a jolt, no amber row.
     await expect(panel.getByTestId("short-ramp")).toHaveCount(0);
+    await expect(panel.getByTestId("steep-ramp")).toHaveCount(0);
 
     // c. ⌘Z: the computed last stretch comes back, the anchor stays.
     await page.keyboard.press("ControlOrMeta+z");

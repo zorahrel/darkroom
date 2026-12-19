@@ -52,7 +52,7 @@ export default function AnchorPanel({ plan, item, sourceDuration, apply, onError
           const a = r?.anchors.find((x) => x.mark === m.id);
           const now = s0 + frameAtSource(item, m.src, fps);
           const to = a ? plan.markers.find((x) => x.id === a.to) : undefined;
-          const off = to ? now - Math.round(to.t * fps) : 0;
+          const off = to ? now - to.t * fps : 0;
           return (
             <div key={m.id} className="flex items-center gap-1.5" data-testid="anchor-row" data-mark={m.id}>
               <button type="button" className="flex items-center gap-1 min-w-0 text-left hover:text-neutral-50 text-neutral-200"
@@ -93,6 +93,15 @@ export default function AnchorPanel({ plan, item, sourceDuration, apply, onError
               al fotogramma {q.frame} la velocità passa da {q.from.toFixed(2).replace(".", ",")}× a {q.to.toFixed(2).replace(".", ",")}× in {q.frames} fotogrammi: lo scatto si vede. Per ammorbidirlo lascia calcolare il tratto a 1x o allontana i mark
             </div>
           ))}
+          {report.bumps.map((b) => (
+            <div key={`${b.kind}-${b.to}`} className="text-amber-300 leading-relaxed" data-testid="steep-ramp" data-kind={b.kind} data-frame={b.to}>
+              {b.kind === "steep"
+                ? `verso il fotogramma ${b.to} la velocità sale di ${x2(b.value)}× da un fotogramma all'altro: lo scatto si vede. Per una rampa dritta e dolce allontana i due mark nella musica o lascia calcolare il tratto prima`
+                : b.kind === "brake"
+                  ? `prima del fotogramma ${b.to} la velocità cala di ${x2(b.value)}×: è una frenata prima del colpo. Sposta i mark nella musica o sgancia quello in mezzo`
+                  : `fra i fotogrammi ${b.from} e ${b.to} il tratto scende a ${x2(b.value)}× per pagare la rampa: allontana i due mark nella musica o metti a 1× naturale il primo tratto`}
+            </div>
+          ))}
           {report.stretches.length > 0 && Object.values(listOff(item, plan)).some((x) => Math.abs(x) >= 0.5) && (
             <button type="button" className="text-rose-300 hover:underline" data-testid="reanchor"
                     onClick={() => run(`riagganciato ${name}`, () => resolveItem(plan, item.id, opts))}>
@@ -105,13 +114,15 @@ export default function AnchorPanel({ plan, item, sourceDuration, apply, onError
   );
 }
 
+const x2 = (v: number) => v.toFixed(2).replace(".", ",");
+
 function listOff(item: EditItem, plan: EditPlan): Record<string, number> {
   const fps = plan.fps;
   const out: Record<string, number> = {};
   for (const a of item.retime?.anchors ?? []) {
     const m = item.marks?.find((x) => x.id === a.mark);
     const to = plan.markers.find((x) => x.id === a.to);
-    if (m && to) out[a.mark] = itemStartFrame(item, fps) + frameAtSource(item, m.src, fps) - Math.round(to.t * fps);
+    if (m && to) out[a.mark] = itemStartFrame(item, fps) + frameAtSource(item, m.src, fps) - to.t * fps;
   }
   return out;
 }
@@ -123,7 +134,7 @@ function StretchRow({ s, i, last, fps, s0, onNatural }: {
   const what = i === 0 ? "dall'inizio" : i === last ? "fino alla fine" : "fra i due agganci";
   return (
     <div className="flex items-center gap-1.5 tabular-nums" data-testid="stretch" data-mode={s.mode} data-speed={s.speed.toFixed(4)}>
-      <span className="w-[86px] shrink-0 text-neutral-400">f {s0 + s.a}–{s0 + s.b}</span>
+      <span className="w-[86px] shrink-0 text-neutral-400">f {s0 + Math.round(s.a)}–{s0 + Math.round(s.b)}</span>
       <span className="text-neutral-200 w-12">{fmt(s.speed)}×</span>
       {end ? (
         <div className="ml-auto flex rounded-sm border border-neutral-700 overflow-hidden" role="radiogroup" aria-label={`velocità ${what}`}>

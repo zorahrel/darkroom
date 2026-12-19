@@ -341,3 +341,125 @@ describe("niente frenata prima del colpo", () => {
     expect(ramp.jolt).toBe(true);
   });
 });
+
+/**
+ * A faster stretch into a hit is ONE straight ramp (Attilio, 19/12, drago rev 191 made by
+ * hand): constant acceleration that starts already in the stretch before, as late as it can,
+ * and peaks exactly on the hit; then back to the stretch after in 0,3 s. Never a hold-then-
+ * step. The drago as it is in rev 191: 330 frames, «draghi» (141/24 s) on «barra draghi»
+ * (5,066634 s, between frames 121 and 122) and «attacco» (232/24 s) on the drop (frame 160).
+ */
+describe("rampa dritta fino al colpo", () => {
+  const SRC_END = 17.041667;
+  const DRAGHI = 141 / fps;
+  const ATTACCO = 232 / fps;
+  /** The curve Attilio approved (rev 191), as saved. */
+  const REV191 = [[0, 1], [0.242909, 1], [0.263071, 1.15032], [0.283232, 1.30063], [0.303393, 1.45095], [0.323555, 1.60126],
+    [0.343716, 1.75158], [0.363878, 1.90189], [0.384039, 2.05221], [0.4042, 2.20252], [0.424362, 2.35284], [0.444523, 2.50315],
+    [0.464685, 2.65347], [0.484846, 2.80378], [0.492119, 2.20252], [0.499392, 1.60126], [0.506664, 1], [1, 1]].map(([t, speed]) => ({ t: t!, speed: speed! }));
+  const make = (markers: { id: string; t: number; label: string; kind: string }[], retime: object, extra: Partial<EditItem> = {}) => {
+    const r = validatePlan({
+      version: 1, revision: 191, fps, width: 1080, height: 1920, markers,
+      tracks: [{ id: "v1", kind: "video", items: [{
+        id: "drago", source: 7, in: 0, out: SRC_END, start: 0, speed: 1.23777, speedCurve: REV191,
+        marks: [{ id: "c1", src: DRAGHI, label: "draghi" }, { id: "c2", src: ATTACCO, label: "attacco" }],
+        retime, ...extra,
+      }] }, { id: "a1", kind: "audio", items: [] }],
+    });
+    if (!r.ok) throw new Error(r.errors.join("; "));
+    return r.plan;
+  };
+  const rev191 = make(
+    [{ id: "m3", t: 6.666634, label: "drop", kind: "drop" }, { id: "m4", t: 5.066634, label: "barra draghi", kind: "note" }],
+    { anchors: [{ mark: "c2", to: "m3" }, { mark: "c1", to: "m4" }], head: "natural" },
+  );
+  const o = { sourceDuration: () => SRC_END };
+  const solved = () => piece(resolveItem(rev191, "drago", o));
+  /** Largest change of speed from one frame to the next over frames a..b. */
+  const maxStep = (it: EditItem, a: number, b: number) => {
+    let worst = 0;
+    for (let f = a; f < b; f++) worst = Math.max(worst, Math.abs(speedAtFrame(it, f + 1, fps) - speedAtFrame(it, f, fps)));
+    return worst;
+  };
+
+  test("gli agganci della 191 ridanno la curva della 191: draghi e colpo al loro posto, velocita' entro il 3%", () => {
+    const it = solved();
+    const saved = piece(rev191);
+    expect(itemFrames(it, fps)).toBe(330);
+    for (const src of [DRAGHI, ATTACCO]) expect(Math.abs(frameAtSource(it, src, fps) - frameAtSource(saved, src, fps))).toBeLessThan(0.2);
+    expect(Math.abs(frameAtSource(it, DRAGHI, fps) - 5.066634 * fps)).toBeLessThan(0.01);
+    expect(Math.abs(frameAtSource(it, ATTACCO, fps) - 160)).toBeLessThan(0.01);
+    for (const f of [80, 100, 121, 140, 159, 165, 170]) {
+      const v = speedAtFrame(it, f, fps);
+      const ref = speedAtFrame(saved, f, fps);
+      expect(Math.abs(v / ref - 1), `fotogramma ${f}: ${v.toFixed(3)}× contro ${ref.toFixed(3)}× della 191`).toBeLessThan(0.03);
+    }
+    // The clip still starts where it did: the 1x head accelerates instead of being cut.
+    expect(it.in).toBe(0);
+    expect(it.speedCurve!.length).toBeLessThanOrEqual(32);
+    expect(validatePlan(resolveItem(rev191, "drago", o), o).ok).toBe(true);
+  });
+
+  test("una retta: 1x, poi accelerazione costante fino al drop, mai sotto 1x, nessun salto; 0,3 s dopo e' di nuovo 1x", () => {
+    const it = solved();
+    // Where the ramp leaves 1x, and the straight line from there to the drop.
+    let r0 = 0;
+    while (speedAtFrame(it, r0 + 1, fps) < 1 + 1e-6) r0++;
+    expect(r0).toBeGreaterThan(70);
+    expect(r0).toBeLessThan(121); // it starts BEFORE the dragons' mark
+    const peak = speedAtFrame(it, 160, fps);
+    expect(peak).toBeGreaterThan(2.6);
+    for (let f = r0 + 3; f <= 157; f++) {
+      const line = 1 + ((peak - 1) * (f - r0)) / (160 - r0);
+      expect(Math.abs(speedAtFrame(it, f, fps) / line - 1), `fotogramma ${f}`).toBeLessThan(0.03);
+    }
+    let prev = speedAtFrame(it, 0, fps);
+    for (let x = 0.25; x <= 160; x += 0.25) {
+      const v = speedAtFrame(it, x, fps);
+      expect(v).toBeGreaterThanOrEqual(prev - 1e-9);
+      expect(v).toBeGreaterThanOrEqual(1 - 1e-9);
+      prev = v;
+    }
+    expect(maxStep(it, 0, 160)).toBeLessThan(0.1);
+    expect(speedAtFrame(it, 161, fps)).toBeLessThan(peak);
+    for (let f = Math.ceil(160 + EXIT_RAMP_S * fps); f < 330; f++) expect(Math.abs(speedAtFrame(it, f, fps) - 1)).toBeLessThan(0.01);
+    expect(retimeReport(resolveItem(rev191, "drago", o), it, SRC_END).bumps).toEqual([]);
+  });
+
+  test("primo tratto calcolato: la rampa parte prima del mark quanto basta per non superare 0,1x a fotogramma", () => {
+    // «draghi» on frame 130, the hit on 160: 91 source frames in 30 (3x), the head keeps in = 0.
+    // A ramp from the mark would climb 0,13x a frame: it starts earlier, the head stays over 1x.
+    const p = resolveItem(make(
+      [{ id: "m3", t: 160 / fps, label: "drop", kind: "drop" }, { id: "m5", t: 130 / fps, label: "tardi", kind: "note" }],
+      { anchors: [{ mark: "c2", to: "m3" }, { mark: "c1", to: "m5" }] },
+    ), "drago", o);
+    const it = piece(p);
+    expect(it.in).toBe(0);
+    expect(Math.abs(frameAtSource(it, DRAGHI, fps) - 130)).toBeLessThan(0.01);
+    expect(Math.abs(frameAtSource(it, ATTACCO, fps) - 160)).toBeLessThan(0.01);
+    expect(maxStep(it, 0, 160)).toBeLessThan(0.1);
+    // Already climbing before the dragons' mark, never under 1x, and only climbing up to the hit.
+    const level = speedAtFrame(it, 0, fps);
+    expect(level).toBeGreaterThanOrEqual(1);
+    expect(speedAtFrame(it, 130, fps)).toBeGreaterThan(level + 0.2);
+    let prev = level;
+    for (let x = 0.25; x <= 160; x += 0.25) { const v = speedAtFrame(it, x, fps); expect(v).toBeGreaterThanOrEqual(prev - 1e-9); prev = v; }
+    expect(retimeReport(p, it, SRC_END).bumps).toEqual([]);
+  });
+
+  test("impossibile senza scatto (1x fino al mark, la clip non ha un prima): la curva resta una retta e il pannello lo dice", () => {
+    // The head at 1x from the very start of the clip up to frame 141: the 91 frames to the hit
+    // must fit in 19 frames, and no earlier start is possible without leaving 1x or the clip.
+    const p = resolveItem(make(
+      [{ id: "m3", t: 160 / fps, label: "drop", kind: "drop" }, { id: "m2", t: 141 / fps, label: "all I do is", kind: "note" }],
+      { anchors: [{ mark: "c2", to: "m3" }, { mark: "c1", to: "m2" }], head: "natural" },
+    ), "drago", o);
+    const it = piece(p);
+    for (let f = 0; f < 141; f++) expect(Math.abs(speedAtFrame(it, f, fps) - 1)).toBeLessThan(1e-6);
+    expect(Math.abs(frameAtSource(it, ATTACCO, fps) - 160)).toBeLessThan(0.01);
+    const bumps = retimeReport(p, it, SRC_END).bumps;
+    expect(bumps.map((b) => b.kind)).toEqual(["steep"]);
+    expect(bumps[0]!.to).toBe(160);
+    expect(bumps[0]!.value).toBeGreaterThan(0.1);
+  });
+});
