@@ -336,8 +336,17 @@ export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], 
  * between two stretches is a smooth ramp (the curve is PCHIP in log-speed, never a jump),
  * half a second at most on each side of the anchor (shorter next to a stretch near the speed
  * limit), and the stretches' areas are corrected
- * until the anchors are exact (the ramps move area across them). A natural stretch is flat
- * at exactly 1x: its ramp lives entirely in the stretch next to it.
+ * until the anchors are exact (the ramps move area across them).
+ *
+ * Never brake before a hit: a computed stretch holds its speed right up to its closing mark
+ * whenever the speed after it is lower or the next stretch is natural, so the change of speed
+ * starts ON the mark and lives after it. Into a natural last stretch that is a short ramp
+ * (EXIT_RAMP_S) to its flat speed; the ramp plays more (or less) source than 1x would, and
+ * the piece's source window is kept, so the flat part after the ramp takes the difference
+ * (0,96x after a 4x stretch on the drago) and the panel shows that speed. A natural first
+ * stretch stays at exactly 1x: the ramp out of it lives in the computed stretch, after the
+ * mark. Like After Effects' hold-then-ease keyframes, and with PCHIP between the points
+ * (Fritsch-Carlson, monotone between knots) nothing overshoots.
  */
 export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[], mode: { head?: "natural"; tail?: "natural" }, sourceDuration?: number): Solved {
   const n = itemFrames(item, fps);
@@ -366,13 +375,21 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
     const raw: { f: number; v: number; owner: number }[] = [];
     parts.forEach((s, j) => {
       const L = s.b - s.a;
+      const prev = parts[j - 1];
+      const next = parts[j + 1];
       if (s.mode === "natural") {
-        raw.push({ f: s.a, v: 1, owner: -1 }, { f: s.b, v: 1, owner: -1 });
+        if (prev && prev.mode !== "natural") {
+          // Last stretch after a computed one: the ramp back to 1x starts on the mark, here.
+          raw.push({ f: s.a + Math.max(1, Math.min(L / 2, fps * EXIT_RAMP_S)), v: 1, owner: j }, { f: s.b, v: 1, owner: j });
+        } else raw.push({ f: s.a, v: 1, owner: -1 }, { f: s.b, v: 1, owner: -1 });
         return;
       }
-      const inset = Math.max(1, Math.min(L / 4, (fps / 2) * scale));
+      // Hold the speed up to the mark when what follows is slower or natural: no brake before it.
+      // Then only one ramp lives inside the stretch, and it may take half of it instead of a quarter.
+      const hold = !!next && (next.mode === "natural" || next.speed < s.speed);
+      const inset = Math.max(1, Math.min(hold ? L / 2 : L / 4, (fps / 2) * scale));
       raw.push({ f: s.a === 0 ? 0 : s.a + inset, v: s.speed, owner: j });
-      raw.push({ f: s.b === n ? n : s.b - inset, v: s.speed, owner: j });
+      raw.push({ f: s.b === n ? n : hold ? s.b : s.b - inset, v: s.speed, owner: j });
     });
     raw.sort((a, b) => a.f - b.f || a.owner - b.owner);
     const pts: typeof raw = [];
@@ -386,7 +403,7 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
     }
     if (pts.length > CURVE_MAX_POINTS) throw new EditError(`troppi agganci su un pezzo: al massimo ${Math.floor(CURVE_MAX_POINTS / 2) - 1}`);
     const curve = (round: boolean): SpeedPoint[] =>
-      pts.map((p) => ({ t: round6(p.f / n), speed: round ? Math.round(p.v * 1e4) / 1e4 : p.v }));
+      pts.map((p) => ({ t: round6(p.f / n), speed: round ? round6(p.v) : p.v }));
     /** Source seconds the curve plays over frames a..b, in absolute speeds. */
     const area = (c: SpeedPoint[], a: number, b: number) => ((curveProgress(c, b / n) - curveProgress(c, a / n)) * curveMean(c) * n) / fps;
     let worstOwner = -1;
@@ -394,7 +411,7 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
       const c = curve(false);
       let worst = 0;
       const k = parts.map((s, j) => {
-        if (s.mode === "natural") return 1;
+        if (!pts.some((p) => p.owner === j)) return 1;
         const x = (s.s1 - s.s0) / area(c, s.a, s.b);
         if (Math.abs(Math.log(x)) > worst) { worst = Math.abs(Math.log(x)); worstOwner = j; }
         return x;
@@ -409,7 +426,7 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
     if (itemFrames(check, fps) !== n) return { stuck: worstOwner };
     for (const t of targets) {
       const off = frameAtSource(check, t.src, fps) - t.frame;
-      if (Math.abs(off) > 0.1) {
+      if (Math.abs(off) > 0.01) {
         if (worstOwner >= 0) return { stuck: worstOwner };
         throw new EditError(`non riesco a far cadere «${t.name}» su «${t.toName}» (resta a ${fmt(off, 1)} fotogrammi): i tratti fra gli agganci sono troppo corti per cambiare velocita', allontana i mark`);
       }
@@ -426,6 +443,8 @@ export type Ramp = { frame: number; frames: number; from: number; to: number; jo
 
 /** Under this many frames a big change of speed (over JOLT_RATIO) reads as a jolt: the panel says so. */
 export const SHORT_RAMP_FRAMES = 6;
+/** Length of the ramp from a computed stretch into a natural last one, after the mark: 8 frames at 24 fps. */
+export const EXIT_RAMP_S = 1 / 3;
 export const JOLT_RATIO = 1.5;
 
 /**
@@ -444,11 +463,17 @@ export function retimeReport(plan: EditPlan, item: EditItem, sourceDuration?: nu
       const to = musicMark(plan, a.to);
       return { src: m.src, frame: toFrame(to.t, fps) - s0, name: m.label, toName: to.label };
     });
-    const parts = stretches(item, fps, targets, r, sourceDuration);
+    // A natural last stretch after a computed one plays its flat part at the speed that pays
+    // for the ramp after the mark: the panel shows that speed, not a nominal 1x.
+    const parts = stretches(item, fps, targets, r, sourceDuration).map((s, i, all) =>
+      s.mode === "natural" && i > 0 && all[i - 1]!.mode !== "natural" ? { ...s, speed: speedAtFrame(item, s.b - 1, fps) } : s);
     const ramps: Ramp[] = [];
     for (let i = 1; i < parts.length; i++) {
       const k = parts[i]!.a;
-      const f0 = Math.max(parts[i - 1]!.a, k - 13);
+      // A speed held right up to the mark means the ramp starts on it: measure from the mark,
+      // or the end of the stretch's own entry ramp would count as part of this change.
+      const held = Math.abs(Math.log(speedAtFrame(item, k, fps) / speedAtFrame(item, k - 1, fps))) < 0.01;
+      const f0 = held ? k : Math.max(parts[i - 1]!.a, k - 13);
       const f1 = Math.min(parts[i]!.b - 1, k + 13);
       const from = speedAtFrame(item, f0, fps);
       const to = speedAtFrame(item, f1, fps);

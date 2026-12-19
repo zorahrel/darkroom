@@ -6,7 +6,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
-  SHORT_RAMP_FRAMES, addClipMark, addMusicMark, listMarks, moveClipMark, moveMusicMark, neighbourMark, removeMark, resolveItem, retimeReport,
+  EXIT_RAMP_S, SHORT_RAMP_FRAMES, addClipMark, addMusicMark, listMarks, moveClipMark, moveMusicMark, neighbourMark, removeMark, resolveItem, retimeReport,
   setAnchor, setRetimeEnd, updateMark,
 } from "../shared/editMarks";
 import {
@@ -118,7 +118,8 @@ describe("aggancio", () => {
     const it = piece(anchored());
     // On the drago the speed change at the drop is small (about 0,9x to 1x): nothing to declare.
     for (const q of retimeReport(anchored(), it).ramps) expect(q.jolt).toBe(false);
-    for (let k = DROP_F; k < 390; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
+    // The ramp to 1x starts on the drop and is over 8 frames later.
+    for (let k = DROP_F + EXIT_RAMP_S * fps; k < 390; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
     expect(it.out).toBeCloseTo(ATTACK + (390 - DROP_F) / fps, 5);
   });
 
@@ -133,7 +134,7 @@ describe("aggancio", () => {
     expect(Math.abs(frameAtSource(it, 4.1, fps) - 120)).toBeLessThan(0.05);
     expect(Math.abs(frameAtSource(it, ATTACK, fps) - DROP_F)).toBeLessThan(0.05);
     expect(it.in).toBe(0);
-    for (let k = DROP_F; k < 390; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
+    for (let k = DROP_F + EXIT_RAMP_S * fps; k < 390; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
     // Slow before the dragons, faster from the dragons to the attack.
     expect(4.1 / (120 / fps)).toBeLessThan((ATTACK - 4.1) / (130 / fps));
   });
@@ -198,7 +199,7 @@ describe("aggancio", () => {
     expect(Math.abs(frameAtSource(piece(p), ATTACK, fps) - DROP_F)).toBeLessThan(0.05);
   });
 
-  test("primo tratto vicino a 0,1x prima di un 1x: la rampa si accorcia e l'aggancio resta esatto", () => {
+  test("primo tratto vicino a 0,1x prima di un 1x: lento fino al drop, la salita dopo, aggancio esatto", () => {
     // The e2e's case: a mark 26 frames into a 6 s piece, dropped 80 frames later, then 1x after.
     const r0 = validatePlan({
       ...raw, markers: [{ t: DROP_F / fps, label: "drop", kind: "drop" }],
@@ -216,13 +217,25 @@ describe("aggancio", () => {
     const a = setAnchor(m.plan, "attacco", id, "m1", opts);
     const b = setRetimeEnd(a, "attacco", "tail", true, opts);
     const it = att(b);
+    const local = DROP_F - 144;
     expect(itemFrames(it, fps)).toBe(n);
-    expect(Math.abs(frameAtSource(it, src, fps) + 144 - DROP_F)).toBeLessThan(0.05);
-    for (let k = DROP_F - 144; k < n; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(0.01);
-    // The shortened ramp is declared, not hidden.
-    const ramp = retimeReport(b, it).ramps.find((q) => q.frame === DROP_F)!;
-    expect(ramp.frames).toBeLessThan(SHORT_RAMP_FRAMES);
-    expect(ramp.to).toBeCloseTo(1, 2);
+    expect(Math.abs(frameAtSource(it, src, fps) - local)).toBeLessThan(0.01);
+    // Flat near 0,1x right up to the drop: no rise before it.
+    const slow = speedAtFrame(it, local, fps);
+    expect(slow).toBeLessThan(0.2);
+    for (let x = 0; x <= local; x += 0.25) expect(Math.abs(speedAtFrame(it, x, fps) - slow)).toBeLessThan(1e-6);
+    // After the 8-frame ramp the flat part pays for the source the ramp did not play.
+    const flat = speedAtFrame(it, n - 1, fps);
+    for (let k = local + EXIT_RAMP_S * fps; k < n; k++) expect(Math.abs(speedAtFrame(it, k, fps) - flat)).toBeLessThan(1e-6);
+    expect(flat).toBeGreaterThan(1);
+    expect(flat).toBeLessThan(1.1);
+    // The panel reads the ramp from the drop, and shows the real speed of the last stretch.
+    const report = retimeReport(b, it);
+    const ramp = report.ramps.find((q) => q.frame === DROP_F)!;
+    expect(ramp.from).toBeCloseTo(slow, 3);
+    expect(ramp.to).toBeCloseTo(flat, 3);
+    expect(ramp.frames).toBeGreaterThanOrEqual(SHORT_RAMP_FRAMES);
+    expect(report.stretches[report.stretches.length - 1]!.speed).toBeCloseTo(flat, 4);
   });
 
   test("un aggancio a un mark che non c'e' non passa la validazione", () => {
@@ -230,5 +243,101 @@ describe("aggancio", () => {
     const broken = { ...p, markers: [] };
     const r = validatePlan(broken);
     expect(r.ok).toBe(false);
+  });
+});
+
+/**
+ * Never brake before a hit (Attilio, 18/12): inside a computed stretch the speed only rises or
+ * holds up to its closing mark; the change of speed into a natural stretch starts ON the mark
+ * and lives after it. On the drago as it is in revision 186: 354 frames, «draghi» at 6,58 s and
+ * «attacco» at 9,67 s of the clip, music marks on frames 119, 158 and the drop on 177.
+ */
+describe("niente frenata prima del colpo", () => {
+  const SRC_END = 17.041667;
+  const DRAGHI = 6.58333334;
+  const ATTACCO = 9.666666666666666;
+  const rev = validatePlan({
+    version: 1, revision: 186, fps, width: 1080, height: 1920,
+    markers: [
+      { id: "m4", t: 119 / fps, label: "mark 3", kind: "note" },
+      { id: "m2", t: 158 / fps, label: "all I do is", kind: "note" },
+      { id: "m3", t: 177 / fps, label: "drop", kind: "drop" },
+      { id: "m9", t: 250 / fps, label: "piu' tardi", kind: "note" },
+      { id: "m10", t: 344 / fps, label: "quasi alla fine", kind: "note" },
+    ],
+    tracks: [{ id: "v1", kind: "video", items: [{
+      id: "drago", source: 7, in: 1.625, out: SRC_END, start: 0, speed: 1.045196,
+      marks: [{ id: "c1", src: DRAGHI, label: "draghi" }, { id: "c2", src: ATTACCO, label: "attacco" }],
+      retime: { anchors: [], head: "natural", tail: "natural" },
+    }] }, { id: "a1", kind: "audio", items: [] }],
+  });
+  if (!rev.ok) throw new Error(rev.errors.join("; "));
+  const o = { sourceDuration: () => SRC_END };
+  const solve = (c1: string, c2: string) => setAnchor(setAnchor(rev.plan, "drago", "c1", c1, o), "drago", "c2", c2, o);
+  const exact = (it: EditItem, src: number, f: number) => expect(Math.abs(frameAtSource(it, src, fps) - f)).toBeLessThan(0.01);
+  /** Speed sampled every quarter of a frame over [a, b]: never lower than the sample before it. */
+  const neverDown = (it: EditItem, a: number, b: number) => {
+    let worst = 0;
+    for (let x = a + 0.25; x <= b; x += 0.25) worst = Math.max(worst, speedAtFrame(it, x - 0.25, fps) - speedAtFrame(it, x, fps));
+    expect(worst).toBeLessThan(1e-6);
+  };
+
+  test("tratto veloce che chiude sul drop, poi 1x: nessuna frenata prima del 177, rampa dopo", () => {
+    const p = solve("m4", "m3");
+    const it = piece(p);
+    neverDown(it, 119, 177);
+    const peak = speedAtFrame(it, 177, fps);
+    expect(peak).toBeGreaterThan(1.2);
+    // The ramp to the flat speed starts on the mark and is over within EXIT_RAMP_S.
+    expect(speedAtFrame(it, 178, fps)).toBeLessThan(peak);
+    const flat = speedAtFrame(it, 177 + EXIT_RAMP_S * fps, fps);
+    for (let k = 177 + EXIT_RAMP_S * fps; k < 354; k++) expect(Math.abs(speedAtFrame(it, k, fps) - flat)).toBeLessThan(1e-6);
+    expect(Math.abs(flat - 1)).toBeLessThan(0.03);
+    // The panel measures that same ramp after the mark: 8 frames, no jolt.
+    const ramp = retimeReport(p, it, SRC_END).ramps.find((q) => q.frame === 177)!;
+    expect(ramp.from).toBeCloseTo(peak, 3);
+    expect(ramp.jolt).toBe(false);
+  });
+
+  test("i mark restano esatti al centesimo di fotogramma; durata e sorgente invariate", () => {
+    for (const [c1, f1] of [["m4", 119], ["m2", 158]] as const) {
+      const it = piece(solve(c1, "m3"));
+      exact(it, DRAGHI, f1);
+      exact(it, ATTACCO, 177);
+      expect(itemFrames(it, fps)).toBe(354);
+      expect(it.in).toBeCloseTo(DRAGHI - f1 / fps, 6);
+      expect(it.out).toBeCloseTo(ATTACCO + (354 - 177) / fps, 6);
+    }
+  });
+
+  test("draghi da «all I do is»: 1x fino al 158, poi sale e basta fino al 177", () => {
+    const p = solve("m2", "m3");
+    const it = piece(p);
+    for (let k = 0; k < 158; k++) expect(Math.abs(speedAtFrame(it, k, fps) - 1)).toBeLessThan(1e-6);
+    neverDown(it, 158, 177);
+    expect(speedAtFrame(it, 177, fps)).toBeLessThan(10);
+    for (const q of retimeReport(p, it, SRC_END).ramps) expect(q.jolt).toBe(false);
+  });
+
+  test("tratto piu' lento prima del mark: resta lento fino al mark e sale dopo, non prima", () => {
+    // «attacco» on frame 250: from 119 the clip goes at about 0,56x, then 1x.
+    const it = piece(solve("m4", "m9"));
+    exact(it, ATTACCO, 250);
+    const slow = speedAtFrame(it, 250, fps);
+    expect(slow).toBeLessThan(0.7);
+    // Held right up to the mark: no rise (and no dip) before it.
+    for (let x = 200; x <= 250; x += 0.25) expect(Math.abs(speedAtFrame(it, x, fps) - slow)).toBeLessThan(1e-6);
+    expect(speedAtFrame(it, 250 + EXIT_RAMP_S * fps, fps)).toBeGreaterThan(0.95);
+    expect(itemFrames(it, fps)).toBe(354);
+  });
+
+  test("un ultimo tratto troppo corto per la rampa: la riga ambra lo dice", () => {
+    // 10 frames of 1x after «attacco» on 344: the ramp after the mark gets 5 frames, 0,33x to 1x.
+    const p = solve("m4", "m10");
+    const it = piece(p);
+    exact(it, ATTACCO, 344);
+    const ramp = retimeReport(p, it, SRC_END).ramps.find((q) => q.frame === 344)!;
+    expect(ramp.frames).toBeLessThan(SHORT_RAMP_FRAMES);
+    expect(ramp.jolt).toBe(true);
   });
 });

@@ -7,13 +7,16 @@
  *     brings the playhead back onto its frame;
  *  b. ⇧M on frame 180 marks the source second shown there; in its card «cade su» picks the
  *     drop: the saved curve puts that source second on frame 250 (frameAtSource, under
- *     0.1 frames off) and the piece keeps its length in frames; «1× naturale» on the last
- *     stretch then plays everything after the drop at 1x (±1%), still the same length;
+ *     0.01 frames off) and the piece keeps its length in frames; «1× naturale» on the last
+ *     stretch: the speed holds right up to the drop (never a brake before the hit), the ramp
+ *     starts on the drop and is over 8 frames later, then the clip plays flat (within 6% of
+ *     1x: the flat part pays for the source the ramp did not play), still the same length;
  *  c. ⌘Z gives the computed last stretch back, a second ⌘Z takes the anchor away: no
  *     retime in the saved plan, the second is off the drop;
- *  d. on frame 180 the 1x ramp after the drop lasts 11 frames: no short-ramp warning. A
- *     clip mark on frame 170, anchored to the drop with the last stretch at 1x, leaves a
- *     ramp under 6 frames (0,10× → 1×): the panel says so in an amber row.
+ *  d. a clip mark on frame 170 (first stretch near 0,1x), anchored to the drop with the last
+ *     stretch at 1x: still slow right up to the drop, the rise after it, no amber row;
+ *  e. the drop dragged by one beat with the mouse: the saved curve follows it, the anchored
+ *     second lands on the new frame and the speed still never drops before it.
  *
  * A second block records the same gestures at a readable pace (M, a click on the mark, ⇧M on
  * frame 170, anchor to the drop, «1× naturale» on the last stretch, ⌘Z) into ~/.topics/media/drago-editor/mark-aggancio.webm
@@ -87,6 +90,20 @@ async function seekFrame(page: Page, f: number, pause = 0) {
   await expect(page.getByTestId("program-time")).toHaveText(timecode(f / FPS, FPS));
 }
 
+/**
+ * The rule Attilio set on 18/12: from the start of the piece up to the anchored mark (local
+ * frame `mark`) the speed never goes down while approaching the mark. Sampled every quarter of
+ * a frame over the last 2 seconds before it.
+ */
+function noBrakeBefore(it: EditItem, mark: number) {
+  let prev = speedAtFrame(it, Math.max(0, mark - 2 * FPS), FPS);
+  for (let x = Math.max(0, mark - 2 * FPS) + 0.25; x <= mark; x += 0.25) {
+    const v = speedAtFrame(it, x, FPS);
+    expect(v, `la velocita' scende prima del mark: ${prev.toFixed(4)} → ${v.toFixed(4)} al fotogramma ${S0 + x}`).toBeGreaterThanOrEqual(prev - 1e-6);
+    prev = v;
+  }
+}
+
 /** Where the clip mark's source second shows now, minus the drop (fractional frames). */
 const offDrop = (it: EditItem, src: number) => itemStartFrame(it, FPS) + frameAtSource(it, src, FPS) - DROP_F;
 
@@ -148,7 +165,7 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     await saved(page);
     const pinned = await attacco();
     const off = offDrop(pinned, mark.src);
-    expect(Math.abs(off), `il secondo ${mark.src} della clip cade a ${off.toFixed(3)} fotogrammi dal drop`).toBeLessThan(0.1);
+    expect(Math.abs(off), `il secondo ${mark.src} della clip cade a ${off.toFixed(3)} fotogrammi dal drop`).toBeLessThan(0.01);
     expect(itemFrames(pinned, FPS), "durata del pezzo invariata").toBe(N0);
     expect(itemStartFrame(pinned, FPS)).toBe(S0);
     await expect(clip).toHaveAttribute("data-frame", String(DROP_F));
@@ -161,14 +178,18 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     await saved(page);
     const natural = await attacco();
     const local = DROP_F - S0;
-    for (const x of [local + 0.5, local + 10, (local + N0) / 2, N0 - 0.5]) {
+    noBrakeBefore(natural, local);
+    const flat = speedAtFrame(natural, N0 - 0.5, FPS);
+    expect(speedAtFrame(natural, local + 1, FPS), "la rampa parte sul drop").toBeGreaterThan(speedAtFrame(natural, local, FPS));
+    for (const x of [local + 8, local + 10, (local + N0) / 2, N0 - 0.5]) {
       const v = speedAtFrame(natural, x, FPS);
-      expect(Math.abs(v - 1), `velocità al fotogramma ${S0 + x}: ${v}`).toBeLessThanOrEqual(0.01);
+      expect(Math.abs(v - flat), `velocità al fotogramma ${S0 + x}: ${v}`).toBeLessThan(1e-4);
     }
-    expect(Math.abs(offDrop(natural, mark.src)), "con l'ultimo tratto a 1x il mark resta sul drop").toBeLessThan(0.1);
+    expect(Math.abs(flat - 1)).toBeLessThan(0.06);
+    expect(Math.abs(offDrop(natural, mark.src)), "con l'ultimo tratto a 1x il mark resta sul drop").toBeLessThan(0.01);
     expect(itemFrames(natural, FPS), "durata del pezzo invariata anche a 1x").toBe(N0);
     await expect(panel.getByTestId("stretch").last()).toHaveAttribute("data-mode", "natural");
-    // On 180 the ramp to 1x after the drop is 11 frames long: not declared as a jolt.
+    // The ramp after the drop is 8 frames long: not declared as a jolt.
     await expect(panel.getByTestId("short-ramp")).toHaveCount(0);
 
     // c. ⌘Z: the computed last stretch comes back, the anchor stays.
@@ -186,8 +207,8 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     expect(undone.speedCurve).toEqual(shape.speedCurve);
     await expect(clip).toHaveAttribute("data-frame", String(CLIP_F));
 
-    // d. A second clip mark on 170, anchored to the drop, last stretch at 1x: the ramp after
-    //    the drop is a few frames long and the panel declares it.
+    // d. A second clip mark on 170, anchored to the drop, last stretch at 1x: slow right up to
+    //    the drop, the rise after it, nothing to declare.
     await seekFrame(page, DEMO_CLIP_F);
     await page.keyboard.press("Shift+M");
     await expect(clip).toHaveCount(2);
@@ -203,15 +224,42 @@ test.describe.serial("mark e aggancio: verifiche sul piano salvato", () => {
     await expect.poll(async () => (await attacco()).retime?.tail ?? null, { timeout: 15_000 }).toBe("natural");
     await saved(page);
     const at170 = await attacco();
-    expect(Math.abs(offDrop(at170, m170.src))).toBeLessThan(0.1);
+    expect(Math.abs(offDrop(at170, m170.src))).toBeLessThan(0.01);
     expect(itemFrames(at170, FPS)).toBe(N0);
-    expect(Math.abs(speedAtFrame(at170, N0 - 0.5, FPS) - 1)).toBeLessThanOrEqual(0.01);
-    const ramp = panel.getByTestId("short-ramp");
-    await expect(ramp).toHaveCount(1);
-    await expect(ramp).toBeVisible();
-    await expect(ramp).toHaveAttribute("data-frame", String(DROP_F));
-    expect(Number(await ramp.getAttribute("data-frames"))).toBeLessThan(6);
-    await expect(ramp).toContainText("lo scatto si vede");
+    noBrakeBefore(at170, DROP_F - S0);
+    expect(Math.abs(speedAtFrame(at170, N0 - 0.5, FPS) - 1)).toBeLessThan(0.06);
+    await expect(panel.getByTestId("short-ramp")).toHaveCount(0);
+
+    // e. The drop dragged one beat later (120 bpm: 12 frames) with the mouse, read back from
+    //    the saved plan: the anchored second follows it and the speed never drops before it.
+    // The drag lives on the chip in the timeline (mark-chip), not on the bar button.
+    const chip = (frame: number) => page.locator(`[data-testid="mark-chip"][data-kind="music"][data-frame="${frame}"]`);
+    const drop = chip(DROP_F);
+    const other = chip(MUSIC_F);
+    const xd = (await drop.boundingBox())!;
+    const xo = (await other.boundingBox())!;
+    const pxPerFrame = (xd.x - xo.x) / (DROP_F - MUSIC_F);
+    const y = xd.y + xd.height / 2;
+    // ⇧ held: free drag. Without it the mark snaps (within 8 px) to the nearest target, and
+    // the unanchored clip mark of step c sits 3 frames before the beat, so the landing frame
+    // would depend on which target wins; here the gesture is a plain move of 12 frames.
+    await page.keyboard.down("Shift");
+    await page.mouse.move(xd.x + xd.width / 2, y);
+    await page.mouse.down();
+    for (let i = 1; i <= 6; i++) await page.mouse.move(xd.x + xd.width / 2 + (pxPerFrame * 12 * i) / 6, y);
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await expect.poll(async () => Math.round((await app.plan<EditPlan>()).markers.find((m) => m.id === dropId)!.t * FPS), { timeout: 15_000 })
+      .not.toBe(DROP_F);
+    await saved(page);
+    const movedPlan = await app.plan<EditPlan>();
+    const newDrop = Math.round(movedPlan.markers.find((m) => m.id === dropId)!.t * FPS);
+    expect(Math.abs(newDrop - DROP_F - 12), `il drop e' finito sul fotogramma ${newDrop}`).toBeLessThanOrEqual(1);
+    expect(movedPlan.markers.map((m) => Math.round(m.t * FPS))).toContain(MUSIC_F);
+    const dragged = findItem(movedPlan, "attacco")!;
+    expect(Math.abs(itemStartFrame(dragged, FPS) + frameAtSource(dragged, m170.src, FPS) - newDrop)).toBeLessThan(0.01);
+    expect(itemFrames(dragged, FPS)).toBe(N0);
+    noBrakeBefore(dragged, newDrop - S0);
   });
 });
 
@@ -289,13 +337,14 @@ test.describe.serial("mark e aggancio: dimostrazione", () => {
     await saved(page);
     const it = findItem(await app.plan<EditPlan>(), "attacco")!;
     expect(it.retime?.tail).toBe("natural");
-    const ramp = panel.getByTestId("short-ramp");
-    await expect(ramp).toBeVisible();
+    // No brake before the drop any more: nothing in amber.
+    await expect(panel.getByTestId("short-ramp")).toHaveCount(0);
     // scrollIntoViewIfNeeded leaves a row that is 98,8% in view where it is (0,4 px under the aside's
     // edge, measured 18/12); the row is brought whole into the inspector's scroll area instead.
-    await ramp.evaluate((e) => e.scrollIntoView({ block: "center" }));
-    await expect(ramp).toBeInViewport({ ratio: 1 });
-    expect(Math.abs(offDrop(it, it.marks![0]!.src))).toBeLessThan(0.1);
+    const lastRow = panel.getByTestId("stretch").last();
+    await lastRow.evaluate((e) => e.scrollIntoView({ block: "center" }));
+    await expect(lastRow).toBeInViewport({ ratio: 1 });
+    expect(Math.abs(offDrop(it, it.marks![0]!.src))).toBeLessThan(0.01);
     expect(itemFrames(it, FPS)).toBe(N0);
     await page.waitForTimeout(400);
     await expect(card).toBeVisible();
