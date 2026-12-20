@@ -682,5 +682,12 @@ describe("opzioni dell'aggancio (regole di velocita' del drago)", () => {
     const gap = Math.max(...Array.from({ length: 342 }, (_, f) => Math.abs(sourceAtFrame(it, f, fps) - sourceAtFrame(v9, f, fps))));
     expect(gap).toBeLessThan(0.01 * SRC_DUR);
     expect(Math.abs(speedAtFrame(it, 300, fps) / 1.0677 - 1)).toBeLessThan(0.01);
+    // The speed frame by frame, not just where the clip is: the soft entry is an S (half cosine),
+    // the plateau sits at the v9 level, the settle before the hit is as short as the v9's.
+    for (let f = 0; f < 342; f++) {
+      const a = speedAtFrame(it, f, fps);
+      const b = speedAtFrame(v9, f, fps);
+      expect(Math.abs(a / b - 1)).toBeLessThan(0.02);
+    }
   });
 });

@@ -380,7 +380,7 @@ export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], 
 export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[], mode: SolveMode, sourceDuration?: number): Solved {
   const n = mode.endFrames ?? itemFrames(item, fps);
   const minSpeed = Math.max(MIN_SPEED, mode.minSpeed ?? 0);
-  const rampInFrames = mode.rampIn === undefined ? 0 : Math.max(1, Math.round(mode.rampIn * fps));
+  const rampInFrames = mode.rampIn === undefined ? 0 : Math.max(1, mode.rampIn * fps);
   const parts = stretches(item, fps, targets, mode, sourceDuration);
   const N = parts.length;
   const headNatural = N > 1 && mode.head === "natural";
@@ -423,11 +423,11 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
       parts.forEach((s, j) => {
         if (rise[j]) {
           // A soft entry: reach the level in rampInFrames after the opening mark, then hold it.
-          if (rampInFrames > 0 && r0[j]! + rampInFrames < s.b - 1e-3) push(r0[j]! + rampInFrames, lv[j]!);
+          if (rampInFrames > 0 && r0[j]! + rampInFrames < s.b - 1e-3) push(r0[j]! + rampInFrames, lv[j]!, "ease");
           const L = settle[j]!;
           if (L > 0 && s.b - L - SETTLE_SNAP_FRAMES > Math.max(r0[j]!, k.length ? k[k.length - 1]!.f : 0) + 1) {
             push(s.b - L - SETTLE_SNAP_FRAMES, lv[j]!, "rise");
-            push(s.b - L, 1, "snap");
+            push(s.b - L, 1, "ease");
             push(s.b, 1);
           } else push(s.b, lv[j]!, "rise");
           return;
@@ -606,9 +606,10 @@ function riseFlags(parts: Stretch[]): boolean[] {
 
 /**
  * A corner of the ideal curve. `kind` says how the segment that ends here is drawn: a rise
- * into a hit gets a point every RAMP_POINT_FRAMES, the snap after it is one PCHIP span.
+ * into a hit gets a point every RAMP_POINT_FRAMES, the snap after it is one PCHIP span, an
+ * ease is a half cosine.
  */
-type Knot = { f: number; v: number; kind?: "rise" | "snap" };
+type Knot = { f: number; v: number; kind?: "rise" | "snap" | "ease" };
 
 /** Integral of a piecewise-linear speed over frames a..b: source frames played. */
 function knotArea(k: Knot[], a: number, b: number): number {
@@ -643,6 +644,7 @@ function dense(k: Knot[], n: number): SpeedPoint[] {
   const want = k.slice(1).map((q, i) => {
     const d = Math.abs(Math.log(q.v / k[i]!.v));
     if (d < 1e-9 || q.kind === "snap") return 0;
+    if (q.kind === "ease") return EASE_POINTS - 1;
     if (q.kind === "rise") return Math.max(1, Math.round((q.f - k[i]!.f) / RAMP_POINT_FRAMES)) - 1;
     return Math.max(1, Math.ceil(d / RAMP_LOG_STEP)) - 1;
   });
@@ -659,7 +661,9 @@ function dense(k: Knot[], n: number): SpeedPoint[] {
     const m = want[i - 1]! + 1;
     for (let s = 1; s <= m; s++) {
       const f = p.f + ((q.f - p.f) * s) / m;
-      out.push({ t: f / n, speed: p.v + ((q.v - p.v) * s) / m });
+      // An ease follows a half cosine (a soft entry or exit); its area equals the straight line's.
+      const w = q.kind === "ease" ? (1 - Math.cos((Math.PI * s) / m)) / 2 : s / m;
+      out.push({ t: f / n, speed: p.v + (q.v - p.v) * w });
     }
   }
   return out;
@@ -704,7 +708,7 @@ export const EXIT_RAMP_S = 0.3;
 /** Frames of the return to 1x after the last hit (Attilio, 19/12: "al massimo 3 fotogrammi"). */
 export const RETURN_FRAMES = 3;
 /** Frames the snap back to 1x takes when a hit settles ahead of its mark (lead). */
-const SETTLE_SNAP_FRAMES = 2;
+const SETTLE_SNAP_FRAMES = 1.7;
 export const JOLT_RATIO = 1.5;
 /** Over this change of speed from one frame to the next, a rise reads as a step. */
 export const STEEP_PER_FRAME = 0.1;
@@ -718,6 +722,8 @@ const RAMP_CORNER = 0.7;
 const RAMP_LOG_STEP = 0.075;
 /** Frames between two points of a rise into a hit (Attilio's rev 200: 3,2). */
 const RAMP_POINT_FRAMES = 3;
+/** Intervals of a half-cosine ease (the soft entry and the settle of a hit with a lead). */
+const EASE_POINTS = 8;
 
 /** Local frame a music mark falls on: on the grid when it is (within 0,01), else exact. */
 function markFrame(t: number, fps: number): number {
