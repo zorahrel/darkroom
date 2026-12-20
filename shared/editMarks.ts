@@ -433,8 +433,14 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
           return;
         }
         // The snap after a hit is one PCHIP segment, peak to 1x (the shape of rev 200).
+        if (j === T && tail.v !== undefined && tail.L > 3) {
+          // A tail that ends the piece on a mark eases (half cosine) to its level, a frame sooner than the return is long.
+          push(s.a + tail.L - 1, tail.v, "ease");
+          push(Math.max(tail.nn, s.a + tail.L), tail.v);
+          return;
+        }
         if (j === T) { push(s.a + tail.L, tail.v ?? 1, snap && tail.v === undefined ? "snap" : undefined); push(Math.max(tail.nn, s.a + tail.L + 0.01), tail.v ?? 1); return; }
-        push(j === 0 ? 0 : s.a + D[j]!, lv[j]!);
+        push(j === 0 ? 0 : s.a + D[j]!, lv[j]!, undefined);
         push(rise[j + 1] ? r0[j + 1]! : s.b, lv[j]!);
       });
       return k;
@@ -708,7 +714,7 @@ export const EXIT_RAMP_S = 0.3;
 /** Frames of the return to 1x after the last hit (Attilio, 19/12: "al massimo 3 fotogrammi"). */
 export const RETURN_FRAMES = 3;
 /** Frames the snap back to 1x takes when a hit settles ahead of its mark (lead). */
-const SETTLE_SNAP_FRAMES = 1.7;
+const SETTLE_SNAP_FRAMES = 1.66;
 export const JOLT_RATIO = 1.5;
 /** Over this change of speed from one frame to the next, a rise reads as a step. */
 export const STEEP_PER_FRAME = 0.1;

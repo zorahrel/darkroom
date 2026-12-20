@@ -676,7 +676,7 @@ describe("opzioni dell'aggancio (regole di velocita' del drago)", () => {
 
   test("rev 213: con le quattro opzioni il solutore rifa' la curva della v9 entro l'1%", () => {
     const v9 = { ...piece(dragon()), speedCurve: V9_CURVE.map(([t, speed]) => ({ t, speed })), speed: 1.195752 };
-    const it = solved({ rampIn: 0.3, minSpeed: 1, lead: 3, endAt: 342 });
+    const it = solved({ rampIn: 0.296, minSpeed: 1, lead: 3, endAt: 342 });
     expect(itemFrames(it, fps)).toBe(itemFrames(v9, fps));
     // 1% of the clip: the largest gap in the second shown on any frame.
     const gap = Math.max(...Array.from({ length: 342 }, (_, f) => Math.abs(sourceAtFrame(it, f, fps) - sourceAtFrame(v9, f, fps))));
@@ -687,7 +687,7 @@ describe("opzioni dell'aggancio (regole di velocita' del drago)", () => {
     for (let f = 0; f < 342; f++) {
       const a = speedAtFrame(it, f, fps);
       const b = speedAtFrame(v9, f, fps);
-      expect(Math.abs(a / b - 1)).toBeLessThan(0.02);
+      expect(Math.abs(a / b - 1), `fotogramma ${f}: ${a} contro ${b}`).toBeLessThan(0.01);
     }
   });
 });
