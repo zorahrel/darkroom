@@ -602,3 +602,85 @@ describe("1x fuori dal tratto dei draghi (rev 200)", () => {
     expect(() => resolveItem(make({ id: "m4", dt: BEAT }), "drago", o)).toThrow("prima del suo inizio");
   });
 });
+
+// ---- Dragon speed rules as options of the anchor (card 55e0252c) -----------------------
+
+/** The v9 curve of the dragon (rev 213), drawn by hand: the target the options must give back. */
+const V9_CURVE: Array<[number, number]> = [[0, 1], [0.467836, 1], [0.470468, 1.2479], [0.473099, 1.9539], [0.475731, 3.0106], [0.478363, 4.257], [0.480994, 5.5034], [0.483626, 6.56], [0.486257, 7.266], [0.488889, 7.514], [0.501029, 7.514], [0.502667, 5.8855], [0.504304, 2.6285], [0.505942, 1], [0.514713, 1], [0.518222, 1.0065], [0.521731, 1.0234], [0.52524, 1.0443], [0.528749, 1.0612], [0.532257, 1.0677], [1, 1.0677]];
+
+type DragonOpts = { rampIn?: number; minSpeed?: number; lead?: number; endAt?: number; drop?: number };
+
+/** The dragon piece with two clip marks (the faces, the hit) anchored on «all I do is» and the drop. */
+function dragon(o: DragonOpts = {}): EditPlan {
+  const retime: Record<string, unknown> = { anchors: [{ mark: "c1", to: "m2" }, { mark: "c2", to: "m3", ...(o.lead ? { lead: o.lead } : {}) }], head: "natural" };
+  if (o.rampIn) retime.rampIn = o.rampIn;
+  if (o.minSpeed) retime.minSpeed = o.minSpeed;
+  if (o.endAt !== undefined) retime.end = "m9";
+  const item = {
+    id: "drago", label: "drago", source: 7, in: 0, out: 17.041667, start: 0, speed: 1,
+    marks: [{ id: "c1", src: 6.6681, label: "draghi" }, { id: "c2", src: 9.666667, label: "colpo" }], retime,
+  };
+  const r = {
+    version: 1, revision: 1, fps, width: 1080, height: 1920, music: null, beats: { bpm: 150, firstBeat: 0.02 },
+    markers: [
+      { id: "m2", t: 6.668003, label: "all I do is", kind: "note" }, { id: "m3", t: o.drop ?? 7.459637, label: "drop", kind: "drop" },
+      { id: "m9", t: (o.endAt ?? 342) / fps, label: "Luigi", kind: "note" },
+    ],
+    tracks: [{ id: "v1", kind: "video", items: [item] }, { id: "a1", kind: "audio", items: [] }],
+  };
+  const x = validatePlan(r);
+  if (!x.ok) throw new Error(x.errors.join("; "));
+  return x.plan;
+}
+const solved = (o: DragonOpts) => piece(resolveItem(dragon(o), "drago", opts));
+
+describe("opzioni dell'aggancio (regole di velocita' del drago)", () => {
+  test("rampIn: la salita entra morbida in 0,3 s e poi tiene il livello fino al colpo", () => {
+    const it = solved({ rampIn: 0.3 });
+    const v = (f: number) => speedAtFrame(it, f, fps);
+    expect(v(160)).toBeCloseTo(1, 2);
+    expect(v(163)).toBeGreaterThan(v(162));
+    expect(v(165)).toBeGreaterThan(v(163));
+    // After the 7 frames of the entry the level is held: a plateau, not a ramp up to the hit.
+    expect(Math.abs(v(172) - v(170)) / v(170)).toBeLessThan(0.01);
+    expect(solved({}).speedCurve).not.toEqual(it.speedCurve);
+  });
+
+  test("lead: il colpo cade 3 fotogrammi prima del drop e gli ultimi 3 sono a 1x", () => {
+    const it = solved({ lead: 3, rampIn: 0.3 });
+    expect(frameAtSource(it, 9.666667, fps)).toBeCloseTo(179 - 3, 1);
+    for (const f of [174, 175, 176]) expect(speedAtFrame(it, f, fps)).toBeCloseTo(1, 1);
+    // A mark moved by the person solves again with the same rule: the lead follows.
+    const moved = moveMusicMark(resolveItem(dragon({ lead: 3, rampIn: 0.3 }), "drago", opts), "m3", 7.459637 + 2 / fps, opts);
+    expect(frameAtSource(piece(moved), 9.666667, fps)).toBeCloseTo(181 - 3, 1);
+    expect(piece(moved).retime!.anchors[1]!.lead).toBe(3);
+  });
+
+  test("minSpeed: mai sotto 1x, i mark che chiederebbero meno vengono rifiutati", () => {
+    // The drop 3,5 s later than the hit needs: the clip would crawl below natural speed.
+    const slow = { drop: 7.459637 + 3.5 };
+    expect(() => solved({ ...slow })).not.toThrow();
+    expect(() => solved({ ...slow, minSpeed: 1 })).toThrow("×");
+  });
+
+  test("end: il pezzo finisce sul mark della musica con la clip tutta; se non basta, taglia la canzone e non scende sotto 1x", () => {
+    const it = solved({ endAt: 342, minSpeed: 1 });
+    expect(itemFrames(it, fps)).toBe(342);
+    expect(it.out).toBeCloseTo(17.0417, 3);
+    expect(speedAtFrame(it, 330, fps)).toBeGreaterThan(1);
+    // The mark is far: at 1x the clip runs out first, so the piece stops there, never below 1x.
+    const late = solved({ endAt: 420, minSpeed: 1 });
+    expect(itemFrames(late, fps)).toBeLessThan(420);
+    expect(Math.min(...Array.from({ length: itemFrames(late, fps) }, (_, f) => speedAtFrame(late, f, fps)))).toBeGreaterThan(0.99);
+  });
+
+  test("rev 213: con le quattro opzioni il solutore rifa' la curva della v9 entro l'1%", () => {
+    const v9 = { ...piece(dragon()), speedCurve: V9_CURVE.map(([t, speed]) => ({ t, speed })), speed: 1.195752 };
+    const it = solved({ rampIn: 0.3, minSpeed: 1, lead: 3, endAt: 342 });
+    expect(itemFrames(it, fps)).toBe(itemFrames(v9, fps));
+    // 1% of the clip: the largest gap in the second shown on any frame.
+    const gap = Math.max(...Array.from({ length: 342 }, (_, f) => Math.abs(sourceAtFrame(it, f, fps) - sourceAtFrame(v9, f, fps))));
+    expect(gap).toBeLessThan(0.01 * SRC_DUR);
+    expect(Math.abs(speedAtFrame(it, 300, fps) / 1.0677 - 1)).toBeLessThan(0.01);
+  });
+});
