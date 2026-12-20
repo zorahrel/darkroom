@@ -828,3 +828,65 @@ export type ClipJob = {
 };
 
 export type Branches = { nodes: BranchNode[]; finals: string[] };
+
+/** Ottica stimata della versione rispetto al modello: camera OpenCV e focale. */
+export type Model3dOptics = { ok: boolean; reason: string | null; f35: number; f_px: number; R: number[]; t: number[]; rms_px: number; w: number; h: number };
+
+/** Visore 3D a schermo intero (GET /api/model3d/viewer). */
+/** Gradi coperti dalle foto vere (camera rispetto al centro dei punti del viso): oltre, il modello inventa. */
+export type Model3dCoverage = { yaw: [number, number]; pitch: [number, number] };
+export type Model3dEntry = {
+  headCenter?: number[] | null;
+  name: string;
+  kind: "splat" | "image-grid";
+  splatUrl: string;
+  meshUrl: string | null;
+  coverage: Model3dCoverage | null;
+  center: number[] | null;
+  frontalUrl: string | null;
+  poseable: boolean;
+  mtime: number;
+  gridUrl?: string;
+  viewsUrl?: string;
+  lowUrl?: string;
+  poses?: Record<string, [number, number] | null>;
+  measured?: Record<string, [number, number, string] | null>;
+  yaw?: { min: number; max: number; step: number; wrap: boolean };
+  pitch?: { min: number; max: number; step: number };
+  size?: number;
+  lowSize?: number;
+};
+export type ScanFrame = { file: string; url: string; yaw: number; pitch: number };
+export type Model3dViewerData = { models: Model3dEntry[]; scans: { name: string; frames: ScanFrame[] }[] };
+export type Model3dGridFrame = {
+  url?: string; key?: string; viewPose?: { yaw: number; pitch: number }; gridView?: { yaw: number; pitch: number };
+  viewWasMeasured?: boolean; photoPose?: { yaw: number; pitch: number }; measuredPhoto?: [number, number] | null;
+  transform?: { a: number; b: number; tx: number; ty: number }; image?: { w: number; h: number }; photo?: { w: number; h: number }; error?: string;
+};
+
+/** Il modello 3D posato su una versione (GET /api/model3d). transform: pixel del render -> pixel della versione. */
+export type Model3dInfo =
+  | { available: false; file?: undefined; url?: undefined; transform?: undefined; version?: undefined; model?: undefined; error?: undefined }
+  | {
+      available: true;
+      file: string;
+      url: string;
+      splatUrl?: string;
+      center?: number[];
+      transform?: { a: number; b: number; tx: number; ty: number };
+      optics?: Model3dOptics | null;
+      version?: { w: number; h: number };
+      model?: { w: number; h: number };
+      error?: string;
+      /** Il giro di immagini di PanoHead: la vista della griglia piu' vicina alla posa della foto, allineata sugli occhi. */
+      kind?: "image-grid";
+      grid?: {
+        model: string; photoPose: Model3dView; target: Model3dView; viewPose: Model3dView; gridView: Model3dView;
+        limits: Model3dCoverage | null;
+        /** Linea della mascella della vista, in pixel della vista: sotto, l'overlay sulla foto si spegne. */
+        jaw?: [number, number][] | null;
+        /** La vista mostrata e' quella della posa della foto: solo li' maschera della mascella e pulizia dei colori. */
+        atPhoto?: boolean;
+      };
+    };
+export type Model3dView = { yaw: number; pitch: number };

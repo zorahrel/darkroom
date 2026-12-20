@@ -5,6 +5,10 @@ import type {
   Clip,
   Annotation,
   AnnotationTarget,
+  Model3dInfo,
+  Model3dGridFrame,
+  Model3dOptics,
+  Model3dViewerData,
   VideoShot,
   VideoAct,
   VideoHeld,
@@ -588,6 +592,21 @@ export const api = {
       "ref_file" in t
         ? `/api/annotations?ref=${encodeURIComponent(t.ref_file)}`
         : `/api/annotations?photo_id=${encodeURIComponent(t.photo_id)}&version=${t.version_number}`,
+    ),
+  model3d: (photoId: string, version: number, align: boolean, offset?: { yaw: number; pitch: number }) =>
+    jsonFetch<Model3dInfo>(
+      `/api/model3d?photo_id=${encodeURIComponent(photoId)}&version=${version}${align ? "&align=1" : ""}${
+        offset && (offset.yaw || offset.pitch) ? `&dyaw=${offset.yaw}&dpitch=${offset.pitch}` : ""
+      }`,
+    ),
+  model3dViewer: () => jsonFetch<Model3dViewerData>("/api/model3d/viewer"),
+  model3dFramePose: (model: string, scan: string, frame: string) =>
+    jsonFetch<{ optics: Model3dOptics | null; error?: string }>(
+      `/api/model3d/frame-pose?model=${encodeURIComponent(model)}&scan=${encodeURIComponent(scan)}&frame=${encodeURIComponent(frame)}`,
+    ),
+  model3dGridFrame: (model: string, scan: string, frame: string) =>
+    jsonFetch<Model3dGridFrame>(
+      `/api/model3d/grid-frame?model=${encodeURIComponent(model)}&scan=${encodeURIComponent(scan)}&frame=${encodeURIComponent(frame)}`,
     ),
   saveAnnotation: (t: AnnotationTarget, png: string, note: string) =>
     jsonFetch<{ annotation: Annotation }>("/api/annotations", {

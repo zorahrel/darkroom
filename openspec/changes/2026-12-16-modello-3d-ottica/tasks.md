@@ -1,0 +1,4 @@
+- [x] .splat e punti 3D del modello (scripts/model3d_prepare.py)
+- [x] Ottica per versione (scripts/face_pose.py) in /api/model3d con cache
+- [x] Viewer splat a richiesta, ruota, Posizione corretta, focale ed errore in UI, ripiego PNG
+- [x] Test, README, screenshot 1280/702/ruotato

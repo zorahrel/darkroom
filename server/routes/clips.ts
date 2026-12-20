@@ -20,10 +20,10 @@ export const clipRoutes = new Hono();
  * resto da solo.
  */
 const CHUNK = 8 * 1024 * 1024;
-async function serveClipFile(path: string, req: Request): Promise<Response> {
+export async function serveClipFile(path: string, req: Request, contentType = "video/mp4"): Promise<Response> {
   if (!existsSync(path)) return new Response("not found", { status: 404 });
   const size = statSync(path).size;
-  const common = { "content-type": "video/mp4", "accept-ranges": "bytes", "cache-control": "public, max-age=300" };
+  const common = { "content-type": contentType, "accept-ranges": "bytes", "cache-control": "public, max-age=300" };
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get("range")?.trim() ?? "");
   if (!m || (m[1] === "" && m[2] === "")) {
     return new Response(Bun.file(path), { headers: { ...common, "content-length": String(size) } });

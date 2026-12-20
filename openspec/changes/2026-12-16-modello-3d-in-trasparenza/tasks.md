@@ -1,0 +1,5 @@
+- [x] PNG trasparente del modello in refs/ dal render alla posa della foto
+- [x] `scripts/face_landmarks.py` + `server/model3d.ts` (similarità Umeyama, cache per versione) + `GET /api/model3d`
+- [x] Overlay nello ZoomStage, bottone, opacità, sposta/scala, ripristina
+- [x] Test (similarità, niente modello, cache), README
+- [x] Screenshot 1280x800 e 702x1000 della v1262 al 50%

@@ -722,8 +722,11 @@ export function wave(): Wave {
   const f = at("onda.json");
   if (existsSync(f)) {
     const d = readJson<any>(f, {});
-    if (Array.isArray(d.picchi) && d.picchi.length) {
-      return { peaks: d.picchi, beats, bars, duration: duration, ready: true };
+    // The writer below saves `peaks`; files written before the rename carry
+    // `picchi`. Reading only one key left every new waveform "not ready" forever.
+    const peaks = Array.isArray(d.peaks) ? d.peaks : d.picchi;
+    if (Array.isArray(peaks) && peaks.length) {
+      return { peaks, beats, bars, duration: duration, ready: true };
     }
   }
   if (!waveRunning) { waveRunning = true; void computeWave().finally(() => { waveRunning = false; }); }
@@ -735,17 +738,21 @@ export function wave(): Wave {
  *
  * This was one filename belonging to one project, so the waveform under the
  * timeline drew for its author and stayed blank, unexplained, for anybody
- * else. Order: what the operator set, then the first audio file sitting beside
- * the project folder — which is where a project's music actually lives.
+ * else. Order: what the operator set, then the first audio file inside the
+ * project folder, then one sitting beside it. Inside comes first because a
+ * project under ~/Darkroom/projects shares its parent with every other
+ * project: reading the parent first would give them all the same song.
  */
 function audioTrack(): string | null {
   if (VIDEO_AUDIO) return existsSync(VIDEO_AUDIO) ? VIDEO_AUDIO : null;
-  const beside = join(videoRoot(), "..");
-  if (!existsSync(beside)) return null;
-  const found = readdirSync(beside)
-    .filter((f) => /\.(mp3|wav|m4a|flac|aac|ogg)$/i.test(f))
-    .sort();
-  return found.length ? join(beside, found[0]!) : null;
+  for (const dir of [videoRoot(), join(videoRoot(), "..")]) {
+    if (!existsSync(dir)) continue;
+    const found = readdirSync(dir)
+      .filter((f) => /\.(mp3|wav|m4a|flac|aac|ogg)$/i.test(f))
+      .sort();
+    if (found.length) return join(dir, found[0]!);
+  }
+  return null;
 }
 
 async function computeWave(): Promise<void> {

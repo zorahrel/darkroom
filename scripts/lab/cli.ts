@@ -9,11 +9,12 @@ import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 import { LabError, annotateVersion, deliver, importVersion, parseMarkArg, recordReview } from "../../server/lab.ts";
+import { labPython } from "./python.ts";
 
 const REPO = resolve(import.meta.dir, "../..");
 // `bun run` parte dalla radice del repo: i percorsi relativi valgono da dove l'agente l'ha lanciato
 const CWD = process.env.INIT_CWD ?? process.cwd();
-const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify", "heal"];
+const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify", "heal", "head3d", "head3d-surface"];
 
 const HELP = `bun run lab <comando> [--help]
 
@@ -26,10 +27,14 @@ Immagini (Python, scripts/lab/):
   backdrop    composito soggetto su fondo
   edit-region rifà una zona con Qwen-Image-Edit su ComfyUI (PC di casa): box, maschera, prompt, reference
   liquify     fluidifica un bordo dal contorno attuale al target: warp orizzontale puro; --outer-mode carry: la maglia viaggia col bordo, mai stirata; --inner-target: anche il lato pelle della luce va dove deve
+  head3d      modello 3D della testa da una scansione refs/scan-* del telefono: maschere, pose dai punti del viso, gaussian splat sul PC, installato nei refs
+  head3d-surface  testa solida da un lavoro head3d sul PC: 2DGS, mesh TSDF con i colori delle foto, taglio di collo e vestiti, installata nei refs
   heal        pennello correttivo su piccole zone: basse frequenze rifatte (armonica, ~ verticale, # sfoca), grana vera del posto o presa accanto (@dx,dy)
 
 Database (versioni e cancello):
   import-version <project> <photo> <file.png> [--parent N] [--note T] [--recipe R]
+  regen <project> <photo> --from N --prompt-file p.txt [--ref foto-vera ...] [--count 3] [--note T]
+         rigenerazione INTERA da vN con ChatGPT web (gratis), max 3 candidati, ognuno versione figlia «non revisionato»
   review <project> <photo> <version> --reviewer X --author Y --verdict pass|fail --checklist file.json
          checklist: [{"item": 1, "feedback": "...", "status": "ok", "evidence": "..."}], una voce per feedback numerato
   annotate <project> <photo> <version> --mark "x0,y0,x1,y1:etichetta" [--mark ...] [--note T]
@@ -56,7 +61,8 @@ export function main(argv: string[]): number {
     return 0;
   }
   if (PY_CMDS.includes(cmd)) {
-    const r = spawnSync("python3", ["-m", "scripts.lab", cmd, ...rest], {
+    // DARKROOM_LAB_PY: il python con numpy/scipy, se non e' il python3 del PATH
+    const r = spawnSync(process.env.DARKROOM_LAB_PY ?? labPython(), ["-m", "scripts.lab", cmd, ...rest], {
       cwd: CWD,
       stdio: "inherit",
       env: { ...process.env, PYTHONPATH: [REPO, process.env.PYTHONPATH].filter(Boolean).join(":") },
@@ -138,4 +144,9 @@ export function main(argv: string[]): number {
   fail(`comando sconosciuto: ${cmd}\n\n${HELP}`);
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (import.meta.main) {
+  const argv = process.argv.slice(2);
+  // regen e' asincrono (aspetta ChatGPT): non passa da main, che e' sincrono
+  if (argv[0] === "regen") process.exit(await (await import("./regen.ts")).regenCli(argv.slice(1)));
+  process.exit(main(argv));
+}
