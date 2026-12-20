@@ -49,12 +49,14 @@ test("lab liquify --protect: i pixel protetti non si muovono, il bordo si sposta
     sh([...base, "--out", join(d, "free.png")]);
     sh([...base, "--protect", join(d, "protect.png"), "--out", join(d, "prot.png")]);
     const res = Object.fromEntries(sh([PYTHON, "-c", CHECK, d]).trim().split("\n").map((l) => {
-      const [n, moved, edge] = l.split(" ");
+      const [n = "", moved = "", edge = ""] = l.split(" ");
       return [n, { moved: +moved, edge: +edge }];
     }));
-    expect(res.free.moved).toBeGreaterThan(100); // senza protezione il viso si muove
-    expect(res.prot.moved).toBe(0);
-    expect(Math.abs(res.prot.edge - 48)).toBeLessThanOrEqual(1);
+    const free = res.free!;
+    const prot = res.prot!;
+    expect(free.moved).toBeGreaterThan(100); // senza protezione il viso si muove
+    expect(prot.moved).toBe(0);
+    expect(Math.abs(prot.edge - 48)).toBeLessThanOrEqual(1);
   } finally {
     rmSync(d, { recursive: true, force: true });
   }

@@ -82,7 +82,7 @@ export class PreviewAudio {
   readonly ctx: AudioContext;
   private voices: Voice[] = [];
   private playing: { nodes: AudioScheduledSourceNode[]; ctxStart: number; t0: number; rate: number } | null = null;
-  private loadKey = "";
+  private loadKey: string | null = "";
   /** Bumped by every start/stop: a start that resumes the context late must not sound. */
   private generation = 0;
   ready: Promise<void> = Promise.resolve();
