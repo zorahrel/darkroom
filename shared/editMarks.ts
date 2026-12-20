@@ -261,6 +261,21 @@ export function setRetimeEnd(plan: EditPlan, itemId: string, which: "head" | "ta
   return resolveItem(replaceItem(plan, { ...it, retime: r }), itemId, opts);
 }
 
+/** The anchors as frames of the piece (lead applied) and the options the solver reads. */
+function retimeInputs(plan: EditPlan, it: EditItem): { targets: RetimeTarget[]; mode: SolveMode } {
+  const r = it.retime!;
+  const fps = plan.fps;
+  const s0 = itemStartFrame(it, fps);
+  const targets = r.anchors.map((a) => {
+    const m = clipMark(it, a.mark);
+    const to = musicMark(plan, a.to);
+    return { src: m.src, frame: markFrame(to.t, fps) - s0 - (a.lead ?? 0), name: m.label, toName: to.label, lead: a.lead };
+  });
+  const mode: SolveMode = { head: r.head, tail: r.tail, rampIn: r.rampIn, minSpeed: r.minSpeed };
+  if (r.end !== undefined) mode.endFrames = markFrame(musicMark(plan, r.end).t, fps) - s0;
+  return { targets, mode };
+}
+
 /** Solve the piece's curve again from its stored anchors ("riaggancia"). */
 export function resolveItem(plan: EditPlan, itemId: string, opts: MarkOpts = {}): EditPlan {
   const it = findItem(plan, itemId);
@@ -268,25 +283,24 @@ export function resolveItem(plan: EditPlan, itemId: string, opts: MarkOpts = {})
   const r = it.retime;
   if (!r) return plan;
   const fps = plan.fps;
-  const s0 = itemStartFrame(it, fps);
-  const targets = r.anchors.map((a) => {
-    const m = clipMark(it, a.mark);
-    const to = musicMark(plan, a.to);
-    return { src: m.src, frame: markFrame(to.t, fps) - s0, name: m.label, toName: to.label };
-  });
-  const solved = solveRetime(it, fps, targets, r, opts.sourceDuration?.(it.source));
+  const { targets, mode } = retimeInputs(plan, it);
+  const solved = solveRetime(it, fps, targets, mode, opts.sourceDuration?.(it.source));
   return replaceItem(plan, { ...it, ...solved });
 }
 
-export type RetimeTarget = { src: number; frame: number; name: string; toName: string };
+/** What the solver reads of a piece's retime: the options, with the end already in frames. */
+export type SolveMode = { head?: "natural"; tail?: "natural"; rampIn?: number; minSpeed?: number; endFrames?: number };
+
+export type RetimeTarget = { src: number; frame: number; name: string; toName: string; lead?: number };
 export type Solved = Pick<EditItem, "in" | "out" | "speed" | "speedCurve">;
 
 /** One stretch of the solved piece, for the panel: frames a..b, source s0..s1. */
 export type Stretch = { a: number; b: number; s0: number; s1: number; speed: number; mode: "natural" | "auto" | "pinned" };
 
 /** The stretches the anchors cut the piece into (shared by the solver and the panel). */
-export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], mode: { head?: "natural"; tail?: "natural" }, sourceDuration?: number): Stretch[] {
-  const n = itemFrames(item, fps);
+export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], mode: SolveMode, sourceDuration?: number): Stretch[] {
+  const n = mode.endFrames ?? itemFrames(item, fps);
+  const minSpeed = Math.max(MIN_SPEED, mode.minSpeed ?? 0);
   const ts = [...targets].sort((a, b) => a.frame - b.frame);
   const name = itemName(item);
   for (const t of ts) {
@@ -329,8 +343,8 @@ export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], 
     const auto = !natural && (i === 1 || i === knots.length - 1) && !(i === 1 && i === knots.length - 1);
     // The stretch after the last anchor plays at 1x whatever its nominal speed: nothing to refuse.
     const tail = ts.length > 0 && i === knots.length - 1;
-    if (!tail && (speed < MIN_SPEED || speed > MAX_SPEED)) {
-      throw new EditError(`fra ${p.name} e ${q.name} la clip dovrebbe andare a ${fmt(speed)}× (si va da ${MIN_SPEED}× a ${MAX_SPEED}×): avvicina o allontana i mark nella musica`);
+    if (!tail && (speed < minSpeed - 1e-9 || speed > MAX_SPEED)) {
+      throw new EditError(`fra ${p.name} e ${q.name} la clip dovrebbe andare a ${fmt(speed)}× (si va da ${minSpeed}× a ${MAX_SPEED}×): avvicina o allontana i mark nella musica`);
     }
     out.push({ a: p.frame, b: q.frame, s0: p.src, s1: q.src, speed, mode: natural ? "natural" : auto || ts.length === 0 ? "auto" : "pinned" });
   }
@@ -363,8 +377,10 @@ export function stretches(item: EditItem, fps: number, targets: RetimeTarget[], 
  * corrected on the curve the render plays (Newton, Jacobian from the model) until the anchors
  * are exact.
  */
-export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[], mode: { head?: "natural"; tail?: "natural" }, sourceDuration?: number): Solved {
-  const n = itemFrames(item, fps);
+export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[], mode: SolveMode, sourceDuration?: number): Solved {
+  const n = mode.endFrames ?? itemFrames(item, fps);
+  const minSpeed = Math.max(MIN_SPEED, mode.minSpeed ?? 0);
+  const rampInFrames = mode.rampIn === undefined ? 0 : Math.max(1, Math.round(mode.rampIn * fps));
   const parts = stretches(item, fps, targets, mode, sourceDuration);
   const N = parts.length;
   const headNatural = N > 1 && mode.head === "natural";
@@ -395,16 +411,29 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
     /** Frames of the change of speed after the opening mark of a flat stretch. */
     const D = parts.map((s, j) => (j === 0 || rise[j] || j === T ? 0 : Math.max(1, Math.min((s.b - s.a) / 2, fps * EXIT_RAMP_S * scale))));
     /** The return to 1x after the last anchor: the snap after a hit, or a flat stretch's exit. */
-    const snap = T > 0 && rise[T - 1]!;
+    /** Frames a hit with a lead plays at 1x right before its mark: the snap settles ahead of it. */
+    const sortedT = [...targets].sort((a, b) => a.frame - b.frame);
+    const settle = parts.map((_, j) => (rise[j] && j < N - 1 ? sortedT[j]!.lead ?? 0 : 0));
+    const snap = T > 0 && rise[T - 1]! && !(settle[T - 1]! > 0);
     const R = T < 0 ? 0 : snap ? RETURN_FRAMES : Math.max(1, Math.min((parts[T]!.b - parts[T]!.a) / 2, fps * EXIT_RAMP_S * scale));
     const tail0: Tail = { L: R, nn: T < 0 ? n : Math.max(n, Math.ceil(parts[T]!.a + R) + 2) };
     const knots = (lv: number[], r0: number[], tail: Tail = tail0): Knot[] => {
       const k: Knot[] = [];
       const push = (f: number, v: number, kind?: Knot["kind"]) => { if (!k.length || f > k[k.length - 1]!.f + 1e-3) k.push(kind ? { f, v, kind } : { f, v }); };
       parts.forEach((s, j) => {
-        if (rise[j]) { push(s.b, lv[j]!, "rise"); return; }
+        if (rise[j]) {
+          // A soft entry: reach the level in rampInFrames after the opening mark, then hold it.
+          if (rampInFrames > 0 && r0[j]! + rampInFrames < s.b - 1e-3) push(r0[j]! + rampInFrames, lv[j]!);
+          const L = settle[j]!;
+          if (L > 0 && s.b - L - SETTLE_SNAP_FRAMES > Math.max(r0[j]!, k.length ? k[k.length - 1]!.f : 0) + 1) {
+            push(s.b - L - SETTLE_SNAP_FRAMES, lv[j]!, "rise");
+            push(s.b - L, 1, "snap");
+            push(s.b, 1);
+          } else push(s.b, lv[j]!, "rise");
+          return;
+        }
         // The snap after a hit is one PCHIP segment, peak to 1x (the shape of rev 200).
-        if (j === T) { push(s.a + tail.L, 1, snap ? "snap" : undefined); push(Math.max(tail.nn, s.a + tail.L + 0.01), 1); return; }
+        if (j === T) { push(s.a + tail.L, tail.v ?? 1, snap && tail.v === undefined ? "snap" : undefined); push(Math.max(tail.nn, s.a + tail.L + 0.01), tail.v ?? 1); return; }
         push(j === 0 ? 0 : s.a + D[j]!, lv[j]!);
         push(rise[j + 1] ? r0[j + 1]! : s.b, lv[j]!);
       });
@@ -444,6 +473,7 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
         if (!rise[j] || rise[j - 1]) continue;
         // After a natural head the rise starts on its opening mark: 1x right up to it.
         if (j === 1 && headNatural) continue;
+        if (rampInFrames > 0) continue;
         const lo = j === 1 ? 0 : parts[j - 1]!.a + D[j - 1]!;
         const gentle = (x: number) => {
           const lv = levelsFor(with_(r0, j, x));
@@ -454,7 +484,7 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
     }
     const ideal = levelsFor(r0);
     if (!ideal) return { stuck: -1 };
-    const out = ideal.findIndex((v) => !(v >= MIN_SPEED && v <= MAX_SPEED));
+    const out = ideal.findIndex((v) => !(v >= minSpeed - 1e-9 && v <= MAX_SPEED));
     if (out >= 0) return { stuck: out };
 
     // The curve the render plays: correct the ideal model until every area is exact. The tail
@@ -479,7 +509,7 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
       if (!step) break;
       U.forEach((u, i) => { lv[u] = lv[u]! + step[i]!; });
     }
-    if (lv.some((v) => !(v >= MIN_SPEED && v <= MAX_SPEED))) return { stuck: lv.findIndex((v) => !(v >= MIN_SPEED && v <= MAX_SPEED)) };
+    if (lv.some((v) => !(v >= minSpeed - 1e-9 && v <= MAX_SPEED))) return { stuck: lv.findIndex((v) => !(v >= minSpeed - 1e-9 && v <= MAX_SPEED)) };
 
     // The tail: 1x after the return, and the length (or `out`) that makes it come out exact.
     let tail = tail0;
@@ -492,6 +522,24 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
       const gR = excess(R);
       const end = sourceDuration === undefined ? Infinity : clipEnd(sourceDuration, fps);
       let keep: number | null = mode.tail === "natural" ? null : item.out;
+      // A piece that ends on a music mark: the tail level that spends the rest of the clip in
+      // exactly the frames left; when that is under the floor the clip is cut short instead.
+      if (mode.endFrames !== undefined) {
+        const needE = (end === Infinity ? item.out - sp.s0 : end - sp.s0) * fps;
+        const areaAt = (v: number) => { const t: Tail = { L: R, nn: n, v }; return realArea(dense(knots(lv, r0, t), n), n, sp.a, n); };
+        if (areaAt(minSpeed) <= needE + 1e-7) {
+          if (areaAt(MAX_SPEED) < needE) throw new EditError(`fino a «${targets.length ? [...targets].sort((a, b) => b.frame - a.frame)[0]!.toName : "la fine"}» la clip non basta nemmeno a ${MAX_SPEED}×: sposta il mark finale`);
+          let a = minSpeed;
+          let b = MAX_SPEED;
+          for (let i = 0; i < 60; i++) { const m = (a + b) / 2; if (areaAt(m) < needE) a = m; else b = m; }
+          const t: Tail = { L: R, nn: n, v: (a + b) / 2 };
+          const sol: Solved = { in: round6(Math.max(0, head.s0)) || 0, out: round6(end === Infinity ? item.out : end), speedCurve: dense(knots(lv, r0, t), n).map((q) => ({ t: round6(q.t), speed: round6(q.speed) })), speed: 1 };
+          sol.speed = round6(curveMean(sol.speedCurve!));
+          const chk: EditItem = { ...item, ...sol };
+          if (itemFrames(chk, fps) === n && targets.every((q) => Math.abs(frameAtSource(chk, q.src, fps) - q.frame) <= 0.01)) return { solved: sol };
+        }
+        keep = end === Infinity ? item.out : end;
+      }
       if (keep === null) {
         sOut = sp.s0 + (gR + n - sp.a) / fps;
         if (sOut > end + 1e-6) keep = end;
@@ -546,7 +594,7 @@ export function solveRetime(item: EditItem, fps: number, targets: RetimeTarget[]
 }
 
 /** The stretch after the last anchor: return to 1x in L frames, piece end nn. */
-type Tail = { L: number; nn: number };
+type Tail = { L: number; nn: number; v?: number };
 
 /** Last whole frame of a clip, in seconds: where a 1x tail stops when the clip runs out. */
 const clipEnd = (duration: number, fps: number) => Math.floor(duration * fps + 1e-3) / fps;
@@ -655,6 +703,8 @@ export const SHORT_RAMP_FRAMES = 6;
 export const EXIT_RAMP_S = 0.3;
 /** Frames of the return to 1x after the last hit (Attilio, 19/12: "al massimo 3 fotogrammi"). */
 export const RETURN_FRAMES = 3;
+/** Frames the snap back to 1x takes when a hit settles ahead of its mark (lead). */
+const SETTLE_SNAP_FRAMES = 2;
 export const JOLT_RATIO = 1.5;
 /** Over this change of speed from one frame to the next, a rise reads as a step. */
 export const STEEP_PER_FRAME = 0.1;
@@ -687,12 +737,8 @@ export function retimeReport(plan: EditPlan, item: EditItem, sourceDuration?: nu
   const fps = plan.fps;
   const s0 = itemStartFrame(item, fps);
   try {
-    const targets = r.anchors.map((a) => {
-      const m = clipMark(item, a.mark);
-      const to = musicMark(plan, a.to);
-      return { src: m.src, frame: markFrame(to.t, fps) - s0, name: m.label, toName: to.label };
-    });
-    const raw = stretches(item, fps, targets, r, sourceDuration);
+    const { targets, mode } = retimeInputs(plan, item);
+    const raw = stretches(item, fps, targets, mode, sourceDuration);
     const rise = riseFlags(raw);
     // The stretch after the last anchor: the speed its flat part really plays (1x once solved)
     // and the clip second it really ends on. A first stretch that does not start where the

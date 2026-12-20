@@ -97,7 +97,12 @@ export type MarkColor = (typeof MARK_COLORS)[number];
 export type ClipMark = { id: string; src: number; label: string; color?: MarkColor };
 
 /** "Clip mark `mark` falls exactly on timeline mark `to`". */
-export type Anchor = { mark: string; to: string };
+export type Anchor = {
+  mark: string;
+  to: string;
+  /** Whole frames BEFORE the music mark the clip mark falls (the hit lands ahead of the drop). */
+  lead?: number;
+};
 
 /**
  * Time remapping by anchors: each clip mark is pinned to a timeline mark, and the curve is
@@ -105,7 +110,17 @@ export type Anchor = { mark: string; to: string };
  * stretch before the first anchor and after the last one plays: "natural" = real time (1x,
  * which moves `in` / `out`), otherwise the speed that keeps `in` / `out` where they are.
  */
-export type Retime = { anchors: Anchor[]; head?: "natural"; tail?: "natural" };
+export type Retime = {
+  anchors: Anchor[];
+  head?: "natural";
+  tail?: "natural";
+  /** Seconds the first rise takes to reach its level, then it holds (a soft entry). */
+  rampIn?: number;
+  /** Floor of the speed of the whole piece (1 = never below natural). */
+  minSpeed?: number;
+  /** Music mark the piece ends on: the tail speed is computed for it, or the piece stops early. */
+  end?: string;
+};
 
 export type TrackKind = "video" | "audio";
 export type EditTrack = {
@@ -647,7 +662,12 @@ function checkClipMarks(raw: Record<string, unknown>, where: string, errors: str
   for (const k of ["head", "tail"] as const) {
     if (r[k] !== undefined && r[k] !== "natural") errors.push(`${where}: retime.${k} puo' essere solo "natural"`);
   }
+  for (const k of ["rampIn", "minSpeed"] as const) {
+    if (r[k] !== undefined && !(isNum(r[k]) && (r[k] as number) > 0)) errors.push(`${where}: retime.${k} vuole un numero positivo`);
+  }
+  if (r.end !== undefined && typeof r.end !== "string") errors.push(`${where}: retime.end vuole l'id di un mark della musica`);
   r.anchors.forEach((a, i) => {
+    if (isObj(a) && a.lead !== undefined && !(Number.isInteger(a.lead) && (a.lead as number) >= 0)) errors.push(`${where}, aggancio ${i + 1}: lead vuole fotogrammi interi, 0 o piu'`);
     if (!isObj(a) || typeof a.mark !== "string" || typeof a.to !== "string") errors.push(`${where}, aggancio ${i + 1}: vuole {mark, to}`);
     else if (!ids.has(a.mark)) errors.push(`${where}, aggancio ${i + 1}: il mark di clip "${a.mark}" non c'e'`);
   });
