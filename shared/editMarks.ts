@@ -188,8 +188,11 @@ export function removeMark(plan: EditPlan, ref: MarkRef): EditPlan {
     musicMark(plan, ref.id);
     let next: EditPlan = { ...plan, markers: plan.markers.filter((m) => m.id !== ref.id) };
     for (const tr of plan.tracks) for (const it of tr.items) {
-      if (!it.retime?.anchors.some((a) => a.to === ref.id)) continue;
-      next = replaceItem(next, withAnchors(it, it.retime.anchors.filter((a) => a.to !== ref.id)));
+      if (!it.retime?.anchors.some((a) => a.to === ref.id) && it.retime?.end !== ref.id) continue;
+      // The end rule pointing at the removed mark goes with it, like the anchors.
+      const { end: _end, ...keep } = it.retime;
+      const cleaned = it.retime.end === ref.id ? { ...it, retime: keep } : it;
+      next = replaceItem(next, withAnchors(cleaned, it.retime.anchors.filter((a) => a.to !== ref.id)));
     }
     return next;
   }
@@ -203,7 +206,7 @@ export function removeMark(plan: EditPlan, ref: MarkRef): EditPlan {
 
 function withAnchors(it: EditItem, anchors: Anchor[]): EditItem {
   const { retime, ...rest } = it;
-  if (!anchors.length && !retime?.head && !retime?.tail) return rest;
+  if (!anchors.length && !retime?.head && !retime?.tail && retime?.end === undefined) return rest;
   return { ...rest, retime: { ...retime, anchors } };
 }
 
@@ -217,7 +220,7 @@ export function moveMusicMark(plan: EditPlan, id: string, t: number, opts: MarkO
   musicMark(plan, id);
   let next: EditPlan = { ...plan, markers: plan.markers.map((m) => (m.id === id ? { ...m, t: toFrame(Math.max(0, t), plan.fps) / plan.fps } : m)).sort((a, b) => a.t - b.t) };
   for (const tr of plan.tracks) for (const it of tr.items) {
-    if (it.retime?.anchors.some((a) => a.to === id)) next = resolveItem(next, it.id, opts);
+    if (it.retime?.anchors.some((a) => a.to === id) || it.retime?.end === id) next = resolveItem(next, it.id, opts);
   }
   return next;
 }

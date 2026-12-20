@@ -820,6 +820,10 @@ export function validatePlan(input: unknown, ctx: ValidateCtx = {}): ValidationR
   }
   if (p.markers !== undefined && !Array.isArray(p.markers)) errors.push("markers deve essere un elenco");
   // An anchor points at a timeline mark that must exist.
+  for (const tr of tracks) for (const it of tr.items) {
+    const end = it.retime?.end;
+    if (end !== undefined && !markers.some((m) => m.id === end)) errors.push(`pezzo "${it.id}": la fine punta a un mark della musica che non c'e' ("${end}")`);
+  }
   for (const tr of tracks) for (const it of tr.items) for (const a of it.retime?.anchors ?? []) {
     if (!markers.some((m) => m.id === a.to)) errors.push(`pezzo "${it.id}": l'aggancio di "${a.mark}" punta a un mark della musica che non c'e' ("${a.to}")`);
   }

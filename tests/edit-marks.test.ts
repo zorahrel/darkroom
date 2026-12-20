@@ -674,6 +674,16 @@ describe("opzioni dell'aggancio (regole di velocita' del drago)", () => {
     expect(Math.min(...Array.from({ length: itemFrames(late, fps) }, (_, f) => speedAtFrame(late, f, fps)))).toBeGreaterThan(0.99);
   });
 
+  test("end: spostare il mark finale rifa' la curva, cancellarlo toglie la regola", () => {
+    const base = resolveItem(dragon({ endAt: 342, minSpeed: 1 }), "drago", opts);
+    const moved = moveMusicMark(base, "m9", 330 / fps, opts);
+    expect(itemFrames(piece(moved), fps)).toBe(330);
+    const gone = removeMark(base, { kind: "music", id: "m9" });
+    expect(piece(gone).retime!.end).toBeUndefined();
+    expect(() => resolveItem(gone, "drago", opts)).not.toThrow();
+    expect(validatePlan(JSON.parse(JSON.stringify(gone))).ok).toBe(true);
+  });
+
   test("rev 213: con le quattro opzioni il solutore rifa' la curva della v9 entro l'1%", () => {
     const v9 = { ...piece(dragon()), speedCurve: V9_CURVE.map(([t, speed]) => ({ t, speed })), speed: 1.195752 };
     const it = solved({ rampIn: 0.296, minSpeed: 1, lead: 3, endAt: 342 });
