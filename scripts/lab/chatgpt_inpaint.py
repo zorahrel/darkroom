@@ -29,6 +29,15 @@ FIXED = "Rimuovi l'area selezionata da questa immagine"
 # passate del pennello: (valore dello slider 5..130, distanza massima dal bordo della zona in px, passo del
 # trascinamento in px di schermo). Prima il grosso, poi i bordi col pennello piccolo.
 PASSES = ((70, 1e9, 10), (30, 140, 8), (5, 55, 4))
+BRUSHES = {v: (dmax, step) for v, dmax, step in PASSES}
+
+
+def passes_for(values):
+    """Passate per i pennelli scelti (zone strette: niente pennello grosso); il primo copre tutto."""
+    bad = [v for v in values if v not in BRUSHES]
+    if bad:
+        raise ValueError(f"pennelli ammessi {sorted(BRUSHES)}, non {bad}")
+    return tuple((v, 1e9 if i == 0 else BRUSHES[v][0], BRUSHES[v][1]) for i, v in enumerate(values))
 SAFETY = 3  # px fra il bordo del pennello e il bordo della zona
 
 
@@ -177,7 +186,7 @@ async def _slider(tab, value):
         raise RuntimeError(f"slider del pennello a {got}, atteso {value}")
 
 
-async def _paint(tab, region, log):
+async def _paint(tab, region, log, passes=PASSES):
     rect = await tab.js("(()=>{const c=document.querySelector('canvas');const r=c.getBoundingClientRect();"
                         "return [r.x,r.y,r.width,c.width,c.height]})()")
     x0, y0, wd, cw, ch = rect
@@ -187,18 +196,18 @@ async def _paint(tab, region, log):
     sc = lambda x, y: (x0 + (x + .5) * k, y0 + (y + .5) * k)
     d = region_inner_distance(region)
     radii, used = {}, []
-    for value, _, _ in PASSES:
+    for value, _, _ in passes:
         # raggio vero di ogni pennello, su canvas ancora pulito: un tocco in un punto interno lontano dai
         # precedenti, misurato come pixel nuovi del canvas
         await _slider(tab, value)
         far = d.copy()
         yy, xx = np.mgrid[:d.shape[0], :d.shape[1]]
         for py, px in used:
-            far[(yy - py) ** 2 + (xx - px) ** 2 < 300 ** 2] = 0
+            far[(yy - py) ** 2 + (xx - px) ** 2 < (2 * (1.4 * value + 20) + 10) ** 2] = 0
         e = int(value * 1.5 + 40)  # il tratto di prova deve stare tutto sul canvas: niente punti sul bordo
         far[:e], far[-e:], far[:, :e], far[:, -e:] = 0, 0, 0, 0
         cy, cx = np.unravel_index(far.argmax(), far.shape)
-        if d[cy, cx] < value * 3 + 20 + SAFETY:
+        if d[cy, cx] < value * 1.4 + 26 + SAFETY:  # tratto di prova lungo 40 px, raggio ~1,3 x valore
             raise RuntimeError("zona troppo stretta per calibrare il pennello")
         used.append((cy, cx))
         # un tratto corto, non un clic: il clic lascia un punto piu' piccolo del tratto (21/12, raggio 45 contro 91)
@@ -216,7 +225,7 @@ async def _paint(tab, region, log):
             raise RuntimeError(f"il pennello {value} non lascia segno sul canvas")
         ys = np.flatnonzero(dot.any(1))
         radii[value] = (ys.max() - ys.min() + 1) / 2 + 1
-    for value, dmax, step in PASSES:
+    for value, dmax, step in passes:
         await _slider(tab, value)
         r = radii[value]
         strokes = plan_strokes(region, r, dmax)
@@ -239,7 +248,7 @@ async def _paint(tab, region, log):
     return m
 
 
-async def _session(base_path, region, prompt, out_raw, log, timeout_s):
+async def _session(base_path, region, prompt, out_raw, log, timeout_s, passes=PASSES):
     import websockets
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import cft_browser as cb
@@ -279,7 +288,7 @@ async def _session(base_path, region, prompt, out_raw, log, timeout_s):
                 log({"step": "visualizzatore"})
                 await tab.click(*cancel)
                 await asyncio.sleep(2)
-                await _paint(tab, region, log)
+                await _paint(tab, region, log, passes)
                 n0 = await tab.js(f"{GEN}.length")
                 await tab.call("Fetch.enable", {"patterns": [{"urlPattern": "*backend-api/f/conversation", "requestStage": "Request"}]})
                 await tab.click(*await tab.center(BTN.format("Invia")))
@@ -334,6 +343,7 @@ def add_parser(sub):
     p.add_argument("--feather", type=float, default=12, help="sfumatura verso l'interno della zona, px")
     p.add_argument("--face-box", default="380,300,880,800", help="riquadro per misurare lo spostamento")
     p.add_argument("--timeout", type=float, default=300)
+    p.add_argument("--brushes", default="70,30,5", help="pennelli in ordine (70,30,5); zone strette: 30,5")
     p.set_defaults(func=run)
 
 
@@ -344,7 +354,8 @@ def run(a):
     region = np.array(Image.open(a.region).convert("L")) > 127
     log = lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)
     if not a.compose_only:
-        asyncio.run(_session(a.base, region, Path(a.prompt_file).read_text().strip(), a.raw, log, a.timeout))
+        asyncio.run(_session(a.base, region, Path(a.prompt_file).read_text().strip(), a.raw, log, a.timeout,
+                             passes_for([int(v) for v in a.brushes.split(",")])))
     raw = load_rgb(a.raw)
     if raw.shape != base.shape:
         raw = np.asarray(Image.fromarray(raw.astype(np.uint8)).resize(base.shape[1::-1], Image.LANCZOS)).astype(float)

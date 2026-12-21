@@ -1,6 +1,6 @@
 import numpy as np
 
-from .chatgpt_inpaint import SAFETY, compose, face_shift, plan_strokes, region_inner_distance
+from .chatgpt_inpaint import SAFETY, passes_for, compose, face_shift, plan_strokes, region_inner_distance
 
 
 def _region(n=200, top=80):
@@ -50,3 +50,12 @@ def test_face_shift_finds_offset():
     a = rng.uniform(0, 255, (120, 120, 3))
     b = np.roll(a, (3, -2), axis=(0, 1))
     assert face_shift(a, b, (10, 10, 110, 110)) == (-3, 2)
+
+
+def test_passes_for_narrow_zone():
+    assert passes_for([30, 5]) == ((30, 1e9, 8), (5, 55, 4))
+    try:
+        passes_for([12])
+        assert False
+    except ValueError:
+        pass
