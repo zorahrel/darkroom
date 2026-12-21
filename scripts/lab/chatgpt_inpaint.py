@@ -250,7 +250,7 @@ async def _paint(tab, region, log, passes=PASSES):
     return m
 
 
-async def _session(base_path, region, prompt, out_raw, log, timeout_s, passes=PASSES):
+async def _session(base_path, region, prompt, out_raw, log, timeout_s, passes=PASSES, refs=()):
     import websockets
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import cft_browser as cb
@@ -263,10 +263,16 @@ async def _session(base_path, region, prompt, out_raw, log, timeout_s, passes=PA
                 await tab.call("DOM.enable")
                 node = await tab.call("Runtime.evaluate", {"expression": "[...document.querySelectorAll('input[type=file]')].pop()"})
                 desc = await tab.call("DOM.describeNode", {"objectId": node["result"]["objectId"]})
-                await tab.call("DOM.setFileInputFiles", {"files": [str(Path(base_path).resolve())], "backendNodeId": desc["node"]["backendNodeId"]})
-                await asyncio.sleep(6)
+                await tab.call("DOM.setFileInputFiles", {"files": [str(Path(f).resolve()) for f in (base_path, *refs)], "backendNodeId": desc["node"]["backendNodeId"]})
+                await asyncio.sleep(6 + 4 * len(refs))
                 await tab.js(f"document.querySelector({cb.COMPOSER!r}).focus()")
-                await tab.call("Input.insertText", {"text": "Questa è una foto mia. Non generare immagini: rispondi solo «ok»."})
+                hello = "Questa è una foto mia. Non generare immagini: rispondi solo «ok»."
+                if refs:
+                    # i riferimenti viaggiano nello stesso messaggio: il visualizzatore poi si apre sulla base
+                    hello = (f"La prima immagine ({Path(base_path).name}) è una foto mia. Le altre sono foto vere della stessa "
+                             f"persona, solo riferimento: {', '.join(Path(r).name for r in refs)}. "
+                             "Non generare immagini: rispondi solo «ok».")
+                await tab.call("Input.insertText", {"text": hello})
                 await asyncio.sleep(1)
                 try:
                     await tab.click(*await tab.center("document.querySelector('[data-testid=send-button]')", 15))
@@ -346,6 +352,7 @@ def add_parser(sub):
     p.add_argument("--face-box", default="380,300,880,800", help="riquadro per misurare lo spostamento")
     p.add_argument("--timeout", type=float, default=300)
     p.add_argument("--brushes", default="70,30,5", help="pennelli in ordine (70,30,5); zone strette: 30,5")
+    p.add_argument("--ref", action="append", default=[], help="foto VERA di riferimento, caricata con la base (ripetibile; mai una versione generata)")
     p.set_defaults(func=run)
 
 
@@ -357,7 +364,7 @@ def run(a):
     log = lambda d: print(json.dumps(d, ensure_ascii=False), flush=True)
     if not a.compose_only:
         asyncio.run(_session(a.base, region, Path(a.prompt_file).read_text().strip(), a.raw, log, a.timeout,
-                             passes_for([int(v) for v in a.brushes.split(",")])))
+                             passes_for([int(v) for v in a.brushes.split(",")]), a.ref))
     raw = load_rgb(a.raw)
     if raw.shape != base.shape:
         raw = np.asarray(Image.fromarray(raw.astype(np.uint8)).resize(base.shape[1::-1], Image.LANCZOS)).astype(float)
