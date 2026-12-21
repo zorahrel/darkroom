@@ -14,7 +14,7 @@ import { labPython } from "./python.ts";
 const REPO = resolve(import.meta.dir, "../..");
 // `bun run` parte dalla radice del repo: i percorsi relativi valgono da dove l'agente l'ha lanciato
 const CWD = process.env.INIT_CWD ?? process.cwd();
-const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "liquify", "heal", "head3d", "head3d-surface"];
+const PY_CMDS = ["board", "check", "measure", "matte", "lightwrap", "backdrop", "edit-region", "chatgpt-inpaint", "liquify", "heal", "head3d", "head3d-surface"];
 
 const HELP = `bun run lab <comando> [--help]
 
@@ -26,6 +26,7 @@ Immagini (Python, scripts/lab/):
   lightwrap   light wrap 2D dal fondo nuovo + composito
   backdrop    composito soggetto su fondo
   edit-region rifà una zona con Qwen-Image-Edit su ComfyUI (PC di casa): box, maschera, prompt, reference
+  chatgpt-inpaint rifà una zona col pennello «Cancella» di ChatGPT web (gratis) col nostro prompt, ricomposta: fuori zona la base identica
   liquify     fluidifica un bordo dal contorno attuale al target: warp orizzontale puro; --outer-mode carry: la maglia viaggia col bordo, mai stirata; --inner-target: anche il lato pelle della luce va dove deve
   head3d      modello 3D della testa da una scansione refs/scan-* del telefono: maschere, pose dai punti del viso, gaussian splat sul PC, installato nei refs
   head3d-surface  testa solida da un lavoro head3d sul PC: 2DGS, mesh TSDF con i colori delle foto, taglio di collo e vestiti, installata nei refs
