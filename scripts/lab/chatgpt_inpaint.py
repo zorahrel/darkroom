@@ -202,14 +202,16 @@ async def _paint(tab, region, log, passes=PASSES):
         await _slider(tab, value)
         far = d.copy()
         yy, xx = np.mgrid[:d.shape[0], :d.shape[1]]
-        for py, px in used:
-            far[(yy - py) ** 2 + (xx - px) ** 2 < (2 * (1.4 * value + 20) + 10) ** 2] = 0
+        for py, px, pv in used:
+            # il segno di un pennello grande gia' provato copre anche il raggio SUO: un tratto piccolo li' sopra
+            # non aggiunge pixel e sembra un pennello che non lascia segno
+            far[(yy - py) ** 2 + (xx - px) ** 2 < ((1.4 * pv + 40) + (1.4 * value + 40) + 10) ** 2] = 0
         e = int(value * 1.5 + 40)  # il tratto di prova deve stare tutto sul canvas: niente punti sul bordo
         far[:e], far[-e:], far[:, :e], far[:, -e:] = 0, 0, 0, 0
         cy, cx = np.unravel_index(far.argmax(), far.shape)
         if d[cy, cx] < value * 1.4 + 26 + SAFETY:  # tratto di prova lungo 40 px, raggio ~1,3 x valore
             raise RuntimeError("zona troppo stretta per calibrare il pennello")
-        used.append((cy, cx))
+        used.append((cy, cx, value))
         # un tratto corto, non un clic: il clic lascia un punto piu' piccolo del tratto (21/12, raggio 45 contro 91)
         before = await _canvas_alpha(tab)
         ax, ay = sc(cx - 20, cy)
