@@ -46,6 +46,13 @@ describe("lab regen", () => {
     expect(par.parent).toBe(base);
   });
 
+  test("a quota finita si ferma al primo candidato", async () => {
+    let calls = 0;
+    const worker = async () => (calls++, { status: "error" as const, error: "chatgpt-throttled: quota immagini esaurita" });
+    const r = await regen({ project: P, photo: PHOTO, from: base, prompt: "x", refs: [], count: 3, worker, pauseMs: 0, outDir: tmp });
+    expect([calls, r.length]).toEqual([1, 1]);
+  });
+
   test("una versione generata come reference si rifiuta prima di generare", async () => {
     let called = false;
     const worker = async () => ((called = true), { status: "error" as const, error: "non doveva partire" });
