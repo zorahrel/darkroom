@@ -116,11 +116,22 @@ export default function DetailPage() {
   // si aggiornava ma la pagina restava sulla versione di prima, perche' `?v=` si leggeva solo
   // al primo caricamento. Con le nostre scelte lo stato e l'indirizzo coincidono gia': nessun effetto.
   const vParam = searchParams.get("v");
+  const missingVRef = useRef<string | null>(null);
   useEffect(() => {
     if (!data || !vParam) return;
     const idx = data.versions.findIndex((x) => x.version_number === Number(vParam));
-    if (idx >= 0) setCurrentVersion((cur) => (cur === idx ? cur : idx));
-  }, [vParam, data]);
+    if (idx >= 0) {
+      setCurrentVersion((cur) => (cur === idx ? cur : idx));
+      return;
+    }
+    // Versione nata dopo l'apertura della pagina: l'elenco in memoria non la conosce e il link
+    // lasciava a schermo quella vecchia. Si rilegge una volta sola per numero, cosi' un `?v=`
+    // inesistente non martella l'API.
+    const wanted = `${id}:${vParam}`;
+    if (missingVRef.current === wanted) return;
+    missingVRef.current = wanted;
+    refresh();
+  }, [vParam, data, id, refresh]);
 
   // Job status for this photo. The jobs payload is already polled once by the
   // app shell — read it from the outlet instead of opening a second poller on
