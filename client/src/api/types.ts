@@ -215,6 +215,9 @@ export type HiggsfieldModel = {
 
 export type HiggsfieldBalance = { credits: number; subscription_plan_type: string };
 
+/** `next` e' stimato: ultimo accredito del piano + 30 giorni. */
+export type HiggsfieldRenewal = { renewal: { last: number; next: number; credits: number } | null };
+
 export type HiggsfieldStatus = {
   configured: boolean;
   credits?: number;

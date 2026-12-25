@@ -8,6 +8,7 @@ import { COLOR_REFERENCE_CLAUSE, colorReferenceFor } from "../colorReference.ts"
 import {
   higgsfieldConfigured,
   balance as hfBalance,
+  renewal as hfRenewal,
   listImageModels as hfModels,
   getCost as hfCost,
 } from "../higgsfield.ts";
@@ -82,6 +83,16 @@ generationRoutes.get("/api/higgsfield/balance", async (c) => {
   if (!higgsfieldConfigured()) return c.json({ error: "higgsfield non collegato" }, 400);
   try {
     return c.json(await hfBalance());
+  } catch (err) {
+    return c.json({ error: String(err) }, 500);
+  }
+});
+
+/** Data stimata del prossimo accredito del piano (null se manca uno storico). */
+generationRoutes.get("/api/higgsfield/renewal", async (c) => {
+  if (!higgsfieldConfigured()) return c.json({ error: "higgsfield non collegato" }, 400);
+  try {
+    return c.json({ renewal: await hfRenewal() });
   } catch (err) {
     return c.json({ error: String(err) }, 500);
   }
