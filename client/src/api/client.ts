@@ -43,6 +43,7 @@ import type {
   Health,
   HiggsfieldModel,
   HiggsfieldBalance,
+  HiggsfieldRenewal,
   HiggsfieldStatus,
   ImportTemplateResult,
   Job,
@@ -201,6 +202,8 @@ export const api = {
     ),
   higgsfieldBalance: () =>
     jsonFetch<HiggsfieldBalance>("/api/higgsfield/balance"),
+  higgsfieldRenewal: () =>
+    jsonFetch<HiggsfieldRenewal>("/api/higgsfield/renewal"),
   higgsfieldStatus: () =>
     jsonFetch<HiggsfieldStatus>("/api/higgsfield/status"),
   higgsfieldModels: () =>

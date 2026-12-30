@@ -41,6 +41,20 @@ export const VIDEO_PRESETS: Record<string, VideoPreset> = {
     durations: [3, 15],
     note: "pro, audio",
   },
+  kling45_1080: {
+    model: "kling_4_5_preview",
+    label: "Kling 4.5 Preview",
+    params: { resolution: "1080p" },
+    durations: [3, 45],
+    note: "1080p, primo e ultimo fotogramma",
+  },
+  kling45_draft: {
+    model: "kling_4_5_preview",
+    label: "Kling 4.5 Preview (bozza)",
+    params: { resolution: "480p", draft: true },
+    durations: [3, 45],
+    note: "480p, bozza da finalizzare con --draft-job",
+  },
   kling4_1080: {
     model: "kling4_0",
     label: "Kling 4.0",

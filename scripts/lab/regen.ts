@@ -34,6 +34,8 @@ export async function regen(o: RegenOpts): Promise<RegenResult[]> {
     const r = await withProject(o.project, () => worker({ image, prompt: o.prompt, output, refs: o.refs }));
     if (r.status !== "ok") {
       out.push({ candidate: i, error: String(r.error ?? r.status) });
+      // limite d'uso: gli altri candidati fallirebbero uguale
+      if (/chatgpt-throttled/i.test(String(r.error))) break;
     } else {
       const note = `${o.note ? `${o.note} · ` : ""}candidato ${i}/${o.count}, rigenerazione intera da v${o.from}, non revisionato`;
       const v = importVersion(o.project, o.photo, output, { parent: o.from, note, recipe: "lab regen" });

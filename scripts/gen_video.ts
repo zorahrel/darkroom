@@ -35,12 +35,15 @@ const flag = (n: string) => {
 const version = Number(flag("version"));
 const promptFile = flag("prompt-file");
 if (!progetto || !foto || !Number.isInteger(version) || !promptFile) {
-  console.error("uso: gen_video.ts <progetto> <foto> --version N --prompt-file F [--presets a,b] [--duration 10] [--aspect 9:16] [--yes --max-credits N]");
+  console.error("uso: gen_video.ts <progetto> <foto> --version N --prompt-file F [--presets a,b] [--duration 10] [--aspect 9:16] [--draft-job ID] [--yes --max-credits N]");
   process.exit(2);
 }
 const keys = (flag("presets") ?? Object.keys(VIDEO_PRESETS).join(",")).split(",").map((s) => s.trim()).filter(Boolean);
 for (const k of keys) if (!VIDEO_PRESETS[k]) throw new Error(`preset sconosciuto: ${k} (ci sono: ${Object.keys(VIDEO_PRESETS).join(", ")})`);
 const duration = Number(flag("duration") ?? 10);
+// --draft-job ID: porta in 1080p una bozza di Kling 4.5 gia' vista, con lo stesso movimento.
+const draftJob = flag("draft-job");
+if (draftJob && keys.join() !== "kling45_1080") throw new Error("--draft-job vale solo con --presets kling45_1080");
 const yes = argv.includes("--yes");
 const maxCredits = flag("max-credits") ? Number(flag("max-credits")) : null;
 const prompt = readFileSync(promptFile, "utf8").trim();
@@ -85,7 +88,7 @@ const middleMediaIds = flag("middle-versions")
       return r.image_path;
     }))))
   : undefined;
-const reqs = keys.map((k) => ({ key: k, req: { preset: VIDEO_PRESETS[k]!, prompt, mediaId, duration, aspect, motionMediaId, endMediaId, middleMediaIds, endOnStart: argv.includes("--end-on-start") } as VideoRequest }));
+const reqs = keys.map((k) => ({ key: k, req: { preset: draftJob ? { ...VIDEO_PRESETS[k]!, params: { ...VIDEO_PRESETS[k]!.params, draft_job_id: draftJob } } : VIDEO_PRESETS[k]!, prompt, mediaId, duration, aspect, motionMediaId, endMediaId, middleMediaIds, endOnStart: argv.includes("--end-on-start") } as VideoRequest }));
 const costs = await Promise.all(reqs.map(async (x) => ({ ...x, credits: await quote(x.req) })));
 let total = 0;
 for (const c of costs) {

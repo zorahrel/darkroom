@@ -9,6 +9,7 @@ Paths derive from GALLERY_ROOT (defaults to ~/Darkroom), matching server/config.
 import asyncio
 import base64
 import json
+import re
 import os
 import subprocess
 import sys
@@ -391,6 +392,18 @@ async def _detect_rate_limit(cdp: CDP) -> dict:
     """) or {}
 
 
+def quota_error(reply: str) -> str | None:
+    """Quota immagini finita: ChatGPT lo dice a parole, con il giorno in cui riapre.
+
+    Il messaggio usa «chatgpt-throttled», che la coda tratta gia' come limite esplicito.
+    """
+    if not re.search(r"quota di utilizzo disponibile[^.]*non (?:è|e') sufficiente", reply, re.I):
+        return None
+    day = re.search(r"potrai crearne altre (il giorno [^.]+)", reply, re.I)
+    hint = f" :: reset_hint={day.group(1).strip()}" if day else ""
+    return f"chatgpt-throttled: quota immagini del piano esaurita, nessuna immagine generata{hint}"
+
+
 async def wait_image_generated(cdp: CDP, timeout_s=300, baseline_srcs: set | None = None):
     """Look for a new generated image anywhere on the page.
 
@@ -514,6 +527,7 @@ async def wait_image_generated(cdp: CDP, timeout_s=300, baseline_srcs: set | Non
               refused: refused && !pick && !stillStreaming,
               genError: genError && !pick && !stillStreaming,
               throttled: throttled && !pick,
+              reply: pick || stillStreaming ? '' : lastTxt.slice(0, 600),
               status: pick ? (stillStreaming ? 'img-streaming' : 'img-present') : (stillStreaming ? 'streaming' : 'waiting'),
             }};
           }})()
@@ -525,6 +539,9 @@ async def wait_image_generated(cdp: CDP, timeout_s=300, baseline_srcs: set | Non
         # a wrong picked image and a misleading error.
         if info.get("throttled"):
             raise RuntimeError("chatgpt-throttled: ChatGPT ha limitato temporaneamente l'accesso (troppe richieste) — nessuna immagine generata")
+        quota = quota_error(info.get("reply") or "")
+        if quota:
+            raise RuntimeError(quota)
         # Content-policy refusal → skip this photo (don't retry forever).
         if info.get("refused"):
             raise RuntimeError("content-policy refusal (copyright/likeness) — skipped")

@@ -165,6 +165,46 @@ export async function balance(): Promise<{
   return mcpCall("balance", {});
 }
 
+type HfTransaction = { display_name: string; action: string; credits: number; created_at: string };
+
+export type Renewal = { last: number; next: number; credits: number };
+
+/**
+ * Prossimo accredito del piano, STIMATO: Higgsfield non espone la data. Negli accrediti veri
+ * (26/08, 25/09, 25/10, 24/11) il passo e' di 30 giorni esatti, e un azzeramento anticipato
+ * (29/11) fa ripartire il conto: si parte quindi sempre dall'ultimo accredito del piano.
+ */
+export function estimateRenewal(items: HfTransaction[]): Renewal | null {
+  const g = items
+    .filter((t) => t.action === "grant" && t.display_name === "Subscription Credits")
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  if (!g) return null;
+  const last = Date.parse(g.created_at);
+  return { last, next: last + 30 * 86_400_000, credits: g.credits };
+}
+
+let renewalCache: { at: number; value: Renewal | null } | null = null;
+
+/** Lo storico e' a pagine da 10: si tiene 6 ore, 10 minuti se la data e' gia' passata o manca. */
+export async function renewal(): Promise<Renewal | null> {
+  const c = renewalCache;
+  const ttl = c?.value && c.value.next > Date.now() ? 6 * 3_600_000 : 600_000;
+  if (c && Date.now() - c.at < ttl) return c.value;
+  let value: Renewal | null = null;
+  let cursor: number | string | null = null;
+  for (let i = 0; i < 100 && !value; i++) {
+    const r: { items?: HfTransaction[]; next_cursor?: number | string | null } = await mcpCall(
+      "transactions",
+      cursor == null ? { limit: 50 } : { limit: 50, cursor },
+    );
+    value = estimateRenewal(r.items ?? []);
+    if (r.next_cursor == null || r.next_cursor === cursor) break;
+    cursor = r.next_cursor;
+  }
+  renewalCache = { at: Date.now(), value };
+  return value;
+}
+
 export async function listImageModels(): Promise<HiggsfieldModel[]> {
   if (modelCache && Date.now() - modelCache.at < 10 * 60 * 1000) {
     return modelCache.models;

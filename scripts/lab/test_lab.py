@@ -386,3 +386,19 @@ def test_check_slope_grain_flags_smoothed_ramp_only(tmp_path):
     # identica: nessuna misura, nessun fallimento
     code, out = run_cli("check", b, b, "--zone", zone)
     assert code == 0 and json.loads(out)["slope_grain_ratio"] is None
+
+
+def test_despike_fixes_isolated_dot_only_inside_zone(tmp_path):
+    from .common import load_rgb
+    rng = np.random.default_rng(3)
+    img = 40 + rng.normal(0, 2, (40, 40, 3))
+    img[10, 10] = 120   # puntino chiaro dentro la zona
+    img[30, 30] = 120   # puntino fuori zona: resta
+    img[20, 5:15] = 90  # riga chiara lunga: in riga non e' un picco, in colonna si' (sottile 1 px)
+    src = _img(tmp_path, "d.png", img)
+    out = str(tmp_path / "d2.png")
+    code, _ = run_cli("despike", src, "--zone", "0,0,25,25", "--out", out)
+    assert code == 0
+    o = load_rgb(out)
+    assert abs(o[10, 10].mean() - 40) < 8
+    assert o[30, 30].mean() > 110
