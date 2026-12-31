@@ -1,11 +1,11 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { app } from "../server/app.ts";
 import { importClip, listAllClips } from "../server/clips.ts";
-import { probeMedia, renderPlan, buildRenderArgs } from "../server/edit.ts";
+import { probeMedia, renderPlan, buildRenderArgs, editPath } from "../server/edit.ts";
 import { decodeMono, songAnalysis, timelineGrid } from "../server/editBeats.ts";
 import { currentProjectId, dirs, updateProject } from "../server/project.ts";
 import { parsePlan, type SourceRef } from "../shared/editPlan.ts";
@@ -57,6 +57,8 @@ describe("render through the API (synthetic plan)", () => {
 
   beforeAll(() => {
     updateProject(currentProjectId(), { views: ["photo", "video"] });
+    // The gallery root is shared by the whole run: another file may have left a plan behind.
+    rmSync(editPath(), { force: true });
     // Moving test pattern with a tone: minterpolate needs motion, the audio track needs sound.
     for (const [name, freq] of [["a.mp4", 440], ["b.mp4", 660]] as const) {
       ff([

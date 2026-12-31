@@ -54,7 +54,8 @@ describe("dettaglio foto leggero", () => {
 describe("graduata senza grade", () => {
   // Con il grade spento /graded restituiva il PNG intero anche quando la pagina
   // chiedeva 720 px: 2,4 MB per versione, decodificati a ogni cambio.
-  test("con una larghezza manda l'anteprima, senza manda l'originale", async () => {
+  // Without the native engine the preview is made with sips, which only macOS has.
+  test.skipIf(!Bun.which("sips"))("con una larghezza manda l'anteprima, senza manda l'originale", async () => {
     const dir = join(dirs().GEN_DIR, "slim_photo");
     mkdirSync(dir, { recursive: true });
     const png = join(dir, "v1.png");
