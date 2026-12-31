@@ -1,0 +1,261 @@
+{
+ "unet": {
+  "class_type": "UNETLoader",
+  "inputs": {
+   "unet_name": "qwen21\\qwen_image_2.1_int8_convrot.safetensors",
+   "weight_dtype": "default"
+  }
+ },
+ "cache": {
+  "class_type": "QwenImage21Cache",
+  "inputs": {
+   "model": [
+    "unet",
+    0
+   ],
+   "device": "auto",
+   "dtype": "default"
+  }
+ },
+ "dd": {
+  "class_type": "DifferentialDiffusion",
+  "inputs": {
+   "model": [
+    "cache",
+    0
+   ],
+   "strength": 1.0
+  }
+ },
+ "clip": {
+  "class_type": "CLIPLoader",
+  "inputs": {
+   "clip_name": "qwen21\\qwen3vl_8b_fp8_heretic.safetensors",
+   "type": "qwen_image"
+  }
+ },
+ "vae": {
+  "class_type": "VAELoader",
+  "inputs": {
+   "vae_name": "texture_fix_vae_for_qwen_image_2.1_bf16.safetensors"
+  }
+ },
+ "img": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "qc_base.png"
+  }
+ },
+ "mimg": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "qc_mask.png"
+  }
+ },
+ "mask": {
+  "class_type": "ImageToMask",
+  "inputs": {
+   "image": [
+    "mimg",
+    0
+   ],
+   "channel": "red"
+  }
+ },
+ "cimg": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "qc_ctx.png"
+  }
+ },
+ "cmask": {
+  "class_type": "ImageToMask",
+  "inputs": {
+   "image": [
+    "cimg",
+    0
+   ],
+   "channel": "red"
+  }
+ },
+ "ref": {
+  "class_type": "LoadImage",
+  "inputs": {
+   "image": "qc_ref.png"
+  }
+ },
+ "crop": {
+  "class_type": "InpaintCropImproved",
+  "inputs": {
+   "image": [
+    "img",
+    0
+   ],
+   "mask": [
+    "mask",
+    0
+   ],
+   "optional_context_mask": [
+    "cmask",
+    0
+   ],
+   "downscale_algorithm": "lanczos",
+   "upscale_algorithm": "lanczos",
+   "preresize": false,
+   "preresize_mode": "ensure minimum resolution",
+   "preresize_min_width": 1024,
+   "preresize_min_height": 1024,
+   "preresize_max_width": 16384,
+   "preresize_max_height": 16384,
+   "mask_fill_holes": true,
+   "mask_expand_pixels": 0,
+   "mask_invert": false,
+   "mask_blend_pixels": 8,
+   "mask_hipass_filter": 0.1,
+   "extend_for_outpainting": false,
+   "extend_up_factor": 1.0,
+   "extend_down_factor": 1.0,
+   "extend_left_factor": 1.0,
+   "extend_right_factor": 1.0,
+   "context_from_mask_extend_factor": 1.0,
+   "output_resize_to_target_size": true,
+   "output_target_width": 1088,
+   "output_target_height": 960,
+   "output_padding": "32",
+   "device_mode": "gpu (much faster)"
+  }
+ },
+ "enc": {
+  "class_type": "TextEncodeQwenImage21",
+  "inputs": {
+   "clip": [
+    "clip",
+    0
+   ],
+   "vae": [
+    "vae",
+    0
+   ],
+   "prompt": "Image 1 is a backlit portrait photograph against a blue sky. Edit only the skin of the neck between the jawline and the collar of the black sweater. The face, mouth, chin, jawline, collar, sweater, shoulders and sky stay exactly as they are, with the same framing, colour and film grain.\nOn the neck: make it a little narrower on both sides, by about five pixels per side, straight and symmetric, the same width from under the jaw down to the collar; where the neck becomes narrower, continue the blue sky with the same grain.\nPut the neck in deep backlit shadow, a little darker than it is now, like the shadowed neck in image 2: cool, slightly blue-grey skin that still shows detail, darker than the chin but clearly lighter than the black sweater.\nInside the shadow, the sternocleidomastoid muscle is softly visible on each side, running diagonally from behind the ear down to the notch between the collarbones, and there is a crisp, clean shadow right under the jawline and the chin.\nThe skin looks like real photographed skin, with natural pores and fine photographic grain, no creases, not retouched.",
+   "negative_prompt": "",
+   "resolution": 0,
+   "images.image_1": [
+    "crop",
+    1
+   ],
+   "images.image_2": [
+    "ref",
+    0
+   ]
+  }
+ },
+ "venc": {
+  "class_type": "VAEEncode",
+  "inputs": {
+   "pixels": [
+    "crop",
+    1
+   ],
+   "vae": [
+    "vae",
+    0
+   ]
+  }
+ },
+ "nm": {
+  "class_type": "SetLatentNoiseMask",
+  "inputs": {
+   "samples": [
+    "venc",
+    0
+   ],
+   "mask": [
+    "crop",
+    2
+   ]
+  }
+ },
+ "ks": {
+  "class_type": "KSampler",
+  "inputs": {
+   "model": [
+    "dd",
+    0
+   ],
+   "positive": [
+    "enc",
+    0
+   ],
+   "negative": [
+    "enc",
+    1
+   ],
+   "latent_image": [
+    "nm",
+    0
+   ],
+   "seed": 1,
+   "steps": 25,
+   "cfg": 1.0,
+   "sampler_name": "euler",
+   "scheduler": "simple",
+   "denoise": 1.0
+  }
+ },
+ "dec": {
+  "class_type": "VAEDecode",
+  "inputs": {
+   "samples": [
+    "ks",
+    0
+   ],
+   "vae": [
+    "vae",
+    0
+   ]
+  }
+ },
+ "stitch": {
+  "class_type": "InpaintStitchImproved",
+  "inputs": {
+   "stitcher": [
+    "crop",
+    0
+   ],
+   "inpainted_image": [
+    "dec",
+    0
+   ]
+  }
+ },
+ "save_full": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "stitch",
+    0
+   ],
+   "filename_prefix": "qc_full"
+  }
+ },
+ "save_raw": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "dec",
+    0
+   ],
+   "filename_prefix": "qc_raw"
+  }
+ },
+ "save_in": {
+  "class_type": "SaveImage",
+  "inputs": {
+   "images": [
+    "crop",
+    1
+   ],
+   "filename_prefix": "qc_in"
+  }
+ }
+}

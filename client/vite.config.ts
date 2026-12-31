@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { writeSourcesStamp } from "../server/distFreshness.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 // 127.0.0.1, not "localhost": on macOS localhost resolves to ::1 first, and
@@ -15,7 +16,13 @@ const backend = `http://${backendHost}:${process.env.BACKEND_PORT ?? process.env
 
 export default defineConfig({
   root: here,
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    // Content hashes of the sources this build read: the server's stale-dist
+    // alarm compares against them instead of trusting mtimes alone.
+    { name: "sources-stamp", apply: "build", closeBundle: () => writeSourcesStamp(resolve(here, "..")) },
+  ],
   resolve: {
     alias: {
       "@": resolve(here, "src"),

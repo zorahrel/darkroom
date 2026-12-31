@@ -14,11 +14,13 @@ import { normaliseVideoParams } from "../videoParams.ts";
 export const videoRoutes = new Hono();
 
 /** A fence: a photo project has no `plan.json` nor `master.sh`, and these
- *  routes would read its folder looking for them. Better an honest 404. */
+ *  routes would read its folder looking for them. Better an honest 404.
+ *  A photo project that switched the video view on (its clips cut to music)
+ *  passes: the view is the declaration that the edit files are there. */
 videoRoutes.use("/api/video/*", async (c, next) => {
   const pid = currentProjectId();
   const p = listProjects().find((x) => x.id === pid);
-  if (p && p.kind !== "video") {
+  if (p && p.kind !== "video" && !(p.views ?? []).includes("video")) {
     return c.json({ error: `'${p.name}' non e' un progetto video` }, 404);
   }
   await next();

@@ -37,6 +37,7 @@ export default function EditorRail({
   onClose,
   storageKey = "darkroom.rail",
   openStepId,
+  aside,
 }: {
   title: string;
   leftAction?: ReactNode;
@@ -55,6 +56,8 @@ export default function EditorRail({
   // Deep-link (`?step=<id>`): expand this step's section on mount and, on
   // mobile, open the sheet for it — the rail alone hides behind a tap otherwise.
   openStepId?: string | null;
+  /** In fondo alla lista dei passi, fuori dall'immagine (es. i difetti segnati dall'agente). */
+  aside?: ReactNode;
 }) {
   const [railOpen, setRailOpen] = useState(
     () => !!openStepId || localStorage.getItem(`${storageKey}.open`) !== "0",
@@ -92,6 +95,7 @@ export default function EditorRail({
       onAdd={onAdd}
       onReorderStep={onReorderStep}
       openStepId={openStepId}
+      aside={aside}
     />
   );
 
@@ -195,6 +199,7 @@ export function PipelineList({
   onAdd,
   onReorderStep,
   openStepId,
+  aside,
 }: {
   groups: ToolGroup[];
   master?: MasterControls;
@@ -202,6 +207,7 @@ export function PipelineList({
   onAdd?: (type: string) => void;
   onReorderStep?: (from: number, to: number) => void;
   openStepId?: string | null;
+  aside?: ReactNode;
 }) {
   const [addOpen, setAddOpen] = useState(false);
   // At most one section open at a time: opening a step is "focus mode" — the
@@ -370,6 +376,7 @@ export function PipelineList({
             />
           );
         })}
+        {aside}
       </div>
 
       {addable && onAdd && (

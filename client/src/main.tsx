@@ -29,6 +29,8 @@ const InstagramPage = lazy(() => import("./pages/Instagram"));
 // La scansione del volto dal telefono: pagina a schermo intero, fuori dal
 // guscio dell'app (niente testata), e con MediaPipe dentro: solo a richiesta.
 const FaceScanPage = lazy(() => import("./pages/FaceScan"));
+// Visore 3D a schermo intero, fuori dal guscio come la scansione: three pesa, solo a richiesta.
+const Model3dPage = lazy(() => import("./pages/Model3d"));
 
 function PageFallback() {
   return <div className="p-6 text-neutral-400 text-sm">Carico…</div>;
@@ -46,6 +48,14 @@ ReactDOM.createRoot(root).render(
           element={
             <Suspense fallback={<PageFallback />}>
               <FaceScanPage />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/p/:pid/model3d"
+          element={
+            <Suspense fallback={<PageFallback />}>
+              <Model3dPage />
             </Suspense>
           }
         />

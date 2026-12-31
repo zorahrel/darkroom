@@ -16,6 +16,10 @@ import { clampView, fitBox, fitView, zoomAround, type Box, type View } from "../
  * da zoomata premere vuol dire trascinare, e un doppio clic non deve far lampeggiare la base.
  */
 
+/** Misura a schermo dell'immagine (zoom compreso), il suo spostamento nel riquadro e il
+ *  riquadro visibile: serve a chi disegna sopra per non scrivere fuori dallo schermo. */
+export type OverlayBox = Box & { x: number; y: number; stage: Box };
+
 const HOLD_MS = 180;
 /** Oltre al 100%, quanto si puo' ancora ingrandire: 8 pixel dello schermo per pixel della foto. */
 const MAX_REAL = 8;
@@ -46,7 +50,7 @@ export function ZoomStage({
   title?: string;
   /** Cio' che sta sopra la foto e SI zooma con lei (riquadri dei difetti): riceve la misura a
    *  schermo dell'immagine, zoom compreso. */
-  overlay?: (box: Box) => ReactNode;
+  overlay?: (box: OverlayBox) => ReactNode;
   /** Cio' che sta sopra la foto e non si zooma (etichette, bottoni). */
   children?: ReactNode;
 }) {
@@ -340,7 +344,7 @@ export function ZoomStage({
             onError={markFailed}
           />
         )}
-        {overlay && aspect > 0 && overlay({ w: fit.w * view.z, h: fit.h * view.z })}
+        {overlay && aspect > 0 && overlay({ w: fit.w * view.z, h: fit.h * view.z, x: view.x, y: view.y, stage })}
       </div>
       {zoomed && (
         <button

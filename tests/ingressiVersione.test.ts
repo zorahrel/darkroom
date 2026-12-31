@@ -42,4 +42,13 @@ describe("gli ingressi di ogni versione arrivano alla pagina", () => {
     expect(c).toContain('alterata: { testo: "alterata"');
     expect(c).toContain("pointer-events-none");
   });
+
+  test("l'originale fuori da RAW/ resta un originale e ha la sua miniatura", async () => {
+    const s = await leggi("../server/routes/photos.ts");
+    const corpo = s.slice(s.indexOf("function ingressiDelle"), s.indexOf('photoRoutes.get("/api/photos/:id"'));
+    expect(corpo).toContain('pieno === orig ? { tipo: "originale" as const, versione: null, foto: v.photo_id }');
+    const c = await leggi("../client/src/components/detail/IngressiVersione.tsx");
+    expect(c).toContain('i.tipo === "originale" && i.foto');
+    expect(c).toContain("thumbRawUrl(i.foto, 160)");
+  });
 });

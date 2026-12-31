@@ -335,10 +335,13 @@ function ingressiDelle(versions: { id: number; photo_id: string; lineage?: strin
     // La partenza e' UNA: la prima sorgente. Le altre sorgenti sono foto
     // dell'utente allegate come riferimento d'identita'.
     const primaSorgente = r.kind === "source" && !lista.some((x) => x.ruolo === "partenza");
+    // L'originale della foto puo' stare fuori da RAW/ (cartella collegata, es. profilo-pulito/originale/):
+    // per percorso sembrerebbe «altro», e il client lo cercherebbe fra le reference (404, «?»).
+    const orig = originaleDi(v.photo_id);
     lista.push({
       ruolo: primaSorgente ? "partenza" : "riferimento",
       nome: basename(pieno),
-      ...tipoDi(pieno),
+      ...(orig && pieno === orig ? { tipo: "originale" as const, versione: null, foto: v.photo_id } : tipoDi(pieno)),
     });
   }
   return out;

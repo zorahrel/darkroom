@@ -13,7 +13,13 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy pillow scipy scikit-image opencv-python-headless
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
-      - run: bun test
+      # Only *.test.* files: the specs under tests/e2e belong to the Playwright runner.
+      - run: bun run test
       - run: bun run build:client

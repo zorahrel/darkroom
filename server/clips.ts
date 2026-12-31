@@ -1,7 +1,7 @@
 import type { SQLQueryBindings } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, extname, isAbsolute, join } from "node:path";
 import { db } from "./db.ts";
 import { dirs } from "./project.ts";
 
@@ -125,6 +125,12 @@ export function listClips(photoId: string): ClipRow[] {
     .all(photoId);
 }
 
+/** Every clip of the project, newest first (the montage editor's library). */
+export function listAllClips(): ClipRow[] {
+  ensure();
+  return db().query<ClipRow, []>("SELECT * FROM clips ORDER BY created_at DESC, id DESC").all();
+}
+
 export function getClip(id: number): ClipRow | null {
   ensure();
   return db().query<ClipRow, [number]>("SELECT * FROM clips WHERE id = ?").get(id) ?? null;
@@ -180,7 +186,7 @@ export type ImportClip = {
 export function importClip(photoId: string, input: ImportClip): ClipRow {
   ensure();
   const src = input.path;
-  if (!src.startsWith("/") || !existsSync(src) || !statSync(src).isFile()) {
+  if (!isAbsolute(src) || !existsSync(src) || !statSync(src).isFile()) {
     throw new Error("serve il percorso assoluto di un file esistente");
   }
   const ext = extname(src).toLowerCase();

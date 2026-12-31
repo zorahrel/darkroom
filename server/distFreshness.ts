@@ -1,5 +1,58 @@
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+
+/** The stamp the build leaves next to `dist/index.html`: client source -> content hash. */
+export const SOURCES_STAMP = "sources.json";
+
+const sourceHash = (p: string) => createHash("sha1").update(readFileSync(p)).digest("hex");
+
+/** Every client source the build reads, as a path relative to the repo. */
+function clientSources(repoRoot: string): string[] {
+  const out: string[] = [];
+  const walk = (dir: string) => {
+    let entries: import("node:fs").Dirent[];
+    try {
+      entries = readdirSync(dir, { withFileTypes: true }) as unknown as import("node:fs").Dirent[];
+    } catch {
+      return;
+    }
+    for (const e of entries) {
+      // node_modules and dist are not sources: watching them would keep the
+      // alarm permanently on and therefore useless.
+      if (e.name === "node_modules" || e.name === "dist" || e.name.startsWith(".")) continue;
+      const p = join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      // Always "/" in the key: a build made on Windows (offload to the PC) writes the
+      // stamp with "\\" and the Mac would then never find a single file in it.
+      else if (/\.(tsx?|css|html)$/.test(e.name)) out.push(p.slice(repoRoot.length + 1).replaceAll("\\", "/"));
+    }
+  };
+  walk(join(repoRoot, "client"));
+  return out;
+}
+
+/**
+ * Written by the build (vite plugin in client/vite.config.ts). Without it a
+ * file merely touched after the build (a checkout, an edit undone, a session
+ * that rewrote it identical) raised the alarm with nothing actually changed:
+ * on 18/12 ZoomStage.tsx, identical to HEAD, flagged a dashboard that was current.
+ */
+export function writeSourcesStamp(repoRoot: string, distDir = join(repoRoot, "dist")): void {
+  const stamp: Record<string, string> = {};
+  for (const rel of clientSources(repoRoot)) stamp[rel] = sourceHash(join(repoRoot, rel));
+  writeFileSync(join(distDir, SOURCES_STAMP), JSON.stringify(stamp));
+}
+
+function readStamp(repoRoot: string): Record<string, string> | null {
+  try {
+    const raw: Record<string, string> = JSON.parse(readFileSync(join(repoRoot, "dist", SOURCES_STAMP), "utf8"));
+    // Stamps written on Windows before the keys were normalised.
+    return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k.replaceAll("\\", "/"), v]));
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Is the `dist` being served older than the client sources?
@@ -20,29 +73,17 @@ export function staleDist(repoRoot: string): { newest: string; ageSeconds: numbe
   }
   const builtAt = statSync(distIndex).mtimeMs;
 
+  // mtime is only the cheap filter: a file newer than the build counts only
+  // if its content differs from what the build read (when the stamp exists).
+  const stamp = readStamp(repoRoot);
   let newest = { path: "", mtime: 0 };
-  const walk = (dir: string) => {
-    let entries: import("node:fs").Dirent[];
-    try {
-      entries = readdirSync(dir, { withFileTypes: true }) as unknown as import("node:fs").Dirent[];
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      // node_modules and dist are not sources: watching them would keep the
-      // alarm permanently on and therefore useless.
-      if (e.name === "node_modules" || e.name === "dist" || e.name.startsWith(".")) continue;
-      const p = join(dir, e.name);
-      if (e.isDirectory()) {
-        walk(p);
-        continue;
-      }
-      if (!/\.(tsx?|css|html)$/.test(e.name)) continue;
-      const m = statSync(p).mtimeMs;
-      if (m > newest.mtime) newest = { path: p, mtime: m };
-    }
-  };
-  walk(join(repoRoot, "client"));
+  for (const rel of clientSources(repoRoot)) {
+    const p = join(repoRoot, rel);
+    const m = statSync(p).mtimeMs;
+    if (m <= builtAt || m <= newest.mtime) continue;
+    if (stamp && stamp[rel] === sourceHash(p)) continue;
+    newest = { path: p, mtime: m };
+  }
 
   if (!newest.path || newest.mtime <= builtAt) return null;
   return {

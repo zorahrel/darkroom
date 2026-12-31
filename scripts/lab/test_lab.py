@@ -168,6 +168,22 @@ def test_edit_region_offline(tmp_path):
     mask[10:30, 10:30] = 1
     out = np.asarray(paste(base, render, (10, 10, 30, 30), mask, feather=4))
     assert out[0, 0, 0] == 10 and out[20, 20, 0] == 200 and out[10, 10, 0] < 200
+    assert (out[:10] == 10).all() and (out[30:] == 10).all() and (out[:, :10] == 10).all()  # fuori maschera identico
+
+
+def test_edit_region_flux_fill_offline():
+    """Grafo flux-fill: riempimento con maschera e differential diffusion; maschera sfumata 0..1 e piu' larga."""
+    from .edit_region import build_workflow_fill, soft_mask
+    g = build_workflow_fill({"image": "a.png", "mask": "m.png"}, "skin", 3, 28, 30.0, 1.0)
+    assert g["ks"]["inputs"]["model"] == ["dd", 0] and g["ks"]["inputs"]["latent_image"] == ["inp", 2]
+    assert g["inp"]["inputs"]["noise_mask"] is True and g["unet"]["class_type"] == "UnetLoaderGGUF"
+    hard = build_workflow_fill({"image": "a.png", "mask": "m.png"}, "skin", 3, 28, 30.0, 1.0, dd=False)
+    assert "dd" not in hard and hard["ks"]["inputs"]["model"] == ["unet", 0]
+    m = np.zeros((40, 40), np.float32)
+    m[18:22, 5:35] = 1
+    s = soft_mask(m, 4)
+    assert s.max() == pytest.approx(1) and s[20, 20] > 0.9 and 0 < s[14, 20] < s[20, 20] and s[0, 0] == 0
+    assert soft_mask(m, 0) is m
 
 
 def test_matte_gradio_client_imports():
@@ -370,3 +386,19 @@ def test_check_slope_grain_flags_smoothed_ramp_only(tmp_path):
     # identica: nessuna misura, nessun fallimento
     code, out = run_cli("check", b, b, "--zone", zone)
     assert code == 0 and json.loads(out)["slope_grain_ratio"] is None
+
+
+def test_despike_fixes_isolated_dot_only_inside_zone(tmp_path):
+    from .common import load_rgb
+    rng = np.random.default_rng(3)
+    img = 40 + rng.normal(0, 2, (40, 40, 3))
+    img[10, 10] = 120   # puntino chiaro dentro la zona
+    img[30, 30] = 120   # puntino fuori zona: resta
+    img[20, 5:15] = 90  # riga chiara lunga: in riga non e' un picco, in colonna si' (sottile 1 px)
+    src = _img(tmp_path, "d.png", img)
+    out = str(tmp_path / "d2.png")
+    code, _ = run_cli("despike", src, "--zone", "0,0,25,25", "--out", out)
+    assert code == 0
+    o = load_rgb(out)
+    assert abs(o[10, 10].mean() - 40) < 8
+    assert o[30, 30].mean() > 110

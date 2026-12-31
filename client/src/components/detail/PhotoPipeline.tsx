@@ -1,9 +1,12 @@
+import { Link } from "react-router-dom";
+import { currentProject } from "../../api/http";
 import { Download, Globe, RotateCcw, Save, Stamp } from "lucide-react";
 import { IngressiVersione } from "./IngressiVersione";
 import { AnnotationLayer } from "../AnnotationLayer";
 import { FullscreenView } from "./FullscreenView";
 import { ZoomStage } from "./ZoomStage";
 import { DefectList, DefectOverlay, useAgentMarks } from "./DefectMarks";
+import { Model3dControls, Model3dOverlay, NO_ADJUST, NO_OFFSET, useModel3d, type GridOffset, type Model3dAdjust, type Model3dMode } from "./Model3dOverlay";
 import { DESTINATIONS, IgAvatarPreview, IgProfilePreview, type Destination } from "./DestinationPreview";
 import type { Ingresso } from "../../api/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -474,6 +477,46 @@ export function PhotoPipeline({
   const [activeDefect, setActiveDefect] = useState<number | null>(null);
   const defectsOn = !!agentMarks && showDefects && !dest && !annotating && !fullscreen;
 
+  // Modello 3D di Attilio in trasparenza sopra la versione (`?modello=1` lo apre gia' acceso).
+  const [model3dOn, setModel3dOn] = useState(
+    () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("modello") === "1",
+  );
+  const [modelOpacity, setModelOpacity] = useState(0.5);
+  const [modelAdjust, setModelAdjust] = useState<Model3dAdjust>(NO_ADJUST);
+  const [modelMode, setModelMode] = useState<Model3dMode>("none");
+  const [modelReset, setModelReset] = useState(0);
+  const [splatFailed, setSplatFailed] = useState<string | null>(null);
+  const [gridOffset, setGridOffset] = useState<GridOffset>(NO_OFFSET);
+  const model3d = useModel3d(photoId, versionNumber ?? null, model3dOn, gridOffset);
+  useEffect(() => {
+    setModelAdjust(NO_ADJUST);
+    setModelMode("none");
+    setGridOffset(NO_OFFSET);
+  }, [photoId, versionNumber]);
+  const modelInfo = model3d.info;
+  const modelReady =
+    model3dOn && !dest && !annotating && !fullscreen && modelInfo?.available && modelInfo.transform && modelInfo.version && modelInfo.model
+      ? { ...modelInfo, transform: modelInfo.transform, version: modelInfo.version, model: modelInfo.model }
+      : null;
+  const modelStatus = model3d.loading ? "stimo l'ottica e allineo il modello…" : modelInfo?.error ?? null;
+  const optics = modelInfo?.available ? modelInfo.optics : undefined;
+  const splatOn = !!(modelInfo?.available && modelInfo.splatUrl && optics?.ok && !splatFailed);
+  const deg = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v)}°`;
+  const gridInfo = modelInfo?.available ? modelInfo.grid : undefined;
+  const opticsLabel = !modelInfo?.available || (model3d.loading && !gridInfo)
+    ? null
+    : gridInfo
+      ? {
+          text: `giro PanoHead · vista ${deg(gridInfo.viewPose.yaw)} ${deg(gridInfo.viewPose.pitch)} · foto ${deg(gridInfo.photoPose.yaw)} ${deg(gridInfo.photoPose.pitch)}`,
+          title: "Posa della foto stimata e portata sulle pose misurate della griglia; allineato sui due occhi; ruota entro i limiti del giro",
+        }
+    : optics?.ok
+      ? {
+          text: `${optics.f35.toFixed(1).replace(".", ",")} mm eq. · errore ${optics.rms_px.toFixed(1).replace(".", ",")} px${splatOn ? "" : " · disegno piatto"}`,
+          title: splatFailed ? `modello 3D non disegnabile: ${splatFailed}` : "Focale equivalente 35 mm stimata dalla foto, errore medio di riproiezione dei 478 punti",
+        }
+      : { text: "ottica non stimata · allineato su occhi e mento", title: optics?.reason ?? "manca il modello 3D con i punti" };
+
   if (!hasVersion) {
     return (
       <div className="text-sm text-neutral-400">
@@ -497,12 +540,32 @@ export function PhotoPipeline({
         onHold={setCompare}
         title="Tieni premuto per l'originale (senza grade) · doppio clic, Ctrl+rotella o pizzico per zoomare"
         overlay={
-          defectsOn && agentMarks.size
-            ? (box) => <DefectOverlay marks={agentMarks.marks} size={agentMarks.size!} box={box} active={activeDefect} />
+          modelReady || (defectsOn && agentMarks.size)
+            ? (box) => (
+                <>
+                  {modelReady && (
+                    <Model3dOverlay
+                      info={modelReady}
+                      box={box}
+                      opacity={modelOpacity}
+                      adjust={modelAdjust}
+                      mode={modelMode}
+                      resetKey={modelReset}
+                      onAdjust={setModelAdjust}
+                      onSplatFail={setSplatFailed}
+                      splatFailed={!!splatFailed}
+                      gridOffset={gridOffset}
+                      onGridOffset={setGridOffset}
+                    />
+                  )}
+                  {defectsOn && agentMarks.size && (
+                    <DefectOverlay marks={agentMarks.marks} size={agentMarks.size} box={box} active={activeDefect} />
+                  )}
+                </>
+              )
             : undefined
         }
       >
-        {defectsOn && <DefectList marks={agentMarks.marks} note={agentMarks.note} onHover={setActiveDefect} />}
         {!dest && <span className="absolute bottom-2 left-2 text-[10px] px-1.5 py-0.5 rounded bg-black/60 text-neutral-200 pointer-events-none">
           {busy ? "carico…" : showBase ? "originale ChatGPT (no grade)" : "grade completo"}
         </span>}
@@ -541,6 +604,33 @@ export function PhotoPipeline({
                 {dest === d.id ? `✓ ${d.label}` : d.label}
               </button>
             ))}
+            {modelInfo?.available && (
+              <button
+                type="button"
+                aria-pressed={model3dOn}
+                data-testid="model3d-toggle"
+                title="Il tuo modello 3D scannerizzato sopra la versione, in trasparenza"
+                onClick={() => setModel3dOn((v) => !v)}
+                className={
+                  "h-8 px-2.5 sm:px-3 rounded border text-xs whitespace-nowrap " +
+                  (model3dOn
+                    ? "border-sky-400 bg-sky-500/20 text-sky-100"
+                    : "border-neutral-500 bg-neutral-950/85 text-neutral-100 hover:border-neutral-200")
+                }
+              >
+                {model3dOn ? "✓ " : ""}Modello 3D
+              </button>
+            )}
+            {modelInfo?.available && (
+              <Link
+                to={`/p/${encodeURIComponent(currentProject())}/model3d`}
+                data-testid="model3d-open"
+                title="Il modello 3D a schermo intero: giralo a mano e confrontalo con le foto vere della scansione"
+                className="inline-flex h-8 items-center rounded border border-neutral-500 bg-neutral-950/85 px-2.5 text-xs whitespace-nowrap text-neutral-100 hover:border-neutral-200 sm:px-3"
+              >
+                Apri in 3D
+              </Link>
+            )}
             {agentMarks && (
               <button
                 type="button"
@@ -574,6 +664,24 @@ export function PhotoPipeline({
             </button>
           </div>
         )}
+        {model3dOn && modelInfo?.available && !dest && !annotating && !fullscreen && (
+          <Model3dControls
+            opacity={modelOpacity}
+            onOpacity={setModelOpacity}
+            mode={modelMode}
+            onMode={setModelMode}
+            canRotate={splatOn || !!gridInfo}
+            adjust={modelAdjust}
+            onAdjust={setModelAdjust}
+            onReset={() => {
+              setModelAdjust(NO_ADJUST);
+              setGridOffset(NO_OFFSET);
+              setModelReset((n) => n + 1);
+            }}
+            status={modelStatus}
+            optics={opticsLabel}
+          />
+        )}
         {fullscreen && versionNumber != null && (
           <FullscreenView
             src={genUrl(photoId, versionNumber)}
@@ -590,6 +698,9 @@ export function PhotoPipeline({
           />
         )}
       </ZoomStage>
+      {defectsOn && (
+        <DefectList placement="below" marks={agentMarks.marks} note={agentMarks.note} onHover={setActiveDefect} />
+      )}
       {versionStrip}
     </div>
   );
@@ -600,6 +711,7 @@ export function PhotoPipeline({
           openStepId={openStepId}
           preview={previewNode}
           onReorderStep={reorderStepAt}
+          aside={defectsOn ? <DefectList placement="rail" marks={agentMarks.marks} note={agentMarks.note} onHover={setActiveDefect} /> : undefined}
           // La VERSIONE nel titolo, non solo la foto. Il titolo diceva
           // "1 · 1/7": id della foto e sua posizione nella cartella — cioe'
           // due numeri che non cambiano mai mentre si sfogliano le versioni.

@@ -14,18 +14,21 @@ import { verifyRoutes } from "./routes/verify.ts";
 import { studioRoutes } from "./routes/studio.ts";
 import { toolRoutes } from "./routes/tools.ts";
 import { videoRoutes } from "./routes/video.ts";
+import { editRoutes } from "./routes/edit.ts";
 import { lineageRoutes } from "./routes/lineage.ts";
 import { referenceRoutes } from "./routes/reference.ts";
 import { mediaRoutes } from "./routes/media.ts";
 import { branchRoutes } from "./routes/branches.ts";
 import { clipRoutes } from "./routes/clips.ts";
 import { annotationRoutes } from "./routes/annotations.ts";
+import { model3dRoutes } from "./routes/model3d.ts";
 import { collectionRoutes } from "./routes/collections.ts";
 import { cullingRoutes } from "./routes/culling.ts";
 import { giratoRoutes } from "./routes/girato.ts";
 import { mcpLogRoutes } from "./routes/mcpLog.ts";
 import { instagramRoutes } from "./routes/instagram.ts";
 import { scanRoutes } from "./routes/scan.ts";
+import { scanOrbitRoutes } from "./routes/scanOrbit.ts";
 
 /**
  * The Darkroom HTTP app: middleware + every route module, with no side effects
@@ -78,15 +81,18 @@ app.route("/api/storyboard", storyboardRoutes);
 app.route("/api/verify", verifyRoutes);
 app.route("/", collectionRoutes);
 app.route("/", videoRoutes);
+app.route("/", editRoutes);
 app.route("/", studioRoutes);
 app.route("/", toolRoutes);
 app.route("/", lineageRoutes);
 app.route("/", referenceRoutes);
 app.route("/", annotationRoutes);
+app.route("/", model3dRoutes);
 app.route("/", clipRoutes);
 app.route("/", branchRoutes);
 app.route("/", instagramRoutes);
 app.route("/", scanRoutes);
+app.route("/", scanOrbitRoutes);
 // Ultimo: mediaRoutes chiude con il fallback dell'interfaccia (qualunque GET non riconosciuta).
 app.route("/", mediaRoutes);
 

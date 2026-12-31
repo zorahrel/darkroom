@@ -1,8 +1,14 @@
-"""edit-region: rifà una zona di una foto con Qwen-Image-Edit-2509 su ComfyUI (PC di casa, 3090).
+"""edit-region: rifà una zona di una foto con Qwen-Image-Edit-2509 o FLUX.1 Fill su ComfyUI (PC di casa, 3090).
 
 Ritaglia la zona (box), la porta a ~1 MP, la manda a ComfyUI con le reference opzionali, riporta il
 render alla misura del ritaglio e lo incolla con la maschera sfumata (o tutto il box se non c'è maschera).
 Le foto non escono dalla rete di casa.
+
+--engine flux-fill (inpainting vero, FLUX.1 Fill dev GGUF Q5 + differential diffusion): il modello vede
+la maschera sfumata (--soft) e rifà solo li', con la grana del contesto; fuori dalla maschera il
+composito lascia i pixel identici. Sul filo della mascella della v1044 (20/12, 22 render): fuori 0 px
+e lab check verde sempre, ma il filo ridisegnato esce da 1,6 a 2,8 volte la v841. Qwen-Edit con la stessa
+maschera lo aveva ridisegnato piu' marcato: e' un modello di istruzioni, non di riempimento.
 """
 import io
 import json
@@ -24,6 +30,50 @@ LIGHTNING = {
     4: "qwen-edit\\Qwen-Image-Edit-2509-Lightning-4steps-V1.0-bf16.safetensors",
     8: "qwen-edit\\Qwen-Image-Edit-2509-Lightning-8steps-V1.0-bf16.safetensors",
 }
+
+
+FILL_UNET = "flux1-fill-dev-Q5_K_S.gguf"  # D:\\ai-models\\_hf\\split_files\\diffusion_models (8,3 GB)
+FILL_CLIP = ("clip_l.safetensors", "t5xxl_fp8_e4m3fn.safetensors")
+FILL_VAE = "flux_ae.safetensors"
+
+
+def build_workflow_fill(names, prompt, seed, steps, guidance, denoise, dd=True):
+    """Grafo FLUX.1 Fill: InpaintModelConditioning + DifferentialDiffusion (la maschera grigia vale come forza)."""
+    g = {
+        "unet": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": FILL_UNET}},
+        "clip": {"class_type": "DualCLIPLoader",
+                 "inputs": {"clip_name1": FILL_CLIP[0], "clip_name2": FILL_CLIP[1], "type": "flux"}},
+        "vae": {"class_type": "VAELoader", "inputs": {"vae_name": FILL_VAE}},
+        "dd": {"class_type": "DifferentialDiffusion", "inputs": {"model": ["unet", 0]}},
+        "img1": {"class_type": "LoadImage", "inputs": {"image": names["image"]}},
+        "mimg": {"class_type": "LoadImage", "inputs": {"image": names["mask"]}},
+        "mask": {"class_type": "ImageToMask", "inputs": {"image": ["mimg", 0], "channel": "red"}},
+        "pos0": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": prompt}},
+        "pos": {"class_type": "FluxGuidance", "inputs": {"conditioning": ["pos0", 0], "guidance": guidance}},
+        "neg": {"class_type": "CLIPTextEncode", "inputs": {"clip": ["clip", 0], "text": ""}},
+        "inp": {"class_type": "InpaintModelConditioning", "inputs": {
+            "positive": ["pos", 0], "negative": ["neg", 0], "vae": ["vae", 0], "pixels": ["img1", 0],
+            "mask": ["mask", 0], "noise_mask": True}},
+        "ks": {"class_type": "KSampler", "inputs": {
+            "model": ["dd", 0], "positive": ["inp", 0], "negative": ["inp", 1], "latent_image": ["inp", 2],
+            "seed": seed, "steps": steps, "cfg": 1.0, "sampler_name": "euler", "scheduler": "normal",
+            "denoise": denoise}},
+        "dec": {"class_type": "VAEDecode", "inputs": {"samples": ["ks", 0], "vae": ["vae", 0]}},
+        "save": {"class_type": "SaveImage", "inputs": {"images": ["dec", 0], "filename_prefix": "lab_edit_region"}},
+    }
+    if not dd:  # maschera dura: inpainting classico; differential diffusion solo con la maschera sfumata
+        g.pop("dd")
+        g["ks"]["inputs"]["model"] = ["unet", 0]
+    return g
+
+
+def soft_mask(m, soft):
+    """Maschera per il modello: allargata e sfumata di `soft` px, cosi' la forza cala verso il bordo."""
+    if soft <= 0:
+        return m
+    from scipy import ndimage as ndi
+    s = ndi.gaussian_filter(ndi.binary_dilation(m > 0.5, iterations=soft).astype(np.float32), soft * 0.75)
+    return np.clip(s / max(s.max(), 1e-6), 0, 1)
 
 
 def work_size(w, h, megapixels=1.0, mult=16):
@@ -123,13 +173,18 @@ def paste(base, render, box, mask=None, feather=8):
     if mask is None:
         a = np.ones((y1 - y0, x1 - x0), np.float32)
     else:
-        a = feather_mask(mask, feather)[y0:y1, x0:x1]
+        # la sfocatura della sfumatura usciva di qualche px dalla maschera: fuori deve restare identico
+        a = feather_mask(mask, feather)[y0:y1, x0:x1] * (mask[y0:y1, x0:x1] > 0.5)
     out[y0:y1, x0:x1] = out[y0:y1, x0:x1] * (1 - a[..., None]) + r * a[..., None]
     return Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8))
 
 
-def edit_region(image, box, prompt, refs=(), mask=None, negative="", seed=None, steps=8, denoise=1.0,
-                cfg=1.0, shift=3.0, lightning=8, megapixels=1.0, feather=8, host=DEFAULT_HOST, raw_out=None):
+def edit_region(image, box, prompt, refs=(), mask=None, negative="", seed=None, steps=None, denoise=1.0,
+                cfg=1.0, shift=3.0, lightning=8, megapixels=1.0, feather=8, host=DEFAULT_HOST, raw_out=None,
+                engine="qwen", guidance=30.0, soft=0):
+    if engine == "flux-fill" and mask is None:
+        raise SystemExit("--engine flux-fill vuole --mask: senza maschera non c'e' niente da riempire")
+    steps = steps or (28 if engine == "flux-fill" else 8)
     base = Image.open(image).convert("RGB")
     x0, y0, x1, y1 = box
     crop = base.crop(box)
@@ -146,9 +201,13 @@ def edit_region(image, box, prompt, refs=(), mask=None, negative="", seed=None, 
     m = None
     if mask is not None:
         m = np.asarray(Image.open(mask).convert("L"), dtype=np.float32) / 255
-        mw = Image.fromarray((m[y0:y1, x0:x1] * 255).astype(np.uint8)).resize(ws, Image.BILINEAR)
+        ms = soft_mask(m, soft)
+        mw = Image.fromarray((ms[y0:y1, x0:x1] * 255).astype(np.uint8)).resize(ws, Image.BILINEAR)
         names["mask"] = _upload(host, mw.convert("RGB"), f"lab_{tag}_mask.png")
-    graph = build_workflow(names, prompt, negative, seed, steps, denoise, cfg, shift, lightning, m is not None)
+    if engine == "flux-fill":
+        graph = build_workflow_fill(names, prompt, seed, steps, guidance, denoise, dd=soft > 0)
+    else:
+        graph = build_workflow(names, prompt, negative, seed, steps, denoise, cfg, shift, lightning, m is not None)
     render = _run(host, graph).convert("RGB").resize((x1 - x0, y1 - y0), Image.LANCZOS)
     if raw_out:
         render.save(raw_out)
@@ -159,14 +218,14 @@ def _cmd(a):
     box = tuple(int(v) for v in a.box.split(","))
     out, seed = edit_region(a.image, box, a.prompt, a.ref or [], a.mask, a.negative, a.seed, a.steps,
                             a.denoise, a.cfg, a.shift, a.lightning or None, a.megapixels, a.feather,
-                            a.host, a.raw_out)
+                            a.host, a.raw_out, a.engine, a.guidance, a.soft)
     out.save(a.out)
     print(json.dumps({"out": a.out, "seed": seed, "box": box}))
     return 0
 
 
 def add_parser(sub):
-    p = sub.add_parser("edit-region", help="rifà una zona con Qwen-Image-Edit su ComfyUI (PC di casa)")
+    p = sub.add_parser("edit-region", help="rifà una zona con Qwen-Image-Edit o FLUX.1 Fill su ComfyUI (PC di casa)")
     p.add_argument("image")
     p.add_argument("--box", required=True, help="x0,y0,x1,y1 del ritaglio mandato al modello")
     p.add_argument("--prompt", required=True)
@@ -174,7 +233,11 @@ def add_parser(sub):
     p.add_argument("--mask", help="maschera a piena risoluzione (bianco = si rifà); senza, si incolla tutto il box")
     p.add_argument("--negative", default="")
     p.add_argument("--seed", type=int)
-    p.add_argument("--steps", type=int, default=8)
+    p.add_argument("--engine", choices=["qwen", "flux-fill"], default="qwen",
+                   help="qwen = edit da istruzioni; flux-fill = inpainting dentro la maschera (vuole --mask)")
+    p.add_argument("--soft", type=int, default=0, help="px di sfumatura della maschera mandata al modello; >0 accende differential diffusion")
+    p.add_argument("--guidance", type=float, default=30.0, help="FluxGuidance di flux-fill")
+    p.add_argument("--steps", type=int, help="default 8 (qwen Lightning), 28 (flux-fill)")
     p.add_argument("--denoise", type=float, default=1.0, help="forza: 1 = rifà, <1 = parte dalla foto")
     p.add_argument("--cfg", type=float, default=1.0)
     p.add_argument("--shift", type=float, default=3.0)

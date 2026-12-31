@@ -60,6 +60,15 @@ export default function VideoListView({
     const t = setInterval(leggi, 60_000);
     return () => { vivo = false; clearInterval(t); };
   }, [clips.length]);
+  // Il rinnovo cambia una volta al mese: si rilegge solo quando cambia il saldo.
+  const currentCredits = saldo && saldo !== "no" ? saldo.credits : null;
+  const [renewal, setRenewal] = useState<{ last: number; next: number; credits: number } | null>(null);
+  useEffect(() => {
+    if (currentCredits == null) return;
+    let alive = true;
+    api.higgsfieldRenewal().then((r) => alive && setRenewal(r.renewal), () => {});
+    return () => { alive = false; };
+  }, [currentCredits]);
   const crediti = lista.reduce((s, c) => s + (c.credits ?? 0), 0);
 
   let ultimoGiorno = "";
@@ -75,6 +84,15 @@ export default function VideoListView({
             className={`rounded px-1.5 py-0.5 font-semibold ${saldo.credits < 150 ? "bg-red-900/60 text-red-200" : "bg-neutral-800 text-amber-300"}`}
           >
             saldo {saldo.credits} cr
+          </span>
+        )}
+        {renewal && (
+          <span
+            data-testid="videolist-renewal"
+            title={`Data stimata: ultimo accredito il ${new Date(renewal.last).toLocaleDateString("it-IT")}, più 30 giorni. Higgsfield non la dichiara.`}
+          >
+            {renewal.next > Date.now() ? "rinnovo stimato" : "rinnovo atteso dal"}{" "}
+            {new Date(renewal.next).toLocaleDateString("it-IT", { day: "numeric", month: "short" })} · +{renewal.credits} cr
           </span>
         )}
         <span className="ml-auto flex items-center gap-1">
