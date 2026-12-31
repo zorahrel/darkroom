@@ -28,7 +28,7 @@
     "build:client": "vite build --config client/vite.config.ts",
     "mcp": "bun run mcp/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun test",
+    "test": "bun test .test.",
     "core:build": "cd core && CC=${CC:-/usr/bin/cc} cargo build --release",
     "core:test": "cd core && CC=${CC:-/usr/bin/cc} cargo test --release",
     "core:misura": "core/target/release/darkroom-core misura",
